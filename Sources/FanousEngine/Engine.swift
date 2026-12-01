@@ -1358,6 +1358,11 @@ public final class Engine: @unchecked Sendable {
         }
     }
 
+    /// B188: the readiness `home` failure text: the last project save's, else the last show-mode state write's.
+    private func saveFailure() -> String? {
+        projectSaveFailure.withLock { $0 }.map { "project not saved: \($0)" } ?? showMode.stateWriteFailure.map { "show mode state not saved: \($0)" }
+    }
+
     func readinessContext() -> ReadinessContext {  // internal: a test reads it (B188)
         var context = ReadinessContext()
         context.hardwareSupported = SystemInfo.hasProResEngine
@@ -1378,10 +1383,9 @@ public final class Engine: @unchecked Sendable {
         context.oscError = osc?.failure
         context.sacnError = sacn?.failure
         context.projectProblem = projectProblem.withLock { $0 }
-        showMode.retryFailedWrite()  // B188: a failed state write or removal is tried again here, off the tick
-        context.saveFailure = projectSaveFailure.withLock { $0 }.map { "project not saved: \($0)" }
-            ?? showMode.stateWriteFailure.map { "show mode state not saved: \($0)" }
-        context.saveFolder = projectFile?.deletingLastPathComponent().path ?? ""
+        context.saveFailure = saveFailure()
+        // a started engine that saves nothing (B281) still checks the folder it would save to; one never started, none
+        context.saveFolder = (projectFile ?? (restartPendingFile == nil ? nil : AppPaths.projectFile))?.deletingLastPathComponent().path ?? ""
         let statuses = outputStatus.withLock { $0 }
         context.outputsLost = statuses.filter { $0.state == .lost }.map(\.id)
         context.outputsUnassigned = statuses.filter { $0.state == .unassigned }.map(\.id)
@@ -1448,7 +1452,10 @@ public final class Engine: @unchecked Sendable {
         }
         if waiting { return }
         readinessQueue.async { [self] in
-            guard let context = readinessWaiting.withLock({ waiting in defer { waiting = nil }; return waiting }) else { return }
+            guard var context = readinessWaiting.withLock({ waiting in defer { waiting = nil }; return waiting }) else { return }
+            // B188: a failed show-mode state write is tried again here, off the control queue and the main actor
+            showMode.retryFailedWrite()
+            context.saveFailure = saveFailure()
             _ = checkReadiness(context)
             publishReadiness()
         }
@@ -1527,12 +1534,15 @@ public final class Engine: @unchecked Sendable {
             // already on: a console that repeats /fanous/show/mode 1 must not run the entry checks again, which drop an
             // acknowledgement on a pass as if show mode were off
             if showMode.isOn { return nil }
+            showMode.retryFailedWrite()  // B188: as a readiness run does, before the context reads the failure
             if librarySwitches.load(ordering: .relaxed) > 0 { return ["libraryRootChanging"] }  // B51: a moment, not a readiness item
             let switches = librarySwitchesStarted.load(ordering: .relaxed)
             // decided on this run's items as the acknowledgements are when it lands (a run on the readiness queue may
             // have stored meanwhile); show mode is still off here (only an entry enters, and this is the only one), so an
             // item that passes now drops its acknowledgement: it needs none to enter
-            let blocking = checkReadiness(readinessContext(), entering: true).filter(\.blocks).map(\.id)
+            var context = readinessContext()
+            context.takesLateVolumeAnswer = false  // B231: the gate passes on the library volume's answer now, not an earlier one
+            let blocking = checkReadiness(context, entering: true).filter(\.blocks).map(\.id)
             // on the control queue, where a library root change starts (B51) and a leave counts; a switch that started
             // during the checks refuses even when it has ended: they ran against the old root
             let decide = { [self] () -> [String]? in

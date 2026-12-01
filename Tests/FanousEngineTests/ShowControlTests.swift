@@ -1742,26 +1742,56 @@ struct ShowControlTests {
     }
 
     /// B188: readiness item `home` fails when the last project save or show-mode state write failed, when the project
-    /// folder cannot be written, or when its volume has less than 1 GB free; free space that cannot be read is unknown
-    /// (manual), not a red "0.0 GB free". The free space is the test's.
-    @Test func theProjectFolderItemFailsOnAFailedSaveOrALowVolume() throws {
+    /// folder cannot be written, when its volume has less than 1 GB free, or when it does not answer; free space that
+    /// cannot be read is unknown (manual), not a red "0.0 GB free". The home read is the test's; it gets the context's
+    /// late-answer rule (false at a show-mode entry, B231).
+    @Test func theProjectFolderItemFailsOnAFailedSaveOrALowVolume() {
         var context = ReadinessContext()
-        context.saveFolder = try tempDir("b188-folder").path
-        context.freeSpace = { _ in 50 }
+        context.saveFolder = "/b188-folder"
         let home = { (context: ReadinessContext) in Readiness.check(context, acknowledged: []).first { $0.id == "home" }.map { "\($0.state): \($0.detail)" } }
+        let reads = Mutex<[String]>([])
+        let reading = { (answer: Readiness.Home?) -> @Sendable (String, Bool) -> Readiness.Home? in
+            { folder, late in
+                reads.withLock { $0.append("\(folder) \(late)") }
+                return answer
+            }
+        }
+        context.readHome = reading(Readiness.Home(freeGB: 50, writable: true))
         #expect(home(context) == "ok: writable, 50.0 GB free")
-        var low = context
-        low.freeSpace = { _ in 0.4 }
-        #expect(home(low) == "fail: 0.4 GB free")
-        var unknown = context
-        unknown.freeSpace = { _ in nil }
-        #expect(home(unknown) == "manual: free space unknown")
-        var failed = context
-        failed.saveFailure = "project not saved: no room"
-        #expect(home(failed) == "fail: project not saved: no room")
-        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: context.saveFolder)
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: context.saveFolder) }
+        context.readHome = reading(Readiness.Home(freeGB: 0.4, writable: true))
+        #expect(home(context) == "fail: 0.4 GB free")
+        context.readHome = reading(Readiness.Home(freeGB: nil, writable: true))
+        #expect(home(context) == "manual: free space unknown")
+        context.readHome = reading(Readiness.Home(freeGB: 50, writable: false))
         #expect(home(context) == "fail: folder not writable")
+        context.readHome = reading(nil)
+        #expect(home(context) == "fail: home volume not answering")
+        context.readHome = reading(Readiness.Home(freeGB: 50, writable: true))
+        context.saveFailure = "project not saved: no room"
+        #expect(home(context) == "fail: project not saved: no room")
+        context.takesLateVolumeAnswer = false
+        _ = home(context)
+        #expect(reads.withLock { $0 }.allSatisfy { $0.hasPrefix("/b188-folder ") })
+        #expect(reads.withLock { $0.last } == "/b188-folder false", "the home read did not get the entry's rule")
+    }
+
+    /// B188: the real home read, on its volume-read thread: an access check (a `chmod 555` folder is not writable) and
+    /// the free space; keyed apart from the library volume's read, so a library read of the same path that hangs does not
+    /// hold it.
+    @Test(.offPool) func theHomeReadIsTimedAndKeyedApart() throws {
+        let folder = try tempDir("b188-home")
+        #expect(Readiness.readHome(folder.path, takesLate: true).map { $0.writable && ($0.freeGB ?? 0) > 0 } == true)
+        let held = Hold()
+        defer { held.done() }
+        #expect(Readiness.readVolume(folder.path, timeout: 0.05) { _ in
+            held.wait()
+            return Readiness.libraryVolume(NSHomeDirectory())
+        } == nil, "the library read was held")
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+        let home = Readiness.readHome(folder.path, takesLate: true)
+        #expect(home != nil, "the home read joined the held library read of the same path")
+        #expect(home?.writable == false)
     }
 
     /// B188: the engine reports a failed project save (its folder is missing: a full or unwritable folder fails the same
@@ -1786,11 +1816,16 @@ struct ShowControlTests {
         #expect(engine.readinessContext().saveFailure?.hasPrefix("show mode state not saved: ") == true)
     }
 
-    /// B188 (review): a show-mode state removal that failed at leave (the folder not writable) is tried again at the next
-    /// readiness check; once it works the failure clears, so `home` does not keep failing outside show mode, where nothing
-    /// else writes the state.
-    @Test func aFailedStateRemovalIsTriedAgainAtTheNextCheck() throws {
+    /// B188 (review): a show-mode state removal that failed at leave (the folder not writable) is tried again by the next
+    /// readiness run, on the readiness queue; once it works the failure clears, so `home` does not keep failing outside
+    /// show mode, where nothing else writes the state.
+    @Test func aFailedStateRemovalIsTriedAgainAtTheNextCheck() async throws {
         let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        let seen = Mutex<[String?]>([])
+        engine.readinessCheck = { context, _ in
+            seen.withLock { $0.append(context.saveFailure) }
+            return []
+        }
         let folder = try tempDir("b188-state")
         let file = folder.appending(path: "show-state.json")
         engine.showMode.persist(to: file)
@@ -1801,8 +1836,42 @@ struct ShowControlTests {
         engine.showMode.leave()  // the removal fails
         #expect(engine.readinessContext().saveFailure?.hasPrefix("show mode state not saved: ") == true)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
-        #expect(engine.readinessContext().saveFailure == nil, "the failed removal was not tried again")
+        engine.runReadiness()
+        #expect(await waitUntil { !seen.withLock { $0 }.isEmpty })
+        #expect(seen.withLock { $0 } == [nil], "the run did not try the removal again first")
         #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
+    /// B188 (second review): once stopping, a failed write is not tried again: after a restart's write failed, the retry
+    /// (show mode now off) would remove the earlier on-state file, which can still resume show mode. A removal that keeps
+    /// failing logs once, not at every readiness run.
+    @Test func aStoppingControllerKeepsItsStateFileAndLogsOnce() throws {
+        let lines = HTTPSServerLogTests.Lines()
+        let controller = ShowModeController(logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
+        let folder = try tempDir("b188-stop")
+        let file = folder.appending(path: "show-state.json")
+        controller.persist(to: file)
+        controller.enter()
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+        controller.leave()  // the removal fails
+        controller.retryFailedWrite()
+        controller.retryFailedWrite()  // and fails again, twice
+        #expect(lines.all.withLock { $0 }.filter { $0.hasPrefix("show mode state not saved") }.count == 1, "a failing removal logged at every retry")
+        controller.enter()  // fails as well: the file of the first entry stays
+        controller.stop(keepingState: true)  // the restart write fails
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        controller.retryFailedWrite()
+        #expect(FileManager.default.fileExists(atPath: file.path), "a retry while stopping removed the state file")
+    }
+
+    /// B188 (second review): a started engine that saves no project (B281: `projectFile` nil) still checks the folder it
+    /// would save to; an engine that never started checks none of its own. Paths only: nothing is read here.
+    @Test func aStartedEngineWithoutAProjectFileChecksItsFolder() {
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        #expect(engine.readinessContext().saveFolder == "")
+        engine.restartPendingFile = tempFile("b188-marker")  // as `start` sets it
+        #expect(engine.readinessContext().saveFolder == AppPaths.projectFile.deletingLastPathComponent().path)
     }
 
     /// B180: show mode's PreventUserIdleDisplaySleep assertion keeps the display awake whatever `pmset` displaysleep says,
