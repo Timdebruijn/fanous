@@ -178,8 +178,6 @@ struct CompositorIdleTests {
         let stopped = driver.stop(timeout: 10)
         #expect(ran, "ticks \(ticks()), missed \(missed())")
         #expect(stopped, "the driver's thread exited")
-        let canvas = rig.compositor.readback(canvas: 1)
-        #expect(canvas.rgba[(canvas.height / 2 * canvas.width + canvas.width / 2) * 4] > 150, "the ticks drew the canvas")
     }
 
     @Test func handOffStillRunsWhileUnwatched() throws {

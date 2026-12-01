@@ -520,7 +520,10 @@ Dithering to the drawable's 8-bit format uses a 64×64 blue-noise texture
     closure cost 3 per tick. With the ring full (the GPU 8 ticks behind) the
     compositor thread blocks in `waitUntilCompleted` on the oldest buffer,
     counted as `completionWaits` in `/metrics`; only headless or offscreen
-    ticking can get there, the display paths cap at 3 drawables in flight.
+    ticking can get there, the display paths cap at 3 drawables in flight
+    (except a display driver's ticks without a drawable, B275, which commit
+    too: in a GPU hang the master's thread blocks here after 8 of them and its
+    `stop()` join can time out).
     The tick's layer, output and mapped uniforms come in 9 sets, one per
     buffer that may be in flight plus the tick's own, taken in turn with every
     commit (B314): a set is written again only after the buffer that read it
