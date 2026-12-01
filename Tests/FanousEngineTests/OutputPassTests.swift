@@ -1229,7 +1229,14 @@ struct OutputPassTests {
         for _ in 0..<120 { _ = tick(.normal) }  // warm-up: the in-flight ring, Metal's caches
         let normal = (0..<20).map { _ in tick(.normal) }.min() ?? 0
         let engage = tick(.freeze)
-        print("freeze engage: \(engage - normal) allocations on the ticking thread above a normal tick (\(normal))")
+        for _ in 0..<3 { _ = tick(.freeze) }
+        for _ in 0..<3 { _ = tick(.normal) }  // released: the copy is the spare again
+        let again = tick(.freeze)
+        print("freeze engage: \(engage - normal) allocations on the ticking thread above a normal tick (\(normal)), \(again - normal) the second time")
+        #if !DEBUG
+            // the first engage in a process varies with Metal's own first use (38 to 372 measured); a repeated one does not
+            #expect(again - normal < 100, "a texture made on the render thread costs several hundred (B315)")
+        #endif
     }
 
     /// Presets from a hand-edited or foreign file never fail the output: number 0 and 256 are not presets (ch 6 = 0 is the

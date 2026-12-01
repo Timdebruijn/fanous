@@ -203,7 +203,7 @@ public final class Compositor: @unchecked Sendable {
         drawnItems.reserveCapacity(maxLayers * 2)
         syncClocks.reserveCapacity(SyncPacket.maxLayers)
         targets = [try CanvasTarget(device: context.device, id: 1, width: canvasWidth, height: canvasHeight)]
-        freezePool = FreezePool(device: context.device)
+        freezePool = FreezePool(queue: context.queue)
         freezePool.configure([(1, canvasWidth, canvasHeight)])
         outputPass.colorAttachments[0].loadAction = .dontCare
         outputPass.colorAttachments[0].storeAction = .store

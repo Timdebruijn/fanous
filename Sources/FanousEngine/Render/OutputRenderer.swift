@@ -174,11 +174,11 @@ public final class FreezePool: @unchecked Sendable {
     // ponytail: a blocking lock, taken by render threads only when Freeze engages or ends, never per frame; its critical
     // sections move references (the loader allocates outside it)
     let slots = Mutex<[Slot]>([])  // internal: tests empty it (B315)
-    private let device: MTLDevice
+    private let queue: MTLCommandQueue
     /// Signalled when a spare is taken, so the loader makes the next one at once (the media loader's `wake`).
     nonisolated(unsafe) public var wake: DispatchSemaphore?
 
-    init(device: MTLDevice) { self.device = device }
+    init(queue: MTLCommandQueue) { self.queue = queue }
 
     /// The canvases now (init, reconfigure; no render thread runs): a canvas whose size did not change keeps its slot,
     /// a new one gets a spare here. A spare Metal refuses is retried by `refill`.
@@ -186,7 +186,7 @@ public final class FreezePool: @unchecked Sendable {
         let old = slots.withLock { $0 }
         let made = canvases.map { c in
             old.first { $0.id == c.id && $0.width == c.width && $0.height == c.height }
-                ?? Slot(id: c.id, width: c.width, height: c.height, spare: Self.makeCopy(device, c.width, c.height))
+                ?? Slot(id: c.id, width: c.width, height: c.height, spare: Self.makeCopy(queue, c.width, c.height))
         }
         _ = slots.withLock { s in defer { s = made }; return s }  // the old slots are released after the unlock
     }
@@ -195,7 +195,7 @@ public final class FreezePool: @unchecked Sendable {
     public func refill() {
         let wanted = slots.withLock { $0.filter { $0.spare == nil }.map { ($0.id, $0.width, $0.height) } }
         for (id, width, height) in wanted {
-            guard let copy = Self.makeCopy(device, width, height) else { continue }
+            guard let copy = Self.makeCopy(queue, width, height) else { continue }
             slots.withLock { s in
                 if let i = s.firstIndex(where: { $0.id == id && $0.width == width && $0.height == height }), s[i].spare == nil { s[i].spare = copy }
             }
@@ -248,12 +248,19 @@ public final class FreezePool: @unchecked Sendable {
         }
     }
 
-    static func makeCopy(_ device: MTLDevice, _ width: Int, _ height: Int) -> MTLTexture? {
+    /// A spare, touched once on the GPU here (a blit on `queue`), so Metal's work for a texture's first use is done on this
+    /// thread rather than the render thread's at engage.
+    static func makeCopy(_ queue: MTLCommandQueue, _ width: Int, _ height: Int) -> MTLTexture? {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: MetalContext.canvasFormat, width: width, height: height, mipmapped: false)
         descriptor.usage = .shaderRead
         descriptor.storageMode = .private
-        let copy = device.makeTexture(descriptor: descriptor)
-        copy?.label = "freeze copy"
+        guard let copy = queue.device.makeTexture(descriptor: descriptor) else { return nil }
+        copy.label = "freeze copy"
+        if let buffer = queue.makeCommandBuffer(), let blit = buffer.makeBlitCommandEncoder() {
+            blit.optimizeContentsForGPUAccess(texture: copy)
+            blit.endEncoding()
+            buffer.commit()
+        }
         return copy
     }
 }
