@@ -36,8 +36,9 @@ has a master; a master in Freeze, Scrub or Timecode keeps sending with a
 clock that stands still, so its slaves hold or step with it. A master in
 a once mode sends rate 0 when it reaches its end frame, and in Bounce at
 each turn, and every packet carries the master's In and Out points and Play
-mode, so its slaves stay inside the same frames as the master: they loop,
-turn and stop where it does, even between two packets. The Sync
+mode, so its slaves stay inside the same frames as the master: between two
+packets they loop and stop where it does. A slave that gets no packets while
+its master bounces stays at the turning frame until the next one. The Sync
 channel is a layer parameter like any other, so Who controls applies, and
 its home value is 0: every cue and palette on the console must hold it.
 
