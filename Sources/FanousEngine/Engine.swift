@@ -770,6 +770,23 @@ public final class Engine: @unchecked Sendable {
         logger.info("engine start", metadata: ["step": "https listener"])
         server.start()
         self.server = server
+        startWatchdog(compositor: render?.compositor, control: store.queue)
+    }
+
+    /// B283: logs a frame loop or control queue that stopped moving; ends the engine only when settings.json sets
+    /// `watchdog.exitAfterSeconds` (5 s or more). Armed until `stop()` begins, which ends its thread.
+    private func startWatchdog(compositor: Compositor?, control: DispatchQueue) {
+        var exitAfter = MachineSettings.load(from: AppPaths.settingsFile).watchdog?.exitAfterSeconds  // RoleAuth logs the file's problems
+        if let seconds = exitAfter, !(seconds >= 5) {
+            logger.warning("settings.json: watchdog.exitAfterSeconds below 5 s ignored; the watchdog only logs", metadata: ["value": "\(seconds)"])
+            exitAfter = nil
+        }
+        var loops: [(name: String, beat: () -> UInt64)] = [("control queue", Watchdog.beat(of: control))]
+        // every driver ticks at least once a second, also with no bound output (headless) and on a display that gives no
+        // drawable (B275), so a still tick count is a stuck loop
+        if let compositor { loops.insert(("frame loop", { UInt64(truncatingIfNeeded: compositor.ticks.load(ordering: .relaxed)) }), at: 0) }
+        Watchdog(loops: loops, exitAfter: exitAfter, armed: { [weak self] in self?.commandsStopped.load(ordering: .relaxed) == false }, logger: logger).start()
+        logger.info("watchdog", metadata: ["exitAfter": "\(exitAfter.map { "\($0) s" } ?? "off")"])
     }
 
     /// An output's pixels: its region, else its display's size, else 1920×1080 (the UI's `outputSize`).

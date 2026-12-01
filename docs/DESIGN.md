@@ -145,6 +145,15 @@ on every display link. Budgets are measured, not assumed (§13).
   mapping/output state) → outputs back within the boot time of the engine
   (target < 3 s on the reference machine; measured in Phase 8 soak tests).
   Playback positions are not restored; DMX re-establishes state immediately.
+- A stuck engine (B283): a watchdog thread looks every 0.5 s at the frame
+  loop (the compositor's tick count: every driver ticks at least once a
+  second, a display that gives no drawable included, B275) and at the control
+  queue (a block it posts when the last one ran). A loop that stands still is
+  logged at 2 s and every 10 s after, and once when it moves again. Ending
+  the engine (`abort()`, so launchd starts it again and a crash report holds
+  every thread's stack) is off unless `settings.json` sets
+  `watchdog.exitAfterSeconds` (5 s or more): ending the engine during a show
+  is the owner's call. Armed from the end of `start()` until `stop()` begins.
 
 ### 2.4 Phase 8 as built (2026-10-24)
 
