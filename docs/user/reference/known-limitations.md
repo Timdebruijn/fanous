@@ -43,7 +43,6 @@ link here. Back to the [index](../README.md).
 | The OSC panel's address list shows `/fanous/cue/goto` with `i` although any number works. | — |
 | A sync slave that gets no packets while its master is in Bounce stays at the frame where the master turns until the next packet arrives; in a loop it runs on, and in a once mode it holds, inside the master's In and Out points. | B426 |
 | A slave layer's freewheel before it reads lost is 2 s and cannot be changed. Two Macs with the same machine id (a cloned install) throw each other's packets away with no warning. | B179 |
-| An MTC locate holds the clock, Locked, at the locate position; when the MTC source is unplugged while it holds, the Timecode panel and the status bar go on reading Locked. | B409 |
 
 ## Media and inputs
 

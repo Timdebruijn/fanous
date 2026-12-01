@@ -185,7 +185,11 @@ last set only after every join succeeded, so the next driver does not draw
 it. A driver that did not join is kept as a stray and asked again, without
 waiting, at each later forget; while one still runs, the set is kept and an
 error logged (the next driver may then draw it on a busy lock), and a canvas
-reconfigure is refused. A recompiled plan starts with
+reconfigure is refused. The next driver still starts (B276): `Compositor.tick`
+admits one thread at a time with a compare-exchange that never waits, so while
+a stray is inside a tick the later driver's ticks are skipped and counted
+(`overlappingTicks`), and a tick whose target is a whole interval or more behind
+the last one (a stray's late tick) is skipped too (`staleTargets`). A recompiled plan starts with
 the pattern and overlay lines its predecessor read.
 
 Besides B71's parameter copy (each secondary display, every frame) and B73's

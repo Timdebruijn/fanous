@@ -271,11 +271,19 @@ public final class OutputCoordinator {
         }
 
         var statuses: [OutputStatus] = []
+        var started = false  // a driver that ticks the compositor starts in this rebind
         for (displayID, ids) in binding.byDisplay {
             guard let display = displays.first(where: { $0.id == displayID }) else { continue }
+            let screen = NSScreen.screens.first(where: { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == displayID })
+            let kept = bound[displayID].map { Self.windowChange(old: $0.display, new: display, frame: $0.window.window.frame, screen: screen?.frame) }
             let window: OutputWindow
-            if let existing = bound[displayID], existing.display == display {
+            if let existing = bound[displayID], let kept, kept != .reopen {
                 window = existing.window
+                if case .move(let frame) = kept {
+                    // the main display went (lid closed, unplugged) and the global coordinates moved with it
+                    window.window.setFrame(frame, display: false)
+                    logger.info("output window moved", metadata: ["display": "\(display.name)", "frame": "\(frame)"])
+                }
             } else {
                 // The window is replaced: drop everything tied to the old one (secondary driver, and the
                 // master driver, which renders to the old window's layer) so new ones are created below.
@@ -283,8 +291,7 @@ public final class OutputCoordinator {
                 bound[displayID]?.secondary?.stop()
                 bound[displayID]?.window.close()
                 bound.removeValue(forKey: displayID)
-                guard let screen = NSScreen.screens.first(where: { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == displayID })
-                else {
+                guard let screen else {
                     logger.warning("display has no screen", metadata: ["display": "\(display.name)"])
                     // listed but not drawable yet (a hot-plug window): its outputs show as lost until a rebind finds the screen
                     for id in ids { statuses.append(OutputStatus(id: id, state: .lost, display: display.name, width: 0, height: 0, hz: 0, isMaster: false)) }
@@ -319,6 +326,7 @@ public final class OutputCoordinator {
                 if masterDriver == nil {
                     masterDriver = DrawableLoopDriver(layer: window.metalLayer, fps: fps, compositor: compositor)
                     masterDisplay = displayID
+                    started = true
                     logger.info("clock master", metadata: ["display": "\(display.name)"])
                 }
                 bound[displayID] = Bound(window: window, display: display, set: set, secondary: nil)
@@ -338,7 +346,13 @@ public final class OutputCoordinator {
         if masterDriver == nil, headless == nil {
             compositor.outputSet = nil
             headless = HeadlessDriver(fps: fps, compositor: compositor)
+            started = true
             logger.info(newMaster == nil ? "no bound output: headless compositor" : "the master display has no screen yet: headless compositor")
+        }
+        // B276: the compositor lets one thread tick at a time, so the new driver's ticks are skipped while a stray is in one
+        strays.removeAll { $0() }
+        if started, !strays.isEmpty {
+            logger.warning("a render thread that did not stop may still tick: the new one skips its ticks while it does", metadata: ["strays": "\(strays.count)"])
         }
         for id in binding.lost {
             let config = outputs.first { $0.id == id }
@@ -349,6 +363,22 @@ public final class OutputCoordinator {
         // lines never lead the picture during a drag
         editOverlay.rebuild(outputs, at: CACurrentMediaTime())
         onStatus?(statuses.sorted { $0.id < $1.id })
+    }
+
+    /// B313: an output window is kept through a display change unless what it is sized and timed by changed: the id,
+    /// the pixel size, the scale or the refresh rate. A new name, main or built-in flag or mode list does not reopen it.
+    nonisolated static func keepsWindow(_ old: DisplayInfo, _ new: DisplayInfo) -> Bool {
+        old.id == new.id && old.mode == new.mode && old.scale == new.scale
+    }
+
+    enum WindowChange: Equatable { case keep, move(CGRect), reopen }
+
+    /// What a bound window at `frame` does at a rebind: kept as it is, kept and moved onto its screen's frame (global
+    /// coordinates are based on the main display, so they move when it goes), or reopened: the display changed as
+    /// `keepsWindow` sees it, or it has no screen (the rebuild path then reports its outputs lost).
+    nonisolated static func windowChange(old: DisplayInfo, new: DisplayInfo, frame: CGRect, screen: CGRect?) -> WindowChange {
+        guard keepsWindow(old, new), let screen else { return .reopen }
+        return frame == screen ? .keep : .move(screen)
     }
 
     /// false = the master's thread did not stop within 1 s, so a tick may still be in flight (B118).

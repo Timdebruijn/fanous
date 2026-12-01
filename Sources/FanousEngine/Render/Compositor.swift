@@ -149,6 +149,18 @@ public final class Compositor: @unchecked Sendable {
     /// The thread that ran the last tick (the driver's); the bench counts its allocations (§4.6, B97).
     /// `pthread_t` bits, 0 before the first tick.
     package let tickThread = Atomic<UInt>(0)
+    /// Held by the tick in progress (B276). A driver that did not join within its stop's 1 s (a stray) may still be
+    /// ticking when the coordinator starts the next one; the second entry returns at once and is counted, so two threads
+    /// never run the tick's state at the same time. A stray can be blocked inside a tick wherever the tick can wait: the
+    /// GPU wait for the oldest command buffer in flight, `makeCommandBuffer()` at the queue's limit, a live source's frame
+    /// slot (ADR-0002, B73), a tap (Syphon's publish takes its own lock, the preview encodes). For as long as it is, the
+    /// next driver's ticks are skipped (`overlappingTicks` in `/metrics`); a block that never ends stops the ticking, where
+    /// a second thread in the tick would corrupt its state.
+    private let ticking = Atomic<Bool>(false)
+    /// Ticks that returned at once because another thread was inside the tick (B276).
+    public let overlappingTicks = Atomic<Int>(0)
+    /// Ticks skipped because their target was a whole interval or more behind the last tick's: a stopped driver's late tick (B276).
+    public let staleTargets = Atomic<Int>(0)
     private var lastSequence: UInt64 = 0
     /// Static-picture reuse (nothing visible changed since the canvas was last drawn): what the last drawn canvas showed.
     private var drawItems: [DrawItem] = []
@@ -404,6 +416,17 @@ public final class Compositor: @unchecked Sendable {
 
     /// One compositor tick. `target` is the target presentation time (host seconds).
     public func tick(target: Double, drawable: CAMetalDrawable?) {
+        guard ticking.compareExchange(expected: false, desired: true, ordering: .acquiring).exchanged else {
+            overlappingTicks.wrappingAdd(1, ordering: .relaxed)
+            return
+        }
+        defer { ticking.store(false, ordering: .releasing) }  // every return below
+        // a target a whole interval or more behind the last one comes from a driver that was stopped and ran late (B276):
+        // every driver's targets are host time and move forward, and a canvas change resets `lastTarget`
+        if lastTarget > 0, target <= lastTarget - 1 / fps {
+            staleTargets.wrappingAdd(1, ordering: .relaxed)
+            return
+        }
         let signpost = Signposts.id(self)  // a thumbnail's compositor ticks on the library thread meanwhile
         Signposts.begin("tick", id: signpost)
         defer { Signposts.end("tick", id: signpost) }

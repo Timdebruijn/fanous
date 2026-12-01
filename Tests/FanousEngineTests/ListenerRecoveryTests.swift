@@ -18,6 +18,11 @@ import Testing
 /// `RecoveringListener.stateChanged` with a `.failed` state. Backoffs are milliseconds here, 1 s to 5 s in the engine.
 @Suite(.serialized) struct ListenerRecoveryTests {
     static let fast = (first: 0.01, max: 0.04)
+    /// How long a test waits for the FIRST datagram of a step: long, since it costs time only when none comes. On a Mac
+    /// at load 60 to 100 the feedback after a recreate (a new `NWConnection` of its own to the subscriber) did not arrive
+    /// within the 5 s of `messages(for:)` or the 10 s of an earlier `receive` (3 of 4 failed full runs, 5.7 s and 11.3 s).
+    /// A check that nothing MORE comes starts at that first datagram and lasts a window the test controls.
+    static let first = 60.0
 
     static func capture() -> (Logger, HTTPSServerLogTests.Lines) {
         let lines = HTTPSServerLogTests.Lines()
@@ -207,7 +212,7 @@ import Testing
         defer { p.close() }
         let cookie = try await offPool { try OSCFeedbackServerTests.subscribe(p, listener: p, prefix: "/fanous/cue", to: port) }
         p.send(OSCMessage("/fanous/subscribe/ack", [.string(cookie)]), to: port)
-        #expect(try await offPool { p.messages(for: 0.3).map(\.address) } == ["/fanous/cue/current"])
+        #expect(try await offPool { p.messages(for: 0.3, first: Self.first).map(\.address) } == ["/fanous/cue/current"])
         let key = OSCSubscriptions.Key(host: "127.0.0.1", port: p.port)
         #expect(await waitUntil { store.queue.sync { osc.flows.pinnedKeys == [key] && !osc.flows.flows.isEmpty } })
 
@@ -216,15 +221,15 @@ import Testing
         #expect(await waitUntil { store.queue.sync { osc.flows.flows.isEmpty } }, "flows of the failed listener left")
         #expect(await waitUntil { osc.failure == nil && osc.udp.listener !== old && osc.boundUDPPort == port }, "\(osc.failure ?? "no failure")")
         box.state.withLock { $0["/fanous/cue/current"] = [.float32(3)] }
-        // up to 10 s: a loaded Mac (the full parallel suite) took longer than 2 s once; a send before the new connection is
-        // ready is queued and sent at ready, not lost (30 of 30 runs under 8 busy processes: sent at `setup`, completed
-        // without error at `ready`), so only the time is widened. Anything else that arrives first fails it.
-        let silent = try await offPool { Self.receive(p, timeout: 10) }
+        // a send before the new connection is ready is queued and sent at ready, not lost (30 of 30 runs under 8 busy
+        // processes: sent at `setup`, completed without error at `ready`), and a loaded Mac (load 60 to 100) took more than
+        // 10 s to get there: wait for the first datagram as long as `first` allows. Anything else that arrives first fails it.
+        let silent = try await offPool { Self.receive(p, timeout: Self.first) }
         #expect(silent?.0.map(OSCFeedbackServerTests.Client.flatten) == [OSCMessage("/fanous/cue/current", [.float32(3)])], "no feedback before the controller sent again")
         #expect(silent.map { $0.1 != port } == true)
 
         let (pong, from) = try await offPool { () -> (OSCPacket?, UInt16) in
-            for _ in 0..<50 {
+            for _ in 0..<(Int(Self.first) * 10) {
                 p.send(OSCMessage("/fanous/ping"), to: port)
                 if let reply = Self.receive(p, timeout: 0.1) { return reply }
             }
@@ -234,7 +239,7 @@ import Testing
         box.state.withLock { $0["/fanous/cue/current"] = [.float32(2)] }
         let change = try await offPool { () -> (OSCPacket?, UInt16) in
             // the pongs of the probes before the first answered one may still come
-            for _ in 0..<50 {
+            for _ in 0..<(Int(Self.first) * 10) {
                 let next = Self.receive(p, timeout: 0.1)
                 if let next, next.0 != .message(OSCMessage("/fanous/pong")) { return next }
             }
@@ -267,16 +272,16 @@ import Testing
             feedback.stop()
         }
         _ = try await listeningPort { osc.boundUDPPort }
-        #expect(try await offPool { target.messages(for: 0.3) } == [OSCMessage("/fanous/show/mode", [.int32(0)])])
+        #expect(try await offPool { target.messages(for: 0.3, first: Self.first) } == [OSCMessage("/fanous/show/mode", [.int32(0)])])
         target.send(OSCMessage("/fanous/ping"), to: port)  // its flow is now its reply path
-        #expect(try await offPool { target.messages(for: 0.3).map(\.address) } == ["/fanous/pong"])
+        #expect(try await offPool { target.messages(for: 0.3, first: Self.first).map(\.address) } == ["/fanous/pong"])
         #expect(await waitUntil { store.queue.sync { !osc.flows.flows.isEmpty } })
 
         let old = try #require(osc.udp.listener)
         store.queue.sync { osc.udp.stateChanged(.failed(.posix(.ENETDOWN)), of: old) }
         #expect(await waitUntil { store.queue.sync { osc.flows.flows.isEmpty } })
         box.state.withLock { $0["/fanous/show/mode"] = [.int32(1)] }
-        #expect(try await offPool { target.messages(for: 0.3) } == [OSCMessage("/fanous/show/mode", [.int32(1)])])
+        #expect(try await offPool { target.messages(for: 0.3, first: Self.first) } == [OSCMessage("/fanous/show/mode", [.int32(1)])])
     }
 
     /// The fixed target named "localhost" (matched to its 127.0.0.1 flow by name), which also sends from its feedback
@@ -304,14 +309,21 @@ import Testing
             let bytes = message.encoded()
             _ = withUnsafePointer(to: &to) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(fd, bytes, bytes.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) } }
         }
-        func changes(within seconds: Double) -> [OSCMessage] {
+        /// Waits up to `Self.first` for `wanted` (any non-pong message when nil), then collects for `window` more: the
+        /// wait does not race the check that nothing else comes.
+        func changes(window: Double, wanted: OSCMessage? = nil) -> [OSCMessage] {
             setReceiveTimeout(fd, 0.1)
             var out: [OSCMessage] = []
             var buffer = [UInt8](repeating: 0, count: 2000)
-            let end = Date().addingTimeInterval(seconds)
+            var end = Date().addingTimeInterval(Self.first)
+            var found = false
             while Date() < end {
                 let n = recv(fd, &buffer, buffer.count, 0)
                 if n > 0, let packet = try? OSCPacket.parse(Array(buffer[0..<n])) { out += OSCFeedbackServerTests.Client.flatten(packet).filter { $0.address != "/fanous/pong" } }
+                if !found, wanted.map(out.contains) ?? !out.isEmpty {
+                    found = true
+                    end = Date().addingTimeInterval(window)
+                }
             }
             return out
         }
@@ -332,7 +344,7 @@ import Testing
             feedback.stop()
         }
         _ = try await listeningPort { osc.boundUDPPort }
-        #expect(try await offPool { changes(within: 0.5) } == [OSCMessage("/fanous/show/mode", [.int32(0)])])
+        #expect(try await offPool { changes(window: 0.3) } == [OSCMessage("/fanous/show/mode", [.int32(0)])])
         send(OSCMessage("/fanous/ping"), to: port)  // its flow becomes its reply path, stored under "localhost"
         #expect(await waitUntil { store.queue.sync { !osc.flows.flows.isEmpty } })
         try await Task.sleep(for: .milliseconds(200))
@@ -341,7 +353,8 @@ import Testing
         store.queue.sync { osc.udp.stateChanged(.failed(.posix(.ENETDOWN)), of: old) }
         #expect(await waitUntil { osc.failure == nil && osc.udp.listener !== old && osc.boundUDPPort == port })
         box.state.withLock { $0["/fanous/show/mode"] = [.int32(1)] }
-        #expect(try await offPool { changes(within: 0.7) }.contains(OSCMessage("/fanous/show/mode", [.int32(1)])))
+        let mode1 = OSCMessage("/fanous/show/mode", [.int32(1)])
+        #expect(try await offPool { changes(window: 0.3, wanted: mode1) }.contains(mode1))
     }
 
     /// The next datagram at `client` and the port it came from.

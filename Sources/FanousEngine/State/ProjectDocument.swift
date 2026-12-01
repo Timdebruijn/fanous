@@ -87,11 +87,37 @@ public enum ProjectDocument {
     /// Layer → canvas (layer numbers from 1); a layer not listed is on canvas 1. Stored sparse in `/layerCanvas`.
     public static func layerCanvases(from project: JSONValue) -> [Int: Int] {
         guard case .object(let map)? = project["layerCanvas"] else { return [:] }
-        var result: [Int: Int] = [:]
-        for (key, value) in map {
-            if let layer = Int(key), let canvas = value.int { result[layer] = canvas }
+        return numberedEntries(map).entries.compactMapValues(\.int)
+    }
+
+    /// An object keyed by numbers (`/layerCanvas`, `/syphon`, ...) as one entry per number: `"1"` and `"01"` both read as
+    /// 1, so the canonical spelling wins, else the smallest key (B335). `ignored` names the losers, which the next write
+    /// of the object drops (the start version keeps the file as it was).
+    static func numberedEntries(_ map: [String: JSONValue]) -> (entries: [Int: JSONValue], ignored: [String]) {
+        var entries: [Int: JSONValue] = [:]
+        var ignored: [String] = []
+        let keys = map.keys.compactMap { key in Int(key).map { (key: key, number: $0) } }
+        for k in keys.sorted(by: { a, b in (a.key == String(a.number) ? 0 : 1, a.key) < (b.key == String(b.number) ? 0 : 1, b.key) }) {
+            if entries[k.number] == nil { entries[k.number] = map[k.key] } else { ignored.append(k.key) }
         }
-        return result
+        return (entries, ignored)
+    }
+
+    /// The keys the project's number-keyed objects lose (a hand-edited file), for the log: one line per key
+    /// `numberedEntries` ignores, and one per object naming the keys that are no number (`" 1"`, `"1.0"`). Both are
+    /// dropped at the next save of that object; the start version keeps the file as it was loaded.
+    static func numberKeyIssues(in project: JSONValue) -> [String] {
+        (["layerCanvas"] + LiveCatalog.Kind.allCases.map(\.rawValue)).flatMap { name -> [String] in
+            guard case .object(let map)? = project[name] else { return [] }
+            var issues = numberedEntries(map).ignored.map {
+                "/\(name)/\($0) names the same number as another key and is dropped at the next save; the start version keeps it"
+            }
+            let notNumbers = map.keys.filter { Int($0) == nil }.sorted()
+            if !notNumbers.isEmpty {
+                issues.append("/\(name): keys that are no number are dropped at the next save (the start version keeps them): \(notNumbers.map { "\"\($0)\"" }.joined(separator: ", "))")
+            }
+            return issues
+        }
     }
 
     static func setLayerCanvases(_ map: [Int: Int], in project: inout JSONValue) throws {
@@ -106,8 +132,8 @@ public enum ProjectDocument {
     /// `capture.forget`. Gone until they are seen. `/capture` also keeps each device's `model` (the uid fallback).
     public static func liveNumbers(_ kind: LiveCatalog.Kind, from project: JSONValue) -> [LiveCatalog.Entry] {
         guard case .object(let map)? = project[kind.rawValue] else { return [] }
-        return map.compactMap { key, entry in
-            guard let file = Int(key), let source = entry[kind.fields.source]?.string else { return nil }
+        return numberedEntries(map).entries.compactMap { file, entry in
+            guard let source = entry[kind.fields.source]?.string else { return nil }
             let model = kind.fields.model.flatMap { entry[$0]?.string } ?? ""
             return LiveCatalog.Entry(kind: kind, file: file, source: source, name: entry[kind.fields.name]?.string ?? "", gone: true, model: model)
         }.sorted { $0.file < $1.file }
