@@ -347,7 +347,10 @@ struct ShowControlTests {
                 while index < end {
                     let buffer = UnsafeBufferPointer(rebasing: all[index..<min(end, index + 512)])
                     input.receive(buffer, hostTime: UInt64(Double(index) * ticksPerSample))
-                    while input.undelivered > 0 {}  // paced as the device paces it: the ring holds half a second
+                    // paced as the device paces it (the ring holds half a second); bounded, so a stalled queue fails the frame
+                    // count below instead of hanging the suite
+                    let deadline = ContinuousClock.now + .seconds(5)
+                    while input.undelivered > 0, ContinuousClock.now < deadline {}
                     index += 512
                 }
             }
@@ -359,7 +362,31 @@ struct ShowControlTests {
         if MaskTests.release { #expect(allocations == 0, "\(allocations) allocations") }
         #expect(await waitUntil { clock.framesSeen.load(ordering: .relaxed) >= 145 }, "\(clock.framesSeen.load(ordering: .relaxed)) frames reached the clock")
         let end = Double(samples.count / 512 * 512) / sampleRate
+        #expect(input.framesDropped.load(ordering: .relaxed) == 0)
         #expect(clock.current(at: end).state == .locked && abs(Double(clock.current(at: end).frameCount) - (90_000 + end * 25)) <= 1)
+    }
+
+    /// B308 review: while the delivery queue is held, the ring keeps the first 16 frames and the rest are dropped and
+    /// counted (the delivery queue logs the count when it runs again); every decoded frame is one or the other.
+    @Test func ltcFramesThatFindTheRingFullAreCounted() async {
+        let sampleRate = 48_000.0
+        let clock = TimecodeClock()
+        let input = LTCInput(clock: clock, logger: testLogger)
+        input.prepare(sampleRate: sampleRate)
+        let samples = LTCEncoder.samples(frames: (0..<100).map { Timecode(frameCount: 90_000 + $0, rate: .fps25) }, sampleRate: sampleRate)
+        let held = DispatchSemaphore(value: 0)
+        input.deliveryQueue.async { held.wait() }
+        samples.withUnsafeBufferPointer { all in
+            var index = 0
+            while index + 512 <= all.count {
+                input.receive(UnsafeBufferPointer(rebasing: all[index..<index + 512]), hostTime: 0)
+                index += 512
+            }
+        }
+        held.signal()
+        #expect(await waitUntil { input.undelivered == 0 })
+        let seen = clock.framesSeen.load(ordering: .relaxed), dropped = input.framesDropped.load(ordering: .relaxed)
+        #expect(seen == LTCInput.decodedCapacity && dropped > 70 && seen + dropped >= 95, "\(seen) delivered, \(dropped) dropped")
     }
 
     /// Acceptance: the chase against a generated LTC file (the decoder → clock path of `LTCInput`) is on the frame being

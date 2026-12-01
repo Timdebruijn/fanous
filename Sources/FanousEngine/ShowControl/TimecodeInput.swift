@@ -41,7 +41,8 @@ public final class TimecodeClock: @unchecked Sendable {
         set { freewheelBits.store(newValue.bitPattern, ordering: .relaxed) }
     }
     private let freewheelBits = Atomic<UInt64>(2.0.bitPattern)
-    /// Every decoded frame, on the source's thread (cue triggers; the engine dispatches onward), with `running`.
+    /// Every decoded frame, on the thread that updates the clock (LTC: its delivery queue; MTC: its input queue), with
+    /// `running` (cue triggers; the engine dispatches onward).
     nonisolated(unsafe) public var onFrame: ((Timecode, Double, Bool) -> Void)?
     public let framesSeen = Atomic<Int>(0)
 
@@ -150,9 +151,14 @@ public final class LTCInput: @unchecked Sendable {
     private let written = Atomic<Int>(0)  // audio thread
     private let delivered = Atomic<Int>(0)  // delivery queue
     private let delivering = Atomic<Bool>(true)  // false from `stop`
+    /// Frames that found the ring full; the delivery queue logs them, at most once per `dropLogEvery` seconds.
+    let framesDropped = Atomic<Int>(0)
+    static let dropLogEvery = 10.0
+    nonisolated(unsafe) private var dropsLogged = 0  // delivery queue only
+    nonisolated(unsafe) private var lastDropLog = -Double.infinity  // delivery queue only
     /// Frames decoded and not yet handed to the clock (tests).
     var undelivered: Int { written.load(ordering: .acquiring) - delivered.load(ordering: .acquiring) }
-    private let deliveryQueue = DispatchQueue(label: "org.fanous.ltc", qos: .userInteractive)
+    let deliveryQueue = DispatchQueue(label: "org.fanous.ltc", qos: .userInteractive)  // internal for a test (B308)
     private let delivery: DispatchSourceUserDataAdd
     /// The last tenth of a second's peak as `Float` bits, `UInt32.max` until the first window, and the host time of
     /// the buffer that completed it (B137).
@@ -312,17 +318,30 @@ public final class LTCInput: @unchecked Sendable {
             // sub-frame phase: the host time at which the frame's last bit ended
             let offset = Double(frame.endSampleIndex - bufferStart) / sampleRate
             let written = written.load(ordering: .relaxed)
-            guard written - delivered.load(ordering: .acquiring) < Self.decodedCapacity else { return }
+            guard written - delivered.load(ordering: .acquiring) < Self.decodedCapacity else {
+                framesDropped.wrappingAdd(1, ordering: .relaxed)
+                return
+            }
             decoded[written % Self.decodedCapacity] = (Self.timeAtEnd(of: frame), bufferHostTime + offset, frame.running)
             self.written.store(written + 1, ordering: .releasing)
             any = true
         }
+        // ponytail: waking an idle delivery queue can make one kernel call (a workqueue thread request), no allocation
+        // and no lock; a dedicated thread on a semaphore if that ever shows in the audio callback's time
         if any { delivery.add(data: 1) }
     }
 
-    /// Delivery queue: hands the decoded frames to the clock in order (its lock, and `onFrame`'s hop to the cue runner,
-    /// happen here, not on the audio thread). Nothing after `stop`.
+    /// Delivery queue: hands the decoded frames to the clock in order. The clock's Mutex and `onFrame`'s hop to the cue
+    /// runner (about 2 allocations per frame) happen here, not on the audio thread. Nothing after `stop`.
     private func deliver() {
+        let dropped = framesDropped.load(ordering: .relaxed)
+        if dropped > dropsLogged {
+            let now = CACurrentMediaTime()
+            if now - lastDropLog >= Self.dropLogEvery {
+                logger.warning("LTC frames dropped: the delivery queue fell half a second behind", metadata: ["dropped": "\(dropped - dropsLogged)", "total": "\(dropped)"])
+                (dropsLogged, lastDropLog) = (dropped, now)
+            }
+        }
         var next = delivered.load(ordering: .relaxed)
         while delivering.load(ordering: .acquiring), next < written.load(ordering: .acquiring) {
             let frame = decoded[next % Self.decodedCapacity]
