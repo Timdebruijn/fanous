@@ -116,6 +116,22 @@ export interface UniverseInfo {
   source: string;
   ageSeconds: number; // -1 = never seen
   conflict?: boolean; // two Art-Net senders: the first in control, the other standby (B306); always sent by the engine
+  /** B347: what the engine's caps did on this universe since it started; absent when nothing */
+  limits?: UniverseLimits;
+}
+
+/** Packets of new sACN sources refused (16 per universe), sACN sources replaced by a higher priority, packets of a third
+ * Art-Net sender ignored (a universe takes two): per kind the count since the engine started and the seconds
+ * since the last one; absent: never. */
+export interface UniverseLimits {
+  sourcesRefused?: LimitCount;
+  sourcesReplaced?: LimitCount;
+  sendersIgnored?: LimitCount;
+}
+
+export interface LimitCount {
+  count: number;
+  ageSeconds: number;
 }
 
 export interface LayerStatus {
@@ -269,6 +285,8 @@ export interface LiveDoc {
     internalValues: Record<string, { key: string; raw: number; source: string }[]>;
     /** Seconds until a fixture's UI values are released; only fixtures whose console is being received (B27). */
     uiExpiresIn: Record<string, number>;
+    /** B347: packets of universes refused past the 256 the engine holds, since it started; absent when none */
+    universesRefused?: { packets: number; ageSeconds: number };
   };
   layers: LayerStatus[];
   ingest: IngestJobDoc[];

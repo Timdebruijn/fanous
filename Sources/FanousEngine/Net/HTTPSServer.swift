@@ -57,6 +57,9 @@ public final class HTTPSServer: @unchecked Sendable {
         var tick = 1.0
     }
     nonisolated(unsafe) var limits = Limits()
+    /// The uptime clock every deadline reads; replaced by a test only, which then moves time by hand so that a starved
+    /// test runner cannot make a client "silent" (set before `start()`).
+    nonisolated(unsafe) var uptime: @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime }
     /// Open connections per address (loopback included, though not capped).
     private let open = Mutex<[String: Int]>([:])
     /// Refusals since start, and those since the last log line.
@@ -297,7 +300,7 @@ private final class ClientConnection: @unchecked Sendable {
             if case .ready = state {
                 // TLS is done: from here `request` counts, from now (the handshake had its own deadline)
                 handshakeDone = true
-                lastReceived = Self.now
+                lastReceived = now
             }
             if case .cancelled = state {
                 connection.stateUpdateHandler = nil
@@ -308,7 +311,7 @@ private final class ClientConnection: @unchecked Sendable {
                 server.release(remoteAddress)
             }
         }
-        lastSent = Self.now
+        lastSent = now
         // a leeway, so the kernel can coalesce the timers of thousands of connections
         let tick = server.limits.tick
         let timer = DispatchSource.makeTimerSource(queue: queue)
@@ -320,7 +323,7 @@ private final class ClientConnection: @unchecked Sendable {
         receive()
     }
 
-    private static var now: Double { ProcessInfo.processInfo.systemUptime }
+    private var now: Double { server.uptime() }
 
     private func stopTimer() {
         timer?.cancel()
@@ -332,7 +335,7 @@ private final class ClientConnection: @unchecked Sendable {
     /// within `silent`. The cancel ends the pending receive or send, whose completion cleans up as for any other end.
     private func checkDeadlines() {
         let limits = server.limits
-        let now = Self.now
+        let now = self.now
         if let websocket {
             let reason: String
             if handler?.isAuthenticated == false, now - upgraded > limits.hello {
@@ -360,7 +363,7 @@ private final class ClientConnection: @unchecked Sendable {
     }
 
     private func receive() {
-        lastReceived = Self.now
+        lastReceived = now
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [self] data, _, isComplete, error in
             if let data, !data.isEmpty { buffer.append(contentsOf: data) }
             receiveEnded = isComplete || error != nil
@@ -406,7 +409,7 @@ private final class ClientConnection: @unchecked Sendable {
             server.log(request, response)
             send(response, includeBody: false, close: false)
             self.handler = handler
-            upgraded = Self.now
+            upgraded = now
             lastPing = upgraded
             let session = WebSocketSession(connection: connection, remoteAddress: request.remoteAddress, handler: handler)
             websocket = session
@@ -489,13 +492,13 @@ private final class ClientConnection: @unchecked Sendable {
     /// One slice at a time: each slice the transport takes is progress, so a long response to a slow client is not cut
     /// by the deadline, and a client that takes nothing more is (B269).
     private func send(_ bytes: Data, close: Bool) {
-        lastSent = Self.now
+        lastSent = now
         let slice = bytes.prefix(Self.slice)
         connection.send(
             content: slice,
             completion: .contentProcessed { [self] error in
                 if error == nil, slice.count < bytes.count { return send(bytes.dropFirst(slice.count), close: close) }
-                lastSent = Self.now
+                lastSent = now
                 if close { return connection.cancel() }
                 sending = false
                 if error != nil {  // the connection is gone: answer nothing more, end it
