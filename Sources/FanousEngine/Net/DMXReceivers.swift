@@ -165,7 +165,7 @@ public final class SACNReceiver: @unchecked Sendable {
             let reason = (error as? POSIXError).map { String(cString: strerror($0.code.rawValue)) } ?? "\(error)"
             let text = "\(reason), trying again"
             if problem.withLock({ $0 }) != text {
-                logger.error("sACN port in use; trying again", metadata: ["port": "\(port)", "error": "\(reason)", "retry": "\(String(format: "every %g s at most", backoff.max))"])
+                logger.error("sACN port not bound: \(reason); trying again", metadata: ["port": "\(port)", "error": "\(reason)", "retry": "\(String(format: "every %g s at most", backoff.max))"])
             }
             problem.withLock { $0 = text }
             let item = DispatchWorkItem { [weak self] in _ = self?.open() }

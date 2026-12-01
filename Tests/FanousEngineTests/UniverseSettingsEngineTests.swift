@@ -246,10 +246,11 @@ struct UniverseSettingsEngineTests {
         var settings = UniverseSettings(for: Self.a0)
         settings.protocols = .sacn
         store.setUniverseSettings([Self.a0: settings])
-        let sacn = SACNReceiver(store: store, logger: testLogger, port: port)
+        let lines = HTTPSServerLogTests.Lines()
+        let sacn = SACNReceiver(store: store, logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) }, port: port)
         sacn.backoff = (0.05, 0.2)
         defer { sacn.stop() }
-        #expect(sacn.start(groups: [:]) == nil)
+        #expect(sacn.start(groups: ["lo0": [64]]) == nil)
         let failure = try #require(sacn.failure)
         #expect(failure == "Address already in use, trying again")
 
@@ -259,9 +260,11 @@ struct UniverseSettingsEngineTests {
         #expect(item.state == .warn && !item.blocks && item.detail == "not listening: \(failure)")
         try await Task.sleep(for: .milliseconds(500))  // several attempts while it is held
         #expect(sacn.failure == failure)
+        #expect(lines.all.withLock { $0.filter { $0.hasPrefix("sACN port not bound: Address already in use; trying again") }.count } == 1, "one line for several attempts")
 
         close(holder)
         #expect(await waitUntil { sacn.failure == nil })
+        #expect(sacn.isMember(64, on: "127.0.0.1"), "the groups are joined after the late bind")
         #expect(await waitUntil(every: .milliseconds(50)) {
             sendUDP(try! Self.sacn(64, sequence: 1), to: port)
             return Self.intensity(store)?.raw == 0x4040

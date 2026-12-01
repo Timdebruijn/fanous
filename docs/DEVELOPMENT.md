@@ -356,9 +356,10 @@ network, and the System screen's readiness list open. Patch Layer 1 on `S 1`.
       the same Mac: both show multicast; note that unicast now goes to sACNView
       only.
 - [ ] **Port held.** Quit Fanous, run `nc -u -l 5568`, start the engine: it runs,
-      the log says "sACN port in use", readiness warns "sACN port 5568
-      available"; Art-Net still works. Quit nc, Engine › Restart Engine: sACN is
-      back.
+      the log says "sACN port not bound: Address already in use; trying
+      again", readiness warns "sACN port 5568 available"; Art-Net still works.
+      Quit nc: within 5 s the log says "sACN listening" and sACN is back, no
+      restart.
 - [ ] **Load.** 32 universes at full rate for 10 minutes: no silent universe,
       the DMX to photon p99 under System › Live metrics stays where it is with Art-Net.
 - [ ] **Priority takeover.** Two sources on S 1, priority 150 and 100, different

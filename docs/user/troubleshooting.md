@@ -90,7 +90,7 @@ another program, or hung), Start Engine restarts it, and the outputs go
 black for a moment. Read the log first. A port held by another program
 (8443, Art-Net 6454, sACN 5568, OSC 8000) does not stop the engine; the log says
 "HTTPS listener failed; trying again", "Art-Net listener failed; trying
-again", "sACN port in use; trying again" or "OSC UDP failed; trying again", the engine runs without that
+again", "sACN port not bound: …; trying again" or "OSC UDP failed; trying again", the engine runs without that
 listener and tries again every 5 s at most, so it listens again within 5 s
 of that program quitting; the readiness items **Art-Net port 6454
 available**, **sACN port 5568 available** and **OSC port 8000 available** warn meanwhile ([known limitations](reference/known-limitations.md#show-mode-and-the-machine)).
@@ -485,7 +485,7 @@ log show --predicate 'subsystem == "org.fanous"' --last 1h
 | "HTTPS listener failed; trying again", "Art-Net listener failed; trying again", "OSC UDP failed; trying again", "OSC TCP failed; trying again" | That listener could not open or stopped working (a port another program holds, the network gone); the engine runs without it and makes it again every 5 s at most, logging the next line only when the outcome changes: "HTTPS listening", "Art-Net listening", "OSC listening" (UDP), "OSC TCP listening" when it is back |
 | "… waiting for a usable network" | macOS holds that listener until a network is up; it listens by itself then |
 | "CITP listener failed; trying again" | The CITP server's port stopped working; the console does not list Fanous until "CITP listening" (a new port, announced by the next beacon) |
-| "sACN port in use; trying again" | Another program holds UDP 5568 exclusively; the engine runs without sACN, binds again every 5 s at most and logs "sACN listening" when it is back. The readiness item warns meanwhile |
+| "sACN port not bound: …; trying again" | The sACN port could not be opened, with the reason ("Address already in use": another program holds UDP 5568 exclusively); the engine runs without sACN, binds again every 5 s at most and logs "sACN listening" when it is back. The readiness item warns meanwhile |
 | "sync port in use; not receiving sync packets" | System › Sync: apply a free port |
 | "CITP start failed", "CITP PLoc beacon failed (firewall?)" | The console will not list Fanous |
 | "media not found", "media open failed" | The layer's row says the same |
