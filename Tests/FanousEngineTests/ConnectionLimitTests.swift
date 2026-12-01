@@ -469,8 +469,8 @@ import Testing
         return fd
     }
 
-    /// B303: a console that streams and asks for thumbnails but reads nothing holds at most `maxQueuedBytes` plus one
-    /// message in the engine: stream frames and layer status are dropped, requests wait unread. Before, every answer and
+    /// B303: a console that streams and asks for thumbnails but reads nothing holds at most `maxQueuedBytes` plus the answer
+    /// to one request (here one thumbnail) in the engine: stream frames and layer status are dropped, requests wait unread. Before, every answer and
     /// frame queued in the connection until the stall check (30 s): 200 requests here queued 12.8 MB.
     @Test func aCITPConsoleThatStopsReadingHoldsBoundedSends() async throws {
         let (server, port) = try await Self.citp(
@@ -481,8 +481,30 @@ import Testing
         defer { close(fd) }
         #expect(await waitUntil(Self.wait) { server.status.withLock { $0.dropped } > 0 }, "frames are dropped")
         try await Task.sleep(for: .milliseconds(500))
-        #expect(server.queuedBytes <= CITPServer.Session.maxQueuedBytes + 64_100, "at most the limit and one message")
+        #expect(server.queuedBytes <= CITPServer.Session.maxQueuedBytes + 64_100, "at most the limit and one answer")
         #expect(server.status.withLock { $0.clients.count } == 1, "the stall check, not the limit, closes a console")
+    }
+
+    /// B303 review: a server stopped and released while its sessions still have receives, sends and their `.cancelled`
+    /// state to come: none of those callbacks may reach the freed server (they ran through an `unowned` reference and
+    /// trapped). A console that is behind (sends pending, requests buffered) and one with a whole request still unread.
+    @Test func callbacksAfterTheServerIsReleasedDoNotReachIt() async throws {
+        weak var released: CITPServer?
+        var consoles: [Int32] = []
+        do {
+            let (server, port) = try await Self.citp(stallLimit: 60, thumbnail: { _ in [UInt8](repeating: 0xCD, count: 64_000) })
+            released = server
+            consoles.append(try await Self.console(port, sending: Self.clientInformation + Array([[UInt8]](repeating: Self.thumbnailRequest, count: 40).joined())))
+            consoles.append(try await Self.console(port, sending: Self.clientInformation))
+            #expect(await waitUntil(Self.wait) { server.queuedBytes > CITPServer.Session.maxQueuedBytes && server.status.withLock { $0.clients.count } == 2 })
+            server.stop()
+        }
+        // the second console sends a request and closes: its receive completion delivers a whole message after the stop
+        let request = Self.thumbnailRequest
+        _ = request.withUnsafeBytes { Darwin.send(consoles[1], $0.baseAddress, $0.count, 0) }
+        consoles.forEach { close($0) }
+        #expect(await waitUntil(.seconds(5)) { released == nil }, "the server is freed")
+        try await Task.sleep(for: .seconds(1))  // the connections' last callbacks run now; a trap ends the test process
     }
 
     /// B303: requests left unread while a console was behind are answered, in order, once it reads again.

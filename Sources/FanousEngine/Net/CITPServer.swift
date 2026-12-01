@@ -399,7 +399,9 @@ public final class CITPServer: @unchecked Sendable {
         let label: String
         /// The peer's address, as the cap per address counts it.
         let host: String
-        private unowned let server: CITPServer
+        /// Weak: a connection's last callbacks (a receive, a send completion, `.cancelled`) can run after the server that
+        /// stopped it is freed, and must then do nothing (B303 review: through `unowned` they trapped).
+        private weak var server: CITPServer?
         var version: MSEXVersion?
         var streams: [Stream] = []
         private var buffer: [UInt8] = []
@@ -417,8 +419,10 @@ public final class CITPServer: @unchecked Sendable {
         private var sendProgress = 0.0
         /// B303: bytes handed to the connection and not yet taken by the transport. Above `maxQueuedBytes` layer status and
         /// stream frames are dropped and the session reads no request (they wait in the kernel, the console's sends back up)
-        /// until the console has taken enough: a console that stops reading holds at most this plus one answer (a GETh of a
-        /// whole library), and the stall check closes it after `stallLimit`.
+        /// until the console has taken enough: a console that stops reading holds at most this plus the answer to one request,
+        /// and the stall check closes it after `stallLimit`. ponytail: an answer is not split, so a GETh of a whole folder
+        /// (one EThn per element, up to 255 thumbnails, several MB) is queued whole; checking per element means resuming
+        /// an answer midway, worth it if folders of hundreds of large thumbnails show up in the memory figures.
         private(set) var queued = 0
         static let maxQueuedBytes = 256 * 1024
         /// Over `maxQueuedBytes` with requests waiting: no receive is armed until a send completion brings it under.
@@ -444,10 +448,11 @@ public final class CITPServer: @unchecked Sendable {
                 if case .failed = state { connection.cancel() }
                 if case .cancelled = state {
                     self.fallback?.cancel()
-                    server.forget(self)
+                    server?.forget(self)
                 }
             }
-            let item = DispatchWorkItem { [weak self] in if let self { server.assumeVersion1_0(self) } }
+            guard let server else { return }
+            let item = DispatchWorkItem { [weak self] in if let self { self.server?.assumeVersion1_0(self) } }
             fallback = item
             server.queue.asyncAfter(deadline: .now() + Self.fallbackDelay, execute: item)
             connection.start(queue: server.queue)
@@ -458,13 +463,14 @@ public final class CITPServer: @unchecked Sendable {
             lastReceived = ProcessInfo.processInfo.systemUptime  // armed: the stall counts only time the server waits to read
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [self] data, _, isComplete, error in
                 if let data { buffer.append(contentsOf: data) }
-                process()
+                if error == nil { process() }  // a failed or cancelled connection answers nothing more
                 if isComplete || error != nil { return connection.cancel() }
                 if !paused { receive() }  // paused: the send completion that ends it reads on
             }
         }
 
         private func process() {
+            guard let server else { return }
             while buffer.count >= CITPHeader.size {
                 guard queued <= Self.maxQueuedBytes else {
                     paused = true
@@ -492,7 +498,7 @@ public final class CITPServer: @unchecked Sendable {
             }
         }
 
-        /// For `stop()`: no send completion after it reads on, so none reaches a server that is gone by then.
+        /// For `stop()`: no send completion after it reads on.
         func close() {
             paused = false
             connection.cancel()
@@ -501,10 +507,10 @@ public final class CITPServer: @unchecked Sendable {
         /// `droppable`: the next one replaces it (layer status, a stream frame); not sent above `maxQueuedBytes`.
         func send(_ packet: CITPPacket, requestIndex: UInt16 = 0, droppable: Bool = false) {
             if droppable, queued > Self.maxQueuedBytes {
-                server.status.withLock { $0.dropped += 1 }
+                server?.status.withLock { $0.dropped += 1 }
                 if !behind {
                     behind = true
-                    server.logger.info("CITP client behind: layer status and stream frames dropped", metadata: ["peer": "\(label)", "queued": "\(queued)"])
+                    server?.logger.info("CITP client behind: layer status and stream frames dropped", metadata: ["peer": "\(label)", "queued": "\(queued)"])
                 }
                 return
             }

@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- Engine: a CITP session holds at most 256 KiB of unsent data plus one message: above it layer status and stream frames are dropped and the console's next requests wait until it reads (B303) (PR #515)
+- Engine: a CITP session holds at most 256 KiB of unsent data plus the answer to one request: above it layer status and stream frames are dropped and the console's next requests wait until it reads (B303) (PR #515)
 
 - Web: svelte 5.59.1 → 5.59.2, runtime fixes (stale derived after a disconnect, effect flushing) (PR #506)
 

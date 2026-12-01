@@ -3732,8 +3732,9 @@ groundwork and small engine pieces first):
   status and stream frames are dropped (the first drop logged per session) and
   the session reads no further request until its console has taken enough, so
   requests wait in the kernel and the console's own sends back up instead of
-  their answers queuing in the engine: at most 256 KiB plus one message (a GETh
-  of a whole folder) per session. The TLS handshake has its
+  their answers queuing in the engine: at most 256 KiB plus the answer to one
+  request per session. An answer is not split: a GETh of a whole folder (one
+  EThn per element, up to 255 thumbnails, several MB) is queued whole. The TLS handshake has its
   own 30 s from accept; the request deadline starts when it is done. No TCP keepalive: the pings and the send
   progress find a dead peer without it.
 - Rate limiting on login (5/min per IP), CSRF not needed (cookie SameSite
