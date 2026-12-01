@@ -159,8 +159,8 @@ on every display link. Budgets are measured, not assumed (§13).
   the script samples `/metrics` (now with `totalFrames`, `totalMissed`,
   `totalLate`, `totalStaleFrames` and `pid`) and the engine's RSS every second, `kill -9`s the
   engine at the kill interval and times `/healthz` coming back, and writes
-  `docs/benchmarks/soak-<date>.{csv,md}` with PASS/FAIL: no missed (dropped)
-  frames outside the first 5 s after a (re)start, RSS growth under 100 MB
+  `docs/benchmarks/soak-<date>.{csv,md}` with PASS/FAIL (counts from the
+  soak's start): no missed (dropped) frames outside the first 5 s after a (re)start, RSS growth under 100 MB
   after a 5-minute warm-up, every restart under 3 s (§2.3), stale frames
   (B371) outside those windows within 10 per change the generator can make
   (one per layer every 3 s; `STALE_PER_CHANGE`); late presents

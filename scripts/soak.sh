@@ -31,8 +31,8 @@ fields() { python3 -c 'import json,sys
 d=json.load(sys.stdin); print(" ".join(str(d.get(k, "")) for k in ("pid","totalFrames","totalMissed","totalLate","frames","gpuMsP99","cpuMsP99","dmxToPhotonMsP99","textureMisses","clients","uptimeSeconds","totalStaleFrames")))' 2>/dev/null || true; }
 engine_pid() { lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null | head -1; }
 
-# stale frames count from the soak's start: the engine may have counted some before it
-m=$(metrics); read -r pid _ _ _ _ _ _ _ _ _ _ stale0 <<< "$(echo "$m" | fields)"
+# missed, late and stale frames count from the soak's start: the engine may have counted some before it
+m=$(metrics); read -r pid _ missed0 late0 _ _ _ _ _ _ _ stale0 <<< "$(echo "$m" | fields)"
 [[ -n "$pid" ]] || { echo "no engine answers on https://127.0.0.1:$PORT (start the agent first)"; exit 1; }
 echo "soak: ${HOURS} h, $LAYERS layers, engine pid $pid ($LABEL), kill every ${KILL_EVERY_S}s → $CSV"
 "$BIN/fanous-bench" dmx --layers "$LAYERS" --files "$FILES" --seconds "$SECONDS_TOTAL" >/dev/null 2>&1 &
@@ -41,7 +41,7 @@ trap 'kill $DMX_PID 2>/dev/null || true' EXIT
 
 echo "t,pid,rss_mb,total_frames,total_missed,total_late,total_stale,fps,gpu_p99_ms,cpu_p99_ms,dmx_p99_ms,texture_misses,clients,event" > "$CSV"
 start=$(date +%s); next_kill=$(( KILL_EVERY_S > 0 ? KILL_EVERY_S : 0 )); restarts=(); fails=(); warns=()
-warm_rss=""; last_pid=$pid; prev_missed=0; prev_late=0; prev_stale=${stale0:-0}; stale=0; judged_s=0; in_restart=0
+warm_rss=""; last_pid=$pid; prev_missed=${missed0:-0}; prev_late=${late0:-0}; prev_stale=${stale0:-0}; stale=0; judged_s=0; in_restart=0
 while :; do
   now=$(date +%s); t=$(( now - start )); [[ $t -ge $SECONDS_TOTAL ]] && break
   event=""
