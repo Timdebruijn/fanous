@@ -547,8 +547,12 @@ enum OutputPass {
             plan.missed = false
             for id in plan.canvases where plan.held[id] == nil {
                 guard let source = canvas(id) else { continue }  // not rendering: its slices are black anyway
+                guard let pool else {
+                    plan.missed = true
+                    continue
+                }
                 if blit == nil { blit = buffer.makeBlitCommandEncoder() }
-                guard let pool, let encoder = blit, let taken = pool.hold(id, width: source.width, height: source.height, master: master, buffer: buffer) else {
+                guard let encoder = blit, let taken = pool.hold(id, width: source.width, height: source.height, master: master, buffer: buffer) else {
                     plan.missed = true
                     continue
                 }
