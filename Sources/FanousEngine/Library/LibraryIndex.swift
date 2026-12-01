@@ -133,6 +133,7 @@ public final class LibraryIndex: @unchecked Sendable {
     var saveInterval: TimeInterval = 2
     /// B430: a file modified less than this long ago is still being written (a Finder copy, an export): it is probed once
     /// its date is this old (every write moves it), so a copy is read once, whole, not at every scan while it grows.
+    /// Shortened by a test only.
     var settleTime: TimeInterval = 2
     /// Cache writes and the bytes they wrote, for the tests (B328).
     let cacheWrites = Atomic<Int>(0), cacheBytes = Atomic<Int>(0)
@@ -173,7 +174,10 @@ public final class LibraryIndex: @unchecked Sendable {
         var snapshot = LibrarySnapshot.empty
         var byKey: [MediaKey: String] = [:]
         var cache: [String: CacheEntry] = [:]  // key = path|mtime|size
-        var pendingProbes: [String] = []
+        /// By path, with the cache key the scan listed it under: a probe whose file changed since is skipped (B430).
+        var pendingProbes: [(path: String, key: String)] = []
+        /// B430: the files the last scan found still being written.
+        var waiting: Set<String> = []
         /// B267: the cache key that was in work when the engine stopped before this start, and how often that happened.
         var stoppedIn: (key: String, stops: Int)?
         /// B328: cache changes since the last write, and when that was (system uptime).
@@ -349,7 +353,7 @@ public final class LibraryIndex: @unchecked Sendable {
         var folders: [LibraryFolder] = []
         var byKey: [MediaKey: String] = [:]
         var fileCount = 0, invalidCount = 0
-        var probes: [String] = []
+        var probes: [(path: String, key: String)] = []
         let rootExists = fm.fileExists(atPath: root.path)
         var complete = true  // B328: every listing and stat below answered
         func list(_ url: URL) -> [String] {
@@ -364,7 +368,10 @@ public final class LibraryIndex: @unchecked Sendable {
         let inShow = paused
         let now = Date().timeIntervalSince1970
         var waiting: Set<String> = []  // B430: written to now, not probed yet
-        let (cache, deferred) = state.withLock { ($0.cache, $0.deferred) }
+        let (cache, deferred, last) = state.withLock { ($0.cache, $0.deferred, $0.snapshot) }
+        // B430: size and date of each file in the last scan; one that differs is being written, whatever its date says (a
+        // server clock that is off, a date set only at close, a 2 s date resolution)
+        let lastSeen = Dictionary(last.folders.lazy.flatMap(\.items).map { ($0.path, ($0.size, $0.modified)) }, uniquingKeysWith: { first, _ in first })
         for folderName in folderNames {
             let folderURL = root.appending(path: folderName)
             guard let isDirectory = (try? folderURL.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory else {
@@ -426,13 +433,14 @@ public final class LibraryIndex: @unchecked Sendable {
                     item.thumbnail = cached.thumbnail
                     item.status = cached.status
                     item.reason = cached.reason
-                    if !inShow, cache[Self.cacheKey(item)] == nil { probes.append(url.path) }  // playable while its thumbnail waits
-                } else if (-settleTime..<settleTime).contains(now - modified) {
-                    // "probing" until a scan finds it settled (scheduled below); a date up to that much ahead is a write since
-                    // `now` was taken, one further ahead (another machine's clock) is not waited for
+                    if !inShow, cache[Self.cacheKey(item)] == nil { probes.append((url.path, Self.cacheKey(item))) }  // playable while its thumbnail waits
+                } else if (-settleTime..<settleTime).contains(now - modified) || lastSeen[url.path].map({ $0 != (size, modified) }) == true {
+                    // "probing" until a scan finds it settled (scheduled below): its date settleTime old and its size and date
+                    // those of the scan before. A date up to that much ahead is a write since `now` was taken, one further
+                    // ahead (another machine's clock) is not waited for
                     waiting.insert(url.path)
                 } else {
-                    probes.append(url.path)
+                    probes.append((url.path, Self.cacheKey(item)))
                 }
                 if item.status == .playable, let n = number, let f = item.file { byKey[MediaKey(folder: n, file: f)] = url.path }
                 items.append(item)
@@ -447,9 +455,11 @@ public final class LibraryIndex: @unchecked Sendable {
         let same = state.withLock { s in
             var unchanged = snapshot
             unchanged.scannedAt = s.snapshot.scannedAt
-            let same = s.snapshot.scannedAt != 0 && Self.growthHidden(unchanged, waiting) == Self.growthHidden(s.snapshot, waiting)
+            // a file that starts or stops being written is a change (the scan that finds it settled queues its probe)
+            let same = s.snapshot.scannedAt != 0 && s.waiting == waiting && Self.growthHidden(unchanged, waiting) == Self.growthHidden(s.snapshot, waiting)
             if same { snapshot = unchanged }
             s.snapshot = snapshot
+            s.waiting = waiting
             s.byKey = byKey
             s.pendingProbes = probes
             s.scanComplete = complete
@@ -468,7 +478,7 @@ public final class LibraryIndex: @unchecked Sendable {
 
     /// B430: `snapshot` with the size and date of the files in `waiting` that it lists as probing left out, so a file that
     /// grows while it is written is no change (no new `scannedAt`, every client would refetch `/api/library` at each scan);
-    /// its appearing and the scan that finds it settled are.
+    /// its appearing and the scan that finds it settled are (`rescan` compares the waiting sets too).
     static func growthHidden(_ snapshot: LibrarySnapshot, _ waiting: Set<String>) -> LibrarySnapshot {
         guard !waiting.isEmpty else { return snapshot }
         var copy = snapshot
@@ -495,7 +505,7 @@ public final class LibraryIndex: @unchecked Sendable {
 
     private func probeLoop() {
         while running.load(ordering: .relaxed) {
-            guard let path = state.withLock({ $0.pendingProbes.isEmpty ? nil : $0.pendingProbes.removeFirst() }) else {
+            guard let next = state.withLock({ $0.pendingProbes.isEmpty ? nil : $0.pendingProbes.removeFirst() }) else {
                 // B267: nothing in work, so a marker kept from the last stop (its file changed or went) blames no one
                 try? FileManager.default.removeItem(at: markerFile)
                 prune()
@@ -510,14 +520,17 @@ public final class LibraryIndex: @unchecked Sendable {
                 probeWake.wait()
                 continue
             }
-            autoreleasepool { probe(URL(fileURLWithPath: path)) }
+            autoreleasepool { probe(URL(fileURLWithPath: next.path), listedAs: next.key) }
         }
         probeExited.signal()
     }
 
-    private func probe(_ url: URL) {
+    /// `listedAs`: the cache key the scan queued it under; a file a later scan found changed (being written again) is not
+    /// read here: that scan decides (B430).
+    private func probe(_ url: URL, listedAs listed: String) {
         guard let item = state.withLock({ s in s.snapshot.folders.lazy.flatMap(\.items).first { $0.path == url.path } }) else { return }
         let key = Self.cacheKey(item)
+        guard key == listed else { return }
         probes.wrappingAdd(1, ordering: .relaxed)
         let stops = state.withLock { s -> Int in
             guard let stoppedIn = s.stoppedIn, stoppedIn.key == key else { return 0 }
@@ -851,7 +864,7 @@ public final class LibraryIndex: @unchecked Sendable {
 
     /// Debounced: one rescan 500 ms after the first event of a burst (DESIGN.md §8.1); `after` a file settles (B430). One
     /// pending at a time: a scan that still finds a file waiting schedules the next.
-    private func scheduleRescan(after delay: TimeInterval = 0.5) {
+    func scheduleRescan(after delay: TimeInterval = 0.5) {
         eventQueue.async { [self] in
             guard !rescanPending else { return }
             rescanPending = true

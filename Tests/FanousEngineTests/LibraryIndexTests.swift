@@ -201,7 +201,35 @@ struct LibraryIndexTests {
         #expect(index.snapshot.scannedAt == stamp && changes.count.load(ordering: .relaxed) == 1, "a file still being written changed")  // B430
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: root.appending(path: "001_Show/001_a.mov").path)
         index.rescan()
-        #expect(index.snapshot.scannedAt > stamp && changes.count.load(ordering: .relaxed) == 2, "a new size is a change")
+        #expect(index.snapshot.scannedAt == stamp, "a new date since the last scan: still being written")
+        index.rescan()
+        #expect(index.snapshot.scannedAt > stamp && changes.count.load(ordering: .relaxed) == 2, "settled: a change")
+    }
+
+    /// B430: a file whose date lies in the past but whose size grew since the last scan (a server clock that is off, a date
+    /// set only at close, a 2 s date resolution) is still being written: not probed until a scan finds it as the one before.
+    @Test func aFileThatGrewSinceTheLastScanWaitsWhateverItsDate() async throws {
+        let root = try tempDir("fanous-library")
+        let file = root.appending(path: "001_Show/001_a.png")
+        let date = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 - 60).rounded())
+        try Self.png(file)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        let index = LibraryIndex(root: root, cacheDirectory: try tempDir("fanous-library-cache"), logger: testLogger)
+        index.settleTime = 0.5
+        index.start()
+        defer { index.stop() }
+        #expect(await waitUntil(every: .milliseconds(20)) { index.resolve(MediaKey(folder: 1, file: 1)) != nil }, "an old file is probed at once")
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(repeating: 0, count: 16))  // after the PNG's end: still a PNG
+        try handle.close()
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        index.rescan()
+        #expect(index.snapshot.folders.first?.items.first?.status == .probing)
+        try await Task.sleep(for: .milliseconds(200))  // nothing to wait for: the library thread would probe a queued file now
+        #expect(index.probes.load(ordering: .relaxed) == 1, "probed although it grew since the last scan")
+        #expect(await waitUntil(every: .milliseconds(20)) { index.probes.load(ordering: .relaxed) == 2 }, "not probed once settled")
+        #expect(await waitUntil(every: .milliseconds(20)) { index.resolve(MediaKey(folder: 1, file: 1)) != nil })
     }
 
     /// B430: a file copied into a numbered folder (one append every 100 ms, as a copy grows it; on one open file, or opened
@@ -209,6 +237,7 @@ struct LibraryIndexTests {
     /// it grows, and its growth bumps no `scannedAt` (every client refetches `/api/library` on one); it shows "probing"
     /// meanwhile and is probed once, after it stopped growing, with a new `scannedAt` for its result; nothing is written to
     /// the cache while it grows. In show mode too.
+    /// The settle time is shortened to 0.5 s and the copy to 1.5 s; the measurements in PR #543 used 2 s and 20 s.
     @Test(arguments: [(false, false), (false, true), (true, true)])
     func aGrowingFileIsProbedOnceItStopsGrowing(inShow: Bool, reopen: Bool) async throws {
         let root = try tempDir("fanous-library")
@@ -220,16 +249,16 @@ struct LibraryIndexTests {
         index.onChange = { changes.count.wrappingAdd(1, ordering: .relaxed) }
         index.thumbnailer = { _, _, _ in "t.jpg" }
         index.paused = inShow
+        index.settleTime = 0.5
         index.start()
         defer { index.stop() }
         #expect(await waitUntil(every: .milliseconds(20)) { index.resolve(MediaKey(folder: 1, file: 1)) != nil }, "an old file is probed at once")
-        try await Task.sleep(for: .milliseconds(1500))  // FSEvents may still deliver the setup (see above)
         let (scans, probes, changed) = (index.rescans.load(ordering: .relaxed), index.probes.load(ordering: .relaxed), changes.count.load(ordering: .relaxed))
         let writes = index.cacheWrites.load(ordering: .relaxed)
         let copy = root.appending(path: "001_Show/002_copy.mov")
         FileManager.default.createFile(atPath: copy.path, contents: nil)
         var handle = try FileHandle(forWritingTo: copy)
-        let seconds = 4.0
+        let seconds = 1.5
         let chunk = Data(repeating: 7, count: 64 * 1024)
         var copying: [LibraryItem.Status] = []
         for _ in 0..<Int(seconds * 10) {

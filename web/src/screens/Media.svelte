@@ -94,7 +94,8 @@
     untrack(() => void load());
   });
 
-  // Metadata and thumbnails arrive after the scan without a new scannedAt: poll while anything is still probing.
+  // Metadata and thumbnails arrive after the scan; the engine stamps scannedAt once a batch of probes is done (B430). Poll
+  // while anything is still probing: between batches, and while a file waits until it is no longer being written.
   $effect(() => {
     void loads;
     if (!probing) return;
