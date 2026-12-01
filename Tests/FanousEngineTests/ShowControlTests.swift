@@ -384,7 +384,9 @@ struct ShowControlTests {
             }
         }
         held.signal()
-        #expect(await waitUntil { input.undelivered == 0 })
+        // `framesSeen`, not `undelivered`: the delivery queue moves its index before the clock counts the frame
+        #expect(await waitUntil { clock.framesSeen.load(ordering: .relaxed) >= LTCInput.decodedCapacity })
+        input.deliveryQueue.sync {}
         let seen = clock.framesSeen.load(ordering: .relaxed), dropped = input.framesDropped.load(ordering: .relaxed)
         #expect(seen == LTCInput.decodedCapacity && dropped > 70 && seen + dropped >= 95, "\(seen) delivered, \(dropped) dropped")
     }

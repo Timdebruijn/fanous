@@ -334,14 +334,7 @@ public final class LTCInput: @unchecked Sendable {
     /// Delivery queue: hands the decoded frames to the clock in order. The clock's Mutex and `onFrame`'s hop to the cue
     /// runner (about 2 allocations per frame) happen here, not on the audio thread. Nothing after `stop`.
     private func deliver() {
-        let dropped = framesDropped.load(ordering: .relaxed)
-        if dropped > dropsLogged {
-            let now = CACurrentMediaTime()
-            if now - lastDropLog >= Self.dropLogEvery {
-                logger.warning("LTC frames dropped: the delivery queue fell half a second behind", metadata: ["dropped": "\(dropped - dropsLogged)", "total": "\(dropped)"])
-                (dropsLogged, lastDropLog) = (dropped, now)
-            }
-        }
+        logDrops()
         var next = delivered.load(ordering: .relaxed)
         while delivering.load(ordering: .acquiring), next < written.load(ordering: .acquiring) {
             let frame = decoded[next % Self.decodedCapacity]
@@ -349,6 +342,16 @@ public final class LTCInput: @unchecked Sendable {
             delivered.store(next, ordering: .releasing)
             clock.update(frame.timecode, at: frame.hostTime, source: "LTC", running: frame.running)
         }
+    }
+
+    /// Delivery queue: the frames dropped since the last line, at most once per `dropLogEvery` unless `now` (`stop`).
+    private func logDrops(now: Bool = false) {
+        let dropped = framesDropped.load(ordering: .relaxed)
+        guard dropped > dropsLogged else { return }
+        let time = CACurrentMediaTime()
+        guard now || time - lastDropLog >= Self.dropLogEvery else { return }
+        logger.warning("LTC frames dropped: the delivery queue fell half a second behind", metadata: ["dropped": "\(dropped - dropsLogged)", "total": "\(dropped)"])
+        (dropsLogged, lastDropLog) = (dropped, time)
     }
 
     /// The time when a decoded frame's last bit has ended: the frame after it (B290). A frame's 80 bits carry its own
@@ -367,7 +370,7 @@ public final class LTCInput: @unchecked Sendable {
         }
         // the frames still on their way are dropped, so none lands on the clock after its stop
         delivering.store(false, ordering: .releasing)
-        deliveryQueue.sync {}
+        deliveryQueue.sync { logDrops(now: true) }  // and the drops not logged yet are
         clock.stop()
     }
 
