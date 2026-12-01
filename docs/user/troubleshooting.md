@@ -152,10 +152,20 @@ silent ([the limits](reference/files-and-ports.md)). What the log says:
   that no ingest job held: it cannot go to the Trash; delete it by hand if
   it is not needed" (a warning): the library is on a volume without a
   Trash. "_incoming not cleaned up: the ingest queue did not load cleanly"
-  (a warning): the queue file could not be read, or an earlier one was set
-  aside as `ingest-queue.json.corrupt`, so the start left `_incoming/` as it
-  was. Move the `.corrupt` file away once its jobs are dealt with, and the
-  next start cleans up again.
+  (a warning): the queue file could not be read, or an earlier one is still
+  set aside, so the start left `_incoming/` as it was.
+- "an ingest queue was set aside: its jobs are not restored; move it away to
+  let the engine clean up _incoming again" (a warning at every start, with
+  the `file`): `ingest-queue.json.corrupt-<time>` in
+  `~/Library/Application Support/Fanous/` is the old queue file the engine
+  could not read (a JSON list of jobs). Its jobs are not restored: upload
+  those files again. Their copies stay in `_incoming/` while the file is
+  there; once you move it away, the next start moves every copy no job holds
+  to the Trash. "ingest queue file cannot be set aside: the queue is not
+  saved until its file can be read or set aside" (an error): the engine
+  could not rename the unreadable file, so it saves no queue changes in this
+  run; a transcode that replaces a file in place then fails with "the
+  ingest queue could not be saved; the source was left in place".
 
 ## The iPad warns about the certificate
 
