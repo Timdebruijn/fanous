@@ -50,9 +50,9 @@ public final class Compositor: @unchecked Sendable {
     /// The set the last tick drew: the compositor thread's, except `forgetTickOutputSet`.
     private var tickOutputSet: OutputSet?
 
-    /// Main actor, only after the driver that ticked has joined: the next driver's first tick must not draw the previous
-    /// driver's set when its first try finds the lock busy (B309 review), nor touch the `held` of a set another display's
-    /// thread may now adopt as its `previous`.
+    /// Main actor, only while no driver ticks the compositor (`OutputCoordinator.forgetDrawnSet` checks it): the next
+    /// driver's first tick must not draw the previous driver's set when its first try finds the lock busy (B309 review),
+    /// nor touch the `held` of a set another display's thread may now adopt as its `previous`.
     func forgetTickOutputSet() { tickOutputSet = nil }
     /// Engine only: with nothing consuming the canvas (no drawable, preview, Syphon client or CITP stream) a tick
     /// still runs hand-off, clocks, audio and decoder requests, but encodes no GPU work. Off by default (tests read back).

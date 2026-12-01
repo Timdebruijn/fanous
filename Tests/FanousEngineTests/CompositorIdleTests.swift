@@ -221,6 +221,22 @@ struct CompositorIdleTests {
         #expect(generator.encodeCount == 2, "drawn in the tick it becomes visible")
     }
 
+    /// B309 review: a master takes over from the headless driver: once it joined, the compositor forgets the set it drew
+    /// last. Every rebind with the master display unchanged takes the same path with no headless driver: then nothing
+    /// may be forgotten, as the master's own driver is ticking (the forget would race its tick). Before, `headless?.stop()
+    /// == false` was false for a nil driver too, and every mapping edit forgot.
+    @MainActor @Test func onlyAJoinedHeadlessDriverMakesTheCompositorForgetItsSet() throws {
+        let rig = try Rig(idleWork: false, offscreen: false)
+        let coordinator = OutputCoordinator(compositor: rig.compositor, context: rig.context, fps: 60, displays: [], logger: testLogger)
+        coordinator.apply(outputs: [], clockMaster: nil)  // no display: the headless driver ticks
+        defer { coordinator.stop() }
+        let before = coordinator.drawnSetForgets
+        coordinator.stopHeadless(display: "test")
+        #expect(coordinator.drawnSetForgets == before + 1, "the headless driver joined: forgotten once")
+        coordinator.stopHeadless(display: "test")  // a rebind with the master unchanged: no headless driver
+        #expect(coordinator.drawnSetForgets == before + 1, "no headless driver: nothing forgotten")
+    }
+
     /// B31: the headless loop of an output coordinator without displays keeps running through a canvas change, at the
     /// new size and rate; a canvas that cannot be made leaves the old one running.
     @MainActor @Test func setCanvasesRunsTheCompositorAtTheNewSizeAndRate() async throws {

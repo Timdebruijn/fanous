@@ -217,7 +217,7 @@ public final class OutputCoordinator {
         }
         defer { rebind(stale: stale) }
         guard stopped else { throw RenderError.pipeline("a render thread did not stop within 1 s; canvas unchanged") }
-        compositor.forgetTickOutputSet()
+        forgetDrawnSet()
         try change()
     }
 
@@ -239,7 +239,7 @@ public final class OutputCoordinator {
         if !joined { logger.warning("a render thread did not stop within 1 s; a tick may still be in flight") }
         bound.removeAll()
         compositor.outputSet = nil
-        if joined { compositor.forgetTickOutputSet() }
+        if joined { forgetDrawnSet() }
     }
 
     /// `stale`: displays whose driver did not stop (B118), on top of those found here.
@@ -312,12 +312,7 @@ public final class OutputCoordinator {
                 // before the set is published: a headless tick hands `compositor.outputSet` to the preview tap. A failed join
                 // (a tick over 1 s, B128) is logged and not acted on: it was not logged before, and no other join on this
                 // hardware was ever seen to fail (5.5 days of fanousd.log); CI's e2e binds no display, so no master takes over there
-                if headless?.stop() == false {
-                    logger.warning("the headless render thread did not stop within 1 s while a master took over; its last tick may read the new set", metadata: ["display": "\(display.name)"])
-                } else {
-                    compositor.forgetTickOutputSet()
-                }
-                headless = nil
+                stopHeadless(display: display.name)
                 compositor.outputSet = set
                 if masterDriver == nil {
                     masterDriver = DrawableLoopDriver(layer: window.metalLayer, fps: fps, compositor: compositor)
@@ -357,7 +352,30 @@ public final class OutputCoordinator {
         masterDriver = nil
         masterDisplay = nil
         compositor.outputSet = nil
-        if joined { compositor.forgetTickOutputSet() }
+        if joined, headless == nil { forgetDrawnSet() }  // a running headless driver still ticks: its stop forgets
         return joined
+    }
+
+    /// A master takes over from the headless driver, if one runs: it stops, and once it joined the compositor's last set
+    /// goes with it. With no headless driver nothing is stopped or forgotten (the master's own driver may be ticking).
+    func stopHeadless(display: String) {
+        guard let driver = headless else { return }
+        headless = nil
+        if driver.stop() {
+            forgetDrawnSet()
+        } else {
+            logger.warning("the headless render thread did not stop within 1 s while a master took over; its last tick may read the new set", metadata: ["display": "\(display)"])
+        }
+    }
+
+    /// Calls of `forgetDrawnSet` (tests).
+    private(set) var drawnSetForgets = 0
+
+    /// The compositor forgets the set it drew last (B309), so the next driver's first tick cannot draw it on a busy lock.
+    /// Only while no driver ticks the compositor: the forget writes what the tick reads without a lock.
+    private func forgetDrawnSet() {
+        precondition(masterDriver == nil && headless == nil, "forgetDrawnSet while a driver ticks the compositor")
+        drawnSetForgets += 1
+        compositor.forgetTickOutputSet()
     }
 }

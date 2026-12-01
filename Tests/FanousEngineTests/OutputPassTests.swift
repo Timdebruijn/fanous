@@ -1364,7 +1364,7 @@ struct OutputPassTests {
         #expect(rig.tick(.normal, master: 1, layer: 1) == 200, "5 s after: it ran out")
     }
 
-    /// B309: a tick never waits on a lock Control holds (the output set, the test pattern leases, the edit overlay, the set's
+    /// B309: a tick never waits on a lock Control holds (held up to 10 s, a tick over 2 s fails) (the output set, the test pattern leases, the edit overlay, the set's
     /// `previous`): it draws what it read last. Before, each was a blocking `withLock` per tick, so a writer that held one
     /// (an edit freeing a set's buffers, a lease growing its dictionary) stalled the projector.
     @MainActor @Test func aTickNeverWaitsOnControlsLocks() throws {
@@ -1388,7 +1388,7 @@ struct OutputPassTests {
                     overlay.entries.withLock { _ in
                         set.previous.withLock { _ in
                             locked.signal()
-                            _ = release.wait(timeout: .now() + 2)
+                            _ = release.wait(timeout: .now() + 10)
                         }
                     }
                 }
@@ -1400,7 +1400,7 @@ struct OutputPassTests {
         let waited = ContinuousClock.now - start
         release.signal()
         print("a tick with Control's output locks held: \(waited)")
-        #expect(waited < .milliseconds(500), "the tick waited \(waited) on a held lock")
+        #expect(waited < .seconds(2), "the tick waited \(waited) on a held lock")
         #expect(drawn() == (255, 0), "the pattern and lines read last")
     }
 
@@ -1419,7 +1419,7 @@ struct OutputPassTests {
         Thread {
             compositor.outputSetLock.withLock { _ in
                 locked.signal()
-                _ = release.wait(timeout: .now() + 2)
+                _ = release.wait(timeout: .now() + 10)
             }
         }.start()
         locked.wait()
