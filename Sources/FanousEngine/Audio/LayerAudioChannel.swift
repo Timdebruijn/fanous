@@ -130,7 +130,7 @@ public final class LayerAudioChannel: @unchecked Sendable {
     private var appliedGeneration = 0
     private var alignedGeneration = 0  // the segment whose first pull landed on the clock (B393)
     private var alignNext = true  // the channel was inactive: the next pull lands on the clock (B393)
-    private var stepLanding = false  // the next landing is a step's (realign, underrun): counted in `landings`
+    private var resumed = true  // the next landing follows a start or a pause: not a step's, not counted in `landings`
     private var correcting = 0  // -1: playing faster (dropping frames, as a resample since B321), 1: slower (repeating), until the audio is on the clock or the drift changes sign, not only until inside the window (B394)
     private var previousGainL: Float = 0
     private var previousGainR: Float = 0
@@ -447,7 +447,7 @@ public final class LayerAudioChannel: @unchecked Sendable {
     public func pull(
         into left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frames: Int, wantedPTS: Double, atHostNanos host: UInt64 = .max
     ) {
-        if realignFlag.load(ordering: .relaxed), realignFlag.exchange(false, ordering: .relaxed) { alignNext = true; stepLanding = true }  // `realign()`
+        if realignFlag.load(ordering: .relaxed), realignFlag.exchange(false, ordering: .relaxed) { alignNext = true }  // `realign()`
         // before the retrigger's stamp, on this producer's own segment: a handed-over one is never heard, so its drain
         // does not wait (the new producer seeks at once, at the in point)
         let holding = host < jumpStampNanos.load(ordering: .relaxed)
@@ -461,7 +461,7 @@ public final class LayerAudioChannel: @unchecked Sendable {
         guard active, frames > 0 else {
             previousGainL = 0
             previousGainR = 0
-            if !active { alignNext = true; stepLanding = false }  // a resume's landing is no step's
+            if !active { alignNext = true; resumed = true }  // a resume's landing is no step's
             return
         }
         pullCount.add(1, ordering: .relaxed)
@@ -505,11 +505,11 @@ public final class LayerAudioChannel: @unchecked Sendable {
                 }
                 drift = 0
                 if skip < available && lead < frames {  // landed; a ring that held less than the lag, or a lead of a whole callback, is tried again at the next pull
-                    if stepLanding, generation == alignedGeneration { landingCount.add(1, ordering: .relaxed) }  // a new segment lands anyway
+                    if !resumed, generation == alignedGeneration { landingCount.add(1, ordering: .relaxed) }  // a new segment lands anyway
                     alignedGeneration = generation
                     alignNext = false
                     correcting = 0
-                    stepLanding = false
+                    resumed = false
                 }
             }
             peakDriftMicros.max(abs(drift) * 1_000_000 / Self.sampleRate, ordering: .relaxed)
@@ -582,7 +582,6 @@ public final class LayerAudioChannel: @unchecked Sendable {
         if written < frames && !reachedEnd.load(ordering: .relaxed) {
             underrunCount.add(1, ordering: .relaxed)
             alignNext = true  // the frames that were not there were never heard: land on the clock at the next pull (B394 nudged them out)
-            stepLanding = true
         }
     }
 
