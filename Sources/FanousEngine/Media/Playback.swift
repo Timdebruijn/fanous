@@ -658,9 +658,10 @@ public final class MediaLoader: @unchecked Sendable {
             if changes.contains(.captureDevices) { liveSourcesChanged(.capture) }
             if changes.contains(.screens) { liveSourcesChanged(.screens) }
             if changes.contains(.capturePermission) {
-                for i in loaded.indices where captureOpen[i] == nil {
-                    let key = MediaKey(packed: loaded[i])
-                    if media[key]?.capture != nil || isNumbered(key, .capture) { loaded[i] = .max }  // never a packed key: opened again below
+                // the camera the layer shows, also while its file selection has not come or waits (B366)
+                for i in shown.indices where captureOpen[i] == nil {
+                    let key = MediaKey(packed: shown[i])
+                    if media[key]?.capture != nil || isNumbered(key, .capture) { reopenShown(i) }
                 }
             }
             for (i, open) in captureOpen.enumerated() {
@@ -706,6 +707,7 @@ public final class MediaLoader: @unchecked Sendable {
                         defer { (status.error, status.notCome) = (nil, nil) }
                         return status.error != nil
                     }
+                    waiting[i]?.before = nil  // a cleared text does not come back with its selection
                     if failed, opening[i] == nil, loaded[i] == shown[i], blank[i] { loaded[i] = .max }  // never a packed key: opened again below
                 }
                 let want = layer.wanted.load(ordering: .relaxed)
@@ -733,8 +735,8 @@ public final class MediaLoader: @unchecked Sendable {
                         waiting[i] = wait
                         continue
                     }
-                    // its open starts: "is waiting" no longer holds (the selections before it are left)
-                    if waiting[i]?.written == true { layer.mediaStatus.withLock { $0.notCome = nil } }
+                    // its open starts: "is waiting", or why an earlier selection did not come, no longer holds
+                    layer.mediaStatus.withLock { if $0.notCome != nil { $0.notCome = nil } }
                     waiting[i] = nil
                     loaded[i] = want
                     startOpen(MediaKey(packed: want), url: file, layer: i)

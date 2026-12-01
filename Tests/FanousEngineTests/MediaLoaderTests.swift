@@ -351,10 +351,59 @@ import Testing
         Self.select(layers[0], 4, loader)
         #expect(await waitUntil { layers[0].mediaStatus.withLock { $0.error } == "1/4 4.png is waiting: earlier files are not answering" })
         Self.select(layers[0], 1, loader)
-        try await Task.sleep(for: .milliseconds(200))  // nothing to wait for: two loader passes
-        #expect(layers[0].mediaStatus.withLock { $0.file == 3 && $0.error == given }, "the text of the selection that has not come was cleared")
+        #expect(await waitUntil { layers[0].mediaStatus.withLock { $0.file == 3 && $0.error == given } }, "the text of the selection that has not come was cleared")
         opens.held.withLock { $0 = [] }
         #expect(await waitUntil { Self.take(layers[0]) == MediaKey(folder: 1, file: 1) })
+    }
+
+    /// Review of B366: Clear error while a selection waits for a free open also forgets the given-up text it overwrote:
+    /// going back to that selection does not bring back a text the operator cleared.
+    @Test func aClearedTextDoesNotComeBackWithItsSelection() async throws {
+        let opens = Opens()
+        let (loader, layers) = try Self.loader(layers: 2, opens: opens, deadline: .milliseconds(50))
+        loader.maxOpenThreads = 2
+        loader.start()
+        defer { loader.stop() }
+        defer { opens.held.withLock { $0 = [] } }
+        Self.select(layers[0], 3, loader)
+        #expect(await waitUntil { Self.take(layers[0]) == MediaKey(folder: 1, file: 3) })
+        opens.held.withLock { $0 = ["1.png", "2.png"] }
+        Self.select(layers[1], 2, loader)
+        Self.select(layers[0], 1, loader)
+        #expect(await waitUntil { layers[0].mediaStatus.withLock { $0.error?.contains("1.png is not answering") == true } })
+        Self.select(layers[0], 4, loader)
+        #expect(await waitUntil { layers[0].mediaStatus.withLock { $0.error?.contains("4.png is waiting") == true } })
+        layers[0].clearErrorRequested.store(true, ordering: .relaxed)
+        Self.select(layers[0], 1, loader)
+        try await Task.sleep(for: .milliseconds(300))  // nothing to wait for: three loader passes
+        #expect(layers[0].mediaStatus.withLock { $0.file == 3 && $0.error == nil }, "the cleared text came back")
+    }
+
+    /// Review of B366: a camera that failed on its permission and is still shown while the layer's file selection has not
+    /// come opens when the permission is granted; the file starts no second open. The first version went by `loaded`.
+    @Test func aCameraShownWhileAFileHasNotComeOpensWhenPermissionComes() async throws {
+        let opens = Opens()
+        opens.held.withLock { $0 = ["1.png"] }
+        let media = (1...3).map { MediaEntry(folder: 1, file: $0, path: "/nonexistent/\($0).png") } + [MediaEntry(folder: 1, file: 9, capture: "cam")]
+        let (loader, layers) = try Self.loader(layers: 1, opens: opens, deadline: .milliseconds(50), media: media)
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let granted = Atomic<Bool>(false)
+        loader.captureFactory = { _ in
+            guard granted.load(ordering: .relaxed) else { throw RenderError.pipeline("camera: denied") }
+            return ScreenInputTests.input(device)
+        }
+        loader.start()
+        defer { loader.stop() }
+        defer { opens.held.withLock { $0 = [] } }
+        Self.select(layers[0], 9, loader)
+        #expect(await waitUntil { Self.take(layers[0]) == MediaKey(packed: 0) })
+        Self.select(layers[0], 1, loader)
+        #expect(await waitUntil { layers[0].mediaStatus.withLock { $0.error?.contains("1.png is not answering") == true } })
+        granted.store(true, ordering: .relaxed)
+        loader.changed(.capturePermission)
+        #expect(await waitUntil { Self.take(layers[0]) == MediaKey(folder: 1, file: 9) }, "the camera was not opened")
+        #expect(layers[0].mediaStatus.withLock { $0.error?.contains("1.png is not answering") == true })
+        #expect(opens.started.withLock { $0 } == ["1.png"])
     }
 
     /// A display's own "not running" comes back when the layer leaves a selection that did not come (an answer that
@@ -382,7 +431,10 @@ import Testing
         catalog.update(running: LiveCatalog.screens(displays, bound: ["uuid-b"]))
         Self.select(layers[0], 2, loader)  // waits: the one open thread is 1.png's
         opens.held.withLock { _ = $0.remove("1.png") }  // 1.png answers after the newer selection: dropped
-        #expect(await waitUntil { layers[0].mediaStatus.withLock { $0.name == "Display: DELL U2720Q" && $0.error == "not running" } })
+        // the text about 1.png goes and the display's own error is kept; 2.png may say why it has not come meanwhile
+        #expect(await waitUntil {
+            layers[0].mediaStatus.withLock { $0.name == "Display: DELL U2720Q" && $0.pictureError == "not running" && $0.error?.contains("1.png") != true }
+        })
     }
 
     /// B380: the shown clip's own decode errors (B342) neither replace nor clear the text of a selection that has not
@@ -414,7 +466,7 @@ import Testing
     @Test func aSelectionThatWaitsForAFreeOpenSaysSo() async throws {
         let opens = Opens()
         opens.held.withLock { $0 = ["1.png"] }
-        let (loader, layers) = try Self.loader(layers: 2, opens: opens, deadline: .milliseconds(100))
+        let (loader, layers) = try Self.loader(layers: 2, opens: opens, deadline: .seconds(1))
         loader.maxOpenThreads = 1
         loader.start()
         defer { loader.stop() }
