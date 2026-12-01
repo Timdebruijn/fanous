@@ -519,6 +519,19 @@ extension LayerAudioChannel {
         #expect(heardC.first == 42 || heardC.first == 43, "C from its own stamp: \(heardC.prefix(3))")
     }
 
+    /// B472 review: a hold that runs the ring dry on a stopped channel (no producer fills it then) is no underrun.
+    @Test func aHoldThatRunsDryOnAStoppedChannelIsNoUnderrun() {
+        let channel = LayerAudioChannel()
+        let source = RampSource()
+        let t = LayerAudioChannel.hostNanos()  // `end` clamps its stamp to a second from the real host time
+        channel.setState(wantedPTS: 2, active: true, volume: 1, pan: 0, atHostNanos: t)
+        channel.fill(now: t, read: { source.read($0, $1) }, seek: { source.seek($0) })
+        _ = Self.render([channel], now: t, lead: 0)
+        channel.end(atHostNanos: t + 900_000_000)  // held 0.9 s: longer than the 250 ms ring
+        for k in 1..<60 { _ = Self.render([channel], now: t + UInt64(k) * 10_000_000, lead: 0) }
+        #expect(channel.bufferedFrames == 0 && channel.statistics.underruns == 0, "\(channel.statistics.underruns) underruns while stopped")
+    }
+
     /// B472 review: a pause of 30 ms, shorter than the hold (offset 100 ms), is heard as a 30 ms gap at its time. Before
     /// the fix the hold played straight through it and the sound came back 30 ms ahead of the picture (15 corrections).
     @Test func aPauseShorterThanTheHoldIsHeardAsAGap() {
