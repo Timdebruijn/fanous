@@ -153,6 +153,8 @@ public struct OSCRateLimiter: Sendable {
 
     public static let perHost = (rate: 10.0, burst: 20.0)
     public static let total = (rate: 200.0, burst: 400.0)
+    /// `perHost` in the engine; a test that sends many requests from one host raises it instead of pacing them (B378).
+    public var hostLimit = perHost
     /// Hosts remembered at most; a full bucket carries no information and is dropped first.
     static let maxHosts = 1024
 
@@ -162,8 +164,8 @@ public struct OSCRateLimiter: Sendable {
     public init() {}
 
     public mutating func allow(_ host: String, now: Double) -> Bool {
-        var bucket = hosts[host] ?? Bucket(tokens: Self.perHost.burst, at: now)
-        Self.refill(&bucket, now: now, rate: Self.perHost.rate, burst: Self.perHost.burst)
+        var bucket = hosts[host] ?? Bucket(tokens: hostLimit.burst, at: now)
+        Self.refill(&bucket, now: now, rate: hostLimit.rate, burst: hostLimit.burst)
         Self.refill(&all, now: now, rate: Self.total.rate, burst: Self.total.burst)
         guard bucket.tokens >= 1, all.tokens >= 1 else {
             if hosts[host] != nil { hosts[host] = bucket }  // a denied stranger is not remembered
@@ -177,7 +179,7 @@ public struct OSCRateLimiter: Sendable {
     }
 
     private mutating func prune(now: Double) {
-        hosts = hosts.filter { _, b in b.tokens + (now - b.at) * Self.perHost.rate < Self.perHost.burst }
+        hosts = hosts.filter { [hostLimit] _, b in b.tokens + (now - b.at) * hostLimit.rate < hostLimit.burst }
         // ponytail: under a spoofed flood from more than 1024 hosts every bucket is busy; forgetting them all is safe
         // because the shared bucket still caps the total
         if hosts.count >= Self.maxHosts { hosts = [:] }

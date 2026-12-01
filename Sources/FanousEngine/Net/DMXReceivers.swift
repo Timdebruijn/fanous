@@ -540,7 +540,8 @@ final class UDPFlows: @unchecked Sendable {
 
     private func isPinned(_ flow: Flow) -> Bool { flow.pinned || flow.key.map(pinnedKeys.contains) == true }
 
-    private func sweep() {
+    /// Every `idle / 4` on the timer; tests run it themselves after setting the flows' times back (B378).
+    func sweep() {
         let now = DispatchTime.now().uptimeNanoseconds
         var swept = false
         for flow in flows where !isPinned(flow) && now - flow.lastSeen > idle { swept = cancel(flow) || swept }

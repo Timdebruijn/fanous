@@ -29,7 +29,7 @@ public final class OSCFeedbackServer: @unchecked Sendable {
     // queue only
     private var started = false
     private var table: OSCSubscriptions
-    private var limiter = OSCRateLimiter()
+    var limiter = OSCRateLimiter()  // tests raise its host limit before `start()`
     private var connections: [OSCSubscriptions.Key: NWConnection] = [:]
     /// Subscribers that listen on the port they send from (TouchOSC, the fixed target sending commands): answered on
     /// their inbound flow, from port 8000. An outbound connection to the same host:port fails with EADDRINUSE.
