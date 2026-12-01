@@ -64,15 +64,22 @@ has arrived yet, "Engine unreachable: …; retrying" (yellow) when the
 connection failed before any data, or the red "Connection lost · … · values
 shown are stale" after data had arrived; the red one goes off for a moment
 at each retry. The app window shows a blank page when the engine is down at
-launch and retries every second by itself.
+launch and retries every second by itself. When the engine runs but has not
+answered for 10 seconds, the app says so instead ("The engine runs but does
+not answer", with its pid when known) and leaves it running; when it can
+read neither the engine's state nor find it running, it says "Fanous cannot
+tell whether the engine runs" and leaves it alone too.
 
 ```mermaid
 flowchart TD
   start["Engine menu, first line"] --> line{"The two halves read?"}
   line -- "running · service installed" --> conn["The engine is fine: the connection (below)"]
-  line -- "not running · service installed" --> log["Engine › Open Logs: the newest lines"]
-  log -- "HTTPS listener failed; trying again" --> port["Another program holds port 8443: the engine runs without its UI.<br>Quit that program: the UI is back within 5 s"]
-  log -- "a crash report, or nothing recent" --> startit["Start Engine; after a crash macOS restarts it by itself (10 s after a quick crash)"]
+  line -- "running (pid n) but not answering on port 8443" --> log["Engine › Open Logs: the newest lines"]
+  log -- "HTTPS listener failed; trying again" --> port["Another program holds port 8443: the engine runs without its UI.<br>lsof -nP -iTCP:8443 -sTCP:LISTEN names it; quit it: the UI is back within 5 s"]
+  log -- "no new lines: the engine hangs" --> restart["Restart Engine (the outputs go black for a moment)"]
+  line -- "running but not answering on port 8443" --> log
+  line -- "not running · service installed" --> startit["Start Engine; after a crash macOS restarts it by itself (10 s after a quick crash)"]
+  line -- "state unknown · service installed<br>(at launch: Fanous cannot tell whether the engine runs)" --> again["No engine runs (its lock is free): Engine › Open Logs, then Start Engine registers the service afresh"]
   line -- "service needs approval in Login Items" --> approve["System Settings › General › Login Items & Extensions › Allow in the Background: Fanous on, then Start Engine"]
   line -- "service not installed" --> install["Start Engine registers and starts it"]
   line -- "service plist missing" --> reinstall["The app is damaged: reinstall it"]
@@ -84,12 +91,27 @@ on that device, and macOS's Local Network permission granted to Fanous.
 `https://127.0.0.1:8443/healthz` in a browser on the Mac answers a short
 JSON with `"status":"ok"` when the engine answers (the browser warns about
 the certificate first); the Engine menu uses the same address with a
-one-second timeout, so a hung engine also reads "Engine not running".
+one-second timeout, and when the engine does not answer but its process
+lives (port 8443 held by another program, or a hung engine) it reads
+"Engine running (pid n) but not answering on port 8443".
 
-Do not press **Start Engine** on a hunch while the show runs: when an
-engine runs but does not answer within 10 seconds (port 8443 held by
-another program, or hung), Start Engine restarts it, and the outputs go
-black for a moment. Read the log first. A port held by another program
+Opening the app and **Start Engine** never stop an engine that lives: one
+whose process macOS shows, or that holds the engine's lock
+(`engine.lock`, held by `fanousd` for as long as it runs), and that does
+not answer within 10 seconds is left running, with the dialog "The engine
+runs but does not answer". When macOS shows no engine process and the lock
+is free, the app registers the background service afresh and starts it.
+When macOS's answer cannot be read and the lock is free, opening the app
+changes nothing and says "Fanous cannot tell whether the engine runs" (the
+menu reads "Engine state unknown"); **Start Engine** then registers the
+service afresh, as you asked for it. **Restart Engine** always restarts it,
+and the outputs go black for a moment: read the log first.
+
+Which program holds port 8443: in Terminal,
+`lsof -nP -iTCP:8443 -sTCP:LISTEN` (the engine itself reads `fanousd`).
+Free the port first: quit that program, and the engine listens again
+within 5 seconds by itself; restarting the engine does not help while the
+port is held. A port held by another program
 (8443, Art-Net 6454, sACN 5568, OSC 8000) does not stop the engine; the log says
 "HTTPS listener failed; trying again", "Art-Net listener failed; trying
 again", "sACN port not bound: …; trying again" or "OSC UDP failed; trying again", the engine runs without that

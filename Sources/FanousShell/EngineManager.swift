@@ -25,10 +25,11 @@ final class EngineManager {
     }
 
     func start() {
-        if usesAgent { startAgent() } else { startChild() }
+        if usesAgent { startAgent(explicit: false) } else { startChild() }
     }
 
-    /// One line for the Engine menu: service state plus whether the engine answers on 8443.
+    /// One line for the Engine menu: service state plus whether the engine answers on 8443, and when it does not, whether
+    /// its process lives (B183).
     func statusLine(completion: @escaping @MainActor (String) -> Void) {
         let service: String
         if usesAgent {
@@ -42,9 +43,11 @@ final class EngineManager {
         } else {
             service = child?.isRunning == true ? "child process" : "no child process"
         }
+        let agent = usesAgent
         let task = Self.probeSession.dataTask(with: Self.healthz) { data, _, _ in
             let version = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["version"] as? String
-            let engine = version.map { "Engine \($0) running" } ?? "Engine not running"
+            let engine = version == nil && agent ? EngineJob.statusText(version: nil, job: Self.job(), lock: Self.engineLock())
+                : version.map { "Engine \($0) running" } ?? "Engine not running"
             DispatchQueue.main.async { MainActor.assumeIsolated { completion("\(engine) · \(service)") } }
         }
         task.resume()
@@ -53,7 +56,7 @@ final class EngineManager {
     /// Start: register the service when needed and kick it; in development start the child.
     func startEngine() {
         if usesAgent {
-            startAgent()
+            startAgent(explicit: true)
             run("/bin/launchctl", ["kickstart", "gui/\(getuid())/org.fanous.engine"])
         } else if child?.isRunning != true {
             startChild()
@@ -96,23 +99,64 @@ final class EngineManager {
         child = nil
     }
 
-    private func startAgent() {
+    /// `explicit`: Engine › Start Engine rather than the app's launch (`EngineJob.action`).
+    private func startAgent(explicit: Bool) {
         let service = SMAppService.agent(plistName: Self.agentPlist)
         // an ad-hoc rebuild, or the first Developer ID build over an ad-hoc registration, leaves the agent pinned to the old
         // binary's cdhash (launchd: "needs LWCR update", EX_CONFIG; a team-identifier record does not pin, measured B50): register
         // it afresh once the unregistration has finished (it completes asynchronously, a register right after it is a no-op).
-        // Only when the engine does not answer within 10 s: re-registering restarts it, which must never happen just because
-        // the UI was opened during a show, nor to an engine that is still starting (0.3–1.4 s to its listener here, more cold)
+        // Only when the engine does not answer within 10 s and launchd shows no engine process (B282; an unknown job only on
+        // Start Engine): re-registering restarts a running engine, which must never happen because the UI was opened
+        // during a show, nor to an engine that is starting or runs without its UI (port 8443 held by another program,
+        // B183) or hangs
         if service.status == .enabled {
             Self.engineAnswers(within: 10) { answers in
                 guard !answers else { return }
-                Self.markRestartPending()  // a hung engine stopped here comes back in show mode if it was in it
-                service.unregister { _ in DispatchQueue.main.async { MainActor.assumeIsolated { self.registerAgent() } } }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let (job, lock) = (Self.job(), Self.engineLock())
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            switch EngineJob.action(answers: answers, job: job, explicitStart: explicit, lock: lock) {
+                            case .none: break
+                            case .registerAfresh:
+                                SMAppService.agent(plistName: Self.agentPlist).unregister { _ in
+                                    DispatchQueue.main.async { MainActor.assumeIsolated { self.registerAgent() } }
+                                }
+                            case .tellRunning(let pid):
+                                // ponytail: the sheet stays after the window loads late (a slow cold start); it has an OK button
+                                self.alert(
+                                    "The engine runs but does not answer",
+                                    "The engine\(pid.map { " (pid \($0))" } ?? "") runs but does not answer on port 8443, so this window stays empty. Another program may hold the port, or the engine hangs: Engine › Open Logs says which. The app leaves the engine running; Engine › Restart Engine restarts it.")
+                            case .tellUnknown:
+                                self.alert(
+                                    "Fanous cannot tell whether the engine runs",
+                                    "It does not answer on port 8443. Engine › Open Logs shows what it did; Engine › Start Engine starts it afresh.")
+                            }
+                        }
+                    }
+                }
             }
             return
         }
         registerAgent()
     }
+
+    /// The engine's launchd job (`launchctl print`, read only); off the main thread, it waits for the tool.
+    nonisolated static func job() -> EngineJob {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.arguments = ["print", "gui/\(getuid())/org.fanous.engine"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return .unknown }
+        let output = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return EngineJob(launchctlStatus: process.terminationStatus, output: String(decoding: output, as: UTF8.self))
+    }
+
+    /// The engine's single-instance lock (`fanousd/main.swift` holds it for the whole run), probed off the main thread.
+    nonisolated static func engineLock() -> EngineLock { EngineLock.probe(AppPaths.applicationSupport.appending(path: "engine.lock")) }
 
     /// One session for all probes: a session per request is never invalidated and leaks.
     private static let probeSession = URLSession(configuration: .ephemeral, delegate: TrustAnyLocalhost.shared, delegateQueue: nil)

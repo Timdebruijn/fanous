@@ -211,7 +211,19 @@ on every display link. Budgets are measured, not assumed (§13).
 - Shell: the Engine menu shows "Engine <version> running · service installed"
   (or the approval/not-installed state) when opened, and offers Start,
   Restart and Stop Engine (stop = `SMAppService.unregister`, since a KeepAlive
-  agent only stays down when its registration goes).
+  agent only stays down when its registration goes). At launch and on Start
+  Engine the app registers an installed service afresh (which restarts the
+  engine) only when `/healthz` did not answer within 10 s and `launchctl print`
+  shows no engine process (`state = not running`, or exit 78 whatever the
+  state line; B282) and the engine's `flock` on `engine.lock` is free (the
+  app tries it without waiting and lets go at once). A job it cannot read
+  with the lock free is left alone at launch, with the sheet "Fanous cannot
+  tell whether the engine runs" and the menu "Engine state unknown", and
+  registered afresh on an explicit Start Engine. An engine that runs without
+  answering (a process in the job, or the lock held) is left running: the
+  menu reads "Engine running (pid n) but not answering on port 8443"
+  ("Engine running but not answering on port 8443" without a pid) and a
+  sheet "The engine runs but does not answer" (B183).
 - Bundle: `scripts/bundle.sh` signs with the hardened runtime and
   `scripts/entitlements.plist` (microphone for LTC, camera for capture
   devices), writes the microphone, camera and local-network usage strings and
