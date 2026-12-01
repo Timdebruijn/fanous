@@ -110,6 +110,9 @@ public final class PreviewStreamer: @unchecked Sendable {
     nonisolated(unsafe) public var externalJPEGWanted: (@Sendable () -> Bool)?
     /// Tests: every delivered H.264 access unit with the current avcC.
     nonisolated(unsafe) var onFrame: (([UInt8], [UInt8]) -> Void)?
+    /// The compositor's Freeze copies (B315), for an output preview that holds on its own (an output not on the clock-master
+    /// display). Set by the engine; without it such a preview draws a frozen output black.
+    nonisolated(unsafe) public var freezePool: FreezePool?
     /// Tests: encode even without subscribers.
     nonisolated(unsafe) var alwaysEncode = false
 
@@ -252,18 +255,35 @@ public final class PreviewStreamer: @unchecked Sendable {
             if let shown = live?.plans.first(where: { $0.id == plan.id }) {
                 // on the clock-master display: the frame its projector holds, no copy. The tick holds before it taps
                 // (B110), so on the engage tick this is the copy blitted earlier on the same command buffer
-                (plan.held, plan.heldMaster) = (shown.held, shown.heldMaster)
-                if !set.adopted {  // the live plan carries the hold across a recompile (B111); the lock once per set (B309)
+                // its own pooled holds (from an earlier own hold) go back first; the projector's are copied only while the
+                // output is frozen and held, so the live plan's dictionary is not shared while it inserts (an engage, or a
+                // retry while `missed` or `pending`, would copy it on write)
+                if plan.pooled { OutputPass.release(plan, to: freezePool) }
+                let frozen = OutputPass.fixture(for: plan, in: parameters.current().outputs).control == .freeze
+                if frozen, !shown.missed, !shown.pending {
+                    (plan.held, plan.heldMaster, plan.pooled, plan.missed, plan.pending) = (shown.held, shown.heldMaster, false, false, false)
+                } else {
+                    if !plan.held.isEmpty { plan.held = [:] }
+                    (plan.pooled, plan.missed, plan.pending) = (false, frozen && shown.missed, frozen && shown.pending)
+                }
+                // the live plan carries the hold across a recompile (B111); a replaced preview set's own pooled holds go back
+                // to the pool, as nothing adopts them on this path (B315)
+                if !set.adopted {  // the lock once per set (B309)
                     set.adopted = true
-                    set.previous.withLock { $0 = nil }
+                    if let previous = set.previous.withLock({ p -> OutputSet? in defer { p = nil }; return p }) {
+                        for old in previous.plans where old.pooled { OutputPass.release(old, to: freezePool) }
+                    }
                 }
             } else {
                 // a secondary display holds on its own thread, an unbound output nowhere: a copy of its own, from the
                 // first preview frame after Freeze engaged
+                // holds copied from the live plan while this output was on the clock-master display are not this plan's
+                // to give back: drop them and hold its own (B315)
+                if !plan.pooled, !plan.held.isEmpty { (plan.held, plan.missed, plan.pending) = ([:], false, false) }
                 let snapshot = parameters.current()
                 OutputPass.holdFrozen(
                     set, canvas: { $0 == canvasID ? canvas : canvases?($0) }, outputs: snapshot.outputs,
-                    master: snapshot.masterControl == .blackout ? 0 : snapshot.master, buffer: commandBuffer)
+                    master: snapshot.masterControl == .blackout ? 0 : snapshot.master, buffer: commandBuffer, pool: freezePool)
             }
         }
         pass.colorAttachments[0].texture = texture

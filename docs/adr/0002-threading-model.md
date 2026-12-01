@@ -205,3 +205,20 @@ or the hub releases closes its encoder session on its own queue, so the tick's
 list never holds the last reference to a live session. The thumbnails'
 `subscribe` still sends its `sub` reply under that lock (B94: the reply is
 queued before the first frame), which no render thread takes now.
+
+## Amendment 2026-12-01 (B315): Freeze's copies come from a pool
+
+Engaging Freeze made a canvas-sized texture on the render thread that drew the
+output and, when Metal refused it, played the output live while the console
+showed Freeze. The copies now come from `FreezePool`: one spare per canvas
+made with the canvases, taken by the render thread at engage and made again by
+the media loader. Its `Mutex` is an exception to the B309 amendment's list of
+blocking locks on the render path and to "the preview path takes no blocking
+lock on a tick". Render threads take it when Freeze engages or ends, every
+frame while a frozen plan has no copy yet (`missed` or `pending`, retried),
+and in the output preview's tap on those same occasions. The critical
+sections move references and read a command buffer's status. A released
+newest copy is parked for the loader, and the loader allocates and frees its
+textures and the finished copying buffers outside the lock, as it does a
+superseded newest copy still counted; older copies are released by their
+holders.
