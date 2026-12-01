@@ -31,7 +31,7 @@ public final class ArtNetReceiver: @unchecked Sendable {
             listener.newConnectionHandler = { [weak self] connection in
                 guard let self else { return connection.cancel() }
                 connection.start(queue: store.queue)
-                receive(on: flows.adopt(connection))
+                receive(on: flows.adopt(connection), from: Self.host(of: connection.endpoint))
             }
             return listener
         } onState: { [logger, port, flows] state, listener in
@@ -55,12 +55,12 @@ public final class ArtNetReceiver: @unchecked Sendable {
         flows.stop()
     }
 
-    private func receive(on flow: UDPFlows.Flow) {
+    /// `source`: the flow's sender as text, made once per flow (B307: per packet before).
+    private func receive(on flow: UDPFlows.Flow, from source: String) {
         let connection = flow.connection
         connection.receiveMessage { [self] data, _, _, error in
             flows.touch(flow)
             if let data, let packet = try? ArtNet.parse(Array(data)) {
-                let source = Self.host(of: connection.endpoint)
                 switch packet {
                 case .dmx(let dmx): store.receive(artnet: dmx, from: source)
                 case .poll: reply(to: connection)
@@ -68,7 +68,7 @@ public final class ArtNetReceiver: @unchecked Sendable {
                 }
             }
             if error != nil { return flows.release(flow) }
-            receive(on: flow)
+            receive(on: flow, from: source)
         }
     }
 
@@ -112,6 +112,10 @@ public final class SACNReceiver: @unchecked Sendable {
     private var failed: [String: [Int]] = [:]
     /// Universe 1 joined only because no universe asks for sACN: not worth a readiness warning.
     private var placeholder = false
+    /// `read`'s buffers and the last sender as text, reused from packet to packet (B307); DMX queue only.
+    private var buffer = [UInt8](repeating: 0, count: 1500)
+    private var host = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+    private var lastSender: (address: in_addr_t, text: String) = (0, "")
     private let monitor = NWPathMonitor()
     static let reassertInterval: TimeInterval = 5
 
@@ -232,18 +236,19 @@ public final class SACNReceiver: @unchecked Sendable {
     static let drainLimit = 256
 
     private func read() {
-        var buffer = [UInt8](repeating: 0, count: 1500)
-        var host = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
         var sender = sockaddr_in()
         for _ in 0..<Self.drainLimit {
             var length = socklen_t(MemoryLayout<sockaddr_in>.size)
             let count = withUnsafeMutablePointer(to: &sender) { p in
-                p.withMemoryRebound(to: sockaddr.self, capacity: 1) { recvfrom(fd, &buffer, buffer.count, 0, $0, &length) }
+                p.withMemoryRebound(to: sockaddr.self, capacity: 1) { recvfrom(fd, &buffer, 1500, 0, $0, &length) }
             }
             guard count > 0 else { return }  // EAGAIN: drained
             guard case .data(let packet)? = try? SACN.parse(Array(buffer[0..<count])) else { continue }
-            let from = inet_ntop(AF_INET, &sender.sin_addr, &host, socklen_t(host.count)) != nil ? String(decoding: host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) : ""
-            store.receive(sacn: packet, from: from)
+            if sender.sin_addr.s_addr != lastSender.address || lastSender.text.isEmpty {
+                let text = inet_ntop(AF_INET, &sender.sin_addr, &host, socklen_t(INET_ADDRSTRLEN)) != nil ? String(decoding: host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) : ""
+                lastSender = (sender.sin_addr.s_addr, text)
+            }
+            store.receive(sacn: packet, from: lastSender.text)
         }
     }
 

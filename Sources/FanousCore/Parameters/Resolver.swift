@@ -65,6 +65,24 @@ public struct FixtureResolver: Sendable {
         return changed
     }
 
+    /// `updateDMX` straight from a universe's slots, the fixture at `address` (B307: no array of raw values per packet);
+    /// nil when it does not fit, where `ChannelMap.rawValues` gives nil.
+    public mutating func updateDMX(slots: [UInt8], address: Int, at time: TimeInterval) -> Bool? {
+        guard ChannelMap.fits(mode, at: address, in: slots.count) else { return nil }
+        var changed = !hasDMX
+        hasDMX = true
+        dmxReceived = true
+        for i in specs.indices {
+            let raw = ChannelMap.raw(specs[i], slots: slots, address: address)
+            if raw != dmxRaw[i] {
+                dmxRaw[i] = raw
+                dmxChangedAt[i] = time
+                changed = true
+            }
+        }
+        return changed
+    }
+
     /// Signal loss: values are held (Catalyst behaviour); only the flag changes.
     public mutating func markDMXLost() { hasDMX = false }
 

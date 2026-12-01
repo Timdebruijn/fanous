@@ -35,7 +35,7 @@ public struct SACNUniverseMerger: Sendable {
             name = packet.sourceName
             priority = packet.priority
             lastSeen = time
-            slots = packet.slots + [UInt8](repeating: 0, count: 512 - packet.slots.count)
+            UniverseTable.fill(&slots, with: packet.slots)
             return true
         }
     }
@@ -82,7 +82,10 @@ public struct SACNUniverseMerger: Sendable {
     }
 
     public mutating func expire(at time: TimeInterval) {
-        sources = sources.filter { time - $0.value.lastSeen <= Self.timeout }
+        // a new dictionary only when a source timed out (B307: one per universe per tick before)
+        if sources.values.contains(where: { time - $0.lastSeen > Self.timeout }) {
+            sources = sources.filter { time - $0.value.lastSeen <= Self.timeout }
+        }
     }
 
     public var winner: Source? {
@@ -144,7 +147,7 @@ public struct ArtNetUniverseState: Sendable, Equatable {
             replaced += 1
         }
         guard senders[source, default: Sender()].take(packet.sequence, at: time) else { return false }
-        slots = packet.data + [UInt8](repeating: 0, count: 512 - packet.data.count)
+        UniverseTable.fill(&slots, with: packet.data)
         lastSeen = time
         lastSource = source
         return true
@@ -176,8 +179,14 @@ public struct UniverseTable: Sendable {
         var packets = 0
         var lastSeen: TimeInterval = 0
         var slots: [UInt8]?
-        var source = ""
+        /// Which transport the slots came from; `status` names the source from it (B307: no string per packet).
+        var from = From.none
     }
+    private enum From { case none, artnet, sacn, merged }
+    /// The universes the last `feed` fed, kept so a packet does not allocate a new array (B307).
+    private var fed: [UniverseID] = []
+    /// `expire`'s list of the universes held, kept between ticks (B307).
+    private var ids: [UniverseID] = []
     private var entries: [UniverseID: Entry] = [:]
     public private(set) var settings: [UniverseID: UniverseSettings] = [:]
     /// Wire universe → the universes with settings it feeds.
@@ -240,11 +249,6 @@ public struct UniverseTable: Sendable {
     /// Per universe with an interface: the subnets of that interface (empty when it is not present).
     public mutating func setFilters(_ filters: [UniverseID: [IPv4Subnet]]) { self.filters = filters }
 
-    private func targets(of wire: UniverseID) -> [UniverseID] {
-        let routed = routes[wire] ?? []
-        return settings[wire] == nil ? [wire] + routed : routed
-    }
-
     private func accepts(_ id: UniverseID, from sender: String) -> Bool {
         guard let subnets = filters[id] else { return true }
         return subnets.contains { $0.contains(sender) }
@@ -259,19 +263,46 @@ public struct UniverseTable: Sendable {
         feed(packet.universeID, from: sender, at: time) { $0.sacn.apply(packet, at: time) }
     }
 
+    /// Feeds the wire universe itself (unless it has settings) and every universe routed from it.
     private mutating func feed(
         _ wire: UniverseID, from sender: String, at time: TimeInterval, _ accept: (inout Entry) -> Bool
     ) -> [UniverseID] {
-        var fed: [UniverseID] = []
-        for id in targets(of: wire) where accepts(id, from: sender) {
-            guard entries.index(forKey: id) != nil || entries.count < Self.maxEntries || isKept(id) else {
-                refused.universes += 1
-                continue
-            }
-            if accept(&entries[id, default: Entry()]) { fed.append(id) }
-        }
+        fed.removeAll(keepingCapacity: true)
+        if settings[wire] == nil { feed(wire, from: sender, accept) }
+        if let routed = routes[wire] { for id in routed { feed(id, from: sender, accept) } }
         for id in fed { count(id, at: time) }
         return fed
+    }
+
+    private mutating func feed(_ id: UniverseID, from sender: String, _ accept: (inout Entry) -> Bool) {
+        guard accepts(id, from: sender) else { return }
+        guard entries.index(forKey: id) != nil || entries.count < Self.maxEntries || isKept(id) else {
+            refused.universes += 1
+            return
+        }
+        if accept(&entries[id, default: Entry()]) { fed.append(id) }
+    }
+
+    static func fill(_ slots: inout [UInt8]?, with data: [UInt8]) {
+        if slots == nil { slots = [] }
+        fill(&slots!, with: data)
+    }
+
+    /// `data` into `slots`, zero-padded to 512, in place once `slots` holds 512 (B307: two arrays per packet before).
+    static func fill(_ slots: inout [UInt8], with data: [UInt8]) {
+        if slots.count != 512 { slots = [UInt8](repeating: 0, count: 512) }
+        slots.withUnsafeMutableBufferPointer { out in
+            let n = min(data.count, 512)
+            var i = 0
+            while i < n {
+                out[i] = data[i]
+                i += 1
+            }
+            while i < 512 {
+                out[i] = 0
+                i += 1
+            }
+        }
     }
 
     private mutating func count(_ id: UniverseID, at time: TimeInterval) {
@@ -283,8 +314,13 @@ public struct UniverseTable: Sendable {
     /// Recomputes a universe's slots and source from what its transports hold. Both transports: the higher priority
     /// wins (Art-Net counts as 100 while it is not silent), equal priorities by the priority mode.
     private mutating func refresh(_ id: UniverseID, at time: TimeInterval) {
-        guard var entry = entries[id] else { return }
+        guard let index = entries.index(forKey: id) else { return }
         let s = settings(for: id)
+        // in place: an entry taken out and stored back would copy its slots on the next write
+        Self.refresh(&entries.values[index], s, at: time)
+    }
+
+    private static func refresh(_ entry: inout Entry, _ s: UniverseSettings, at time: TimeInterval) {
         let artnet = s.listens(to: .artnet) && entry.artnet.slots != nil
         let winner = s.listens(to: .sacn) ? entry.sacn.winner : nil
         var useSACN = winner != nil
@@ -299,18 +335,27 @@ public struct UniverseTable: Sendable {
         }
         if merge, let a = entry.artnet.slots, let b = entry.sacn.slots(s.priorityMode) {
             entry.slots = zip(a, b).map { max($0, $1) }
-            entry.source = "\(entry.artnet.lastSource) + \(entry.sacn.sourceName(s.priorityMode))"
-        } else if useSACN {
-            entry.slots = entry.sacn.slots(s.priorityMode)
-            entry.source = entry.sacn.sourceName(s.priorityMode)
-        } else if artnet {
-            entry.slots = entry.artnet.slots
-            entry.source = entry.artnet.lastSource
+            entry.from = .merged
+        } else if useSACN, let slots = entry.sacn.slots(s.priorityMode) {
+            fill(&entry.slots, with: slots)
+            entry.from = .sacn
+        } else if artnet, let slots = entry.artnet.slots {
+            fill(&entry.slots, with: slots)
+            entry.from = .artnet
         } else {
             entry.slots = nil
-            entry.source = ""
+            entry.from = .none
         }
-        entries[id] = entry
+    }
+
+    /// "Console A (p100)", the Art-Net sender, or both joined by " + " when they are merged; "" without a source.
+    private func source(of entry: Entry, _ mode: UniverseSettings.PriorityMode) -> String {
+        switch entry.from {
+        case .none: ""
+        case .artnet: entry.artnet.lastSource
+        case .sacn: entry.sacn.sourceName(mode)
+        case .merged: "\(entry.artnet.lastSource) + \(entry.sacn.sourceName(mode))"
+        }
     }
 
     /// sACN sources silent for 2.5 s are dropped (the E1.31 source timeout, so a backup console takes over on time);
@@ -318,7 +363,11 @@ public struct UniverseTable: Sendable {
     /// A full table also forgets the universes nobody uses that have been silent for their loss timeout (B271).
     public mutating func expire(at time: TimeInterval) {
         let full = entries.count >= Self.maxEntries
-        for id in entries.keys {
+        // over a copy of the ids, kept between ticks: a loop over `entries.keys` holds the storage, so the first change
+        // below copied the whole table every tick (B307)
+        ids.removeAll(keepingCapacity: true)
+        ids.append(contentsOf: entries.keys)
+        for id in ids {
             refused.sources += entries[id]?.sacn.refused ?? 0
             refused.replaced += entries[id]?.sacn.replaced ?? 0
             refused.senders += entries[id]?.artnet.replaced ?? 0
@@ -341,7 +390,7 @@ public struct UniverseTable: Sendable {
         let seen = entry?.lastSeen ?? 0
         return UniverseStatus(
             universe: id, active: seen > 0 && time - seen <= settings(for: id).lossTimeout, lastSeen: seen, packets: entry?.packets ?? 0,
-            source: entry?.source ?? "")
+            source: entry.map { source(of: $0, settings(for: id).priorityMode) } ?? "")
     }
 
     public var knownUniverses: [UniverseID] { entries.filter { $0.value.packets > 0 }.keys.sorted() }

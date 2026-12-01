@@ -364,8 +364,7 @@ public final class DMXStore: @unchecked Sendable {
         guard let slots = table.slots(for: universe) else { return }
         var changed = false
         for entry in patch.entries where entry.universe == universe {
-            guard let raw = ChannelMap.rawValues(mode: entry.fixture.mode, slots: slots, address: entry.address) else { continue }
-            if resolvers[entry.fixture]?.updateDMX(raw, at: time) == true { changed = true }
+            if resolvers[entry.fixture]?.updateDMX(slots: slots, address: entry.address, at: time) == true { changed = true }
         }
         // an identical refresh (most packets in a steady show) rebuilds nothing; the render side keeps the last snapshot
         if changed { publish(receivedAt: time, at: time) }

@@ -29,7 +29,7 @@ public enum ArtNet {
     /// nil for every OpCode but ArtPoll, ArtDmx and ArtTimeCode: the engine acts on nothing else.
     public static func parse(_ bytes: [UInt8]) throws -> Packet? {
         guard bytes.count >= 10 else { throw ParseError.tooShort }
-        guard Array(bytes[0..<8]) == header else { throw ParseError.badHeader }
+        guard bytes[0..<8].elementsEqual(header) else { throw ParseError.badHeader }
         let opCode = UInt16(bytes[8]) | UInt16(bytes[9]) << 8
         switch OpCode(rawValue: opCode) {
         case .dmx:
