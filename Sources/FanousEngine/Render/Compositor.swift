@@ -453,9 +453,12 @@ public final class Compositor: @unchecked Sendable {
             let staleBefore = frame.stale
             if let outgoing = layer.outgoing {
                 // normal: the old picture stays underneath while the new fades in; other modes (and a fade to
-                // no media at all) crossfade the weights
+                // no media at all) crossfade the weights. The sound crossfades in every mode: under a picture that
+                // stays at full weight it played at full volume and cut off at the dissolve's end
                 let underneath = p.blendMode == .normal && layer.current != nil
-                prepare(outgoing, p, weight: underneath ? 1 : 1 - progress, retrigger: false, resync: false, slot: layer.index * 2 + 1, canvas: canvas, in: &frame)
+                prepare(
+                    outgoing, p, weight: underneath ? 1 : 1 - progress, audioWeight: 1 - progress, retrigger: false, resync: false, slot: layer.index * 2 + 1,
+                    canvas: canvas, in: &frame)
             }
             if let current = layer.current {
                 prepare(current, p, weight: progress, retrigger: retrigger, resync: control == .resyncAudio, slot: layer.index * 2, canvas: canvas, in: &frame)
@@ -777,7 +780,12 @@ public final class Compositor: @unchecked Sendable {
     }
 
     /// Advances the clock, drives audio and the decoder, picks the frame; queues the picture when it is visible.
-    private func prepare(_ playback: LayerPlayback, _ p: LayerParameters, weight: Float, retrigger: Bool, resync: Bool, slot: Int, canvas: Int, in ctx: inout TickContext) {
+    /// `audioWeight`: the sound's share when it differs from the picture's `weight` (a dissolve's outgoing under the
+    /// Normal blend: the picture stays whole underneath, the sound fades out).
+    private func prepare(
+        _ playback: LayerPlayback, _ p: LayerParameters, weight: Float, audioWeight: Float? = nil, retrigger: Bool, resync: Bool, slot: Int, canvas: Int,
+        in ctx: inout TickContext
+    ) {
         let last = playback.frameCount - 1
         let inFrame = Int((p.inPoint * Float(last)).rounded())
         let outFrame = Int((p.outPoint * Float(last)).rounded())
@@ -845,7 +853,7 @@ public final class Compositor: @unchecked Sendable {
             // the clock (B363)
             channel.setState(
                 wantedPTS: playback.clock.position / max(1, playback.frameRate), active: active,
-                volume: p.audioVolume * weight, pan: p.audioPan, loop: loop,
+                volume: p.audioVolume * (audioWeight ?? weight), pan: p.audioPan, loop: loop,
                 jumped: (retrigger && master == nil) || slaveJumped || resync, atHostNanos: UInt64(max(0, ctx.target * 1e9)))
         }
         guard let frameIndex else { return }  // once-then-black has finished
