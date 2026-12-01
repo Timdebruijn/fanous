@@ -244,7 +244,7 @@ public final class CITPServer: @unchecked Sendable {
         guard now - lastStallCheck < 4 * Self.statusInterval else { return }
         for session in connections.values where session.stalled(now: now, limit: stallLimit) {
             logger.info("CITP client closed: stalled", metadata: ["peer": "\(session.label)"])
-            session.connection.cancel()
+            session.close()
         }
     }
 
@@ -451,7 +451,7 @@ public final class CITPServer: @unchecked Sendable {
                     server?.forget(self)
                 }
             }
-            guard let server else { return }
+            guard let server else { return connection.cancel() }
             let item = DispatchWorkItem { [weak self] in if let self { self.server?.assumeVersion1_0(self) } }
             fallback = item
             server.queue.asyncAfter(deadline: .now() + Self.fallbackDelay, execute: item)
@@ -470,7 +470,7 @@ public final class CITPServer: @unchecked Sendable {
         }
 
         private func process() {
-            guard let server else { return }
+            guard let server else { return connection.cancel() }
             while buffer.count >= CITPHeader.size {
                 guard queued <= Self.maxQueuedBytes else {
                     paused = true
@@ -498,7 +498,7 @@ public final class CITPServer: @unchecked Sendable {
             }
         }
 
-        /// For `stop()`: no send completion after it reads on.
+        /// For `stop()` and the stall check: no send completion after it reads on.
         func close() {
             paused = false
             connection.cancel()
