@@ -445,18 +445,17 @@ func tempDir(_ prefix: String) throws -> URL {
     return url
 }
 
-/// A UDP socket bound without SO_REUSEPORT on a port the kernel picks: a listener on that port fails. The port is free
+/// A UDP socket bound without SO_REUSEPORT on a port the kernel picks: a listener on that port fails. The number is free
 /// for TCP too, since an OSC receiver listens on both under one number: the kernel picks a UDP port without looking at
-/// TCP, and on a CI VM it once picked 49153 while a TCP socket held that number, so the OSC TCP listener never came up
-/// (B473; locally 12 picks in 20,000 had their TCP number taken).
+/// TCP, and a TCP `NWListener` fails with EADDRINUSE on a number a TCP socket holds, also one in TIME_WAIT (an earlier
+/// test's closed client connection: allowLocalEndpointReuse does not get past that, measured). On a CI VM the OSC TCP
+/// listener of a test so never came up (B473). The probe binds without SO_REUSEADDR, which TIME_WAIT refuses too.
 func holdUDP() throws -> (fd: Int32, port: UInt16) {
     for _ in 0..<100 {
         let fd = socket(AF_INET, SOCK_DGRAM, 0)
         try #require(withSockaddr { bind(fd, $0, $1) } == 0)
         let port = try #require(UDPSend.localPort(fd))
         let tcp = socket(AF_INET, SOCK_STREAM, 0)
-        var on: Int32 = 1
-        setsockopt(tcp, SOL_SOCKET, SO_REUSEADDR, &on, socklen_t(MemoryLayout<Int32>.size))  // as allowLocalEndpointReuse does
         let free = withSockaddr(port: port) { bind(tcp, $0, $1) } == 0
         close(tcp)
         if free { return (fd, port) }
