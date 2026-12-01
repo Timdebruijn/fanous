@@ -158,7 +158,11 @@ page does not load at all, check the address
 
 A preview that is a still image updating five times a second is the JPEG
 fallback instead of H.264: the browser cannot decode the stream, or the
-engine's four encoders are taken.
+engine's four encoders are taken. The engine keeps at most 8 preview
+streams across every browser: past that a preview shows the canvas ("·
+canvas fallback") or "no preview · at most 8 preview streams…". Such a
+preview does not come back by itself: open the screen again once another
+preview is closed.
 
 ## The console moves nothing
 

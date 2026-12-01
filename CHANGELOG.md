@@ -12,6 +12,8 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 - Web: vite 8.3.8 → 8.4.0 (rolldown 1.3.4); same bundle size, smaller source map (PR #505)
 - Engine: a layer's file stays marked until its first frames decode, and while one decode call runs past a second, so a file that stops the engine there twice is listed as unreadable (B440) (PR #522)
+- Engine: at most 8 preview streamers of either codec (the canvas one counted); past it a new target and size shares the nearest stream of its target or its canvas, else is refused with `tooManyStreams` (B301) (PR #520)
+
 - Web: svelte-check 4.7.8 → 4.7.9; TypeScript 7 still outside its peer range (B247) (PR #507)
 - Web: a layer whose next selection did not open reads a yellow "Not answering" or "Open failed" and keeps describing the clip it plays, no longer a red "Decoder error" (B370) (PR #509)
 - Web + engine: System › Live metrics has a "stale frames" tile and the status bar adds "· N stale" to dropped while a movie layer showed a frame other than its play position; the live document's `metrics` gains `staleFrames` (B384) (PR #511)
