@@ -5557,10 +5557,13 @@ differs from the text above:
   past the seam for a tick at a loop's wrap with in and out points, and at an
   end when the master steps more than one frame per tick. Since B426 the
   packet carries the master's range and a slave keeps its extrapolation within
-  it (§23.3): measured on two engines on one Mac, 25p on 60 Hz looping frames
-  20–39, the slave showed frame 40 (19 in reverse) at 19–25 of 24–25 wraps on
-  main and at none with the range; 60p at 250 % showed 80 or 39 at 55 of 56
-  loop wraps, 26 bounce turns and 30 of 30 once ends, and none with it.
+  it (§23.3). Measured on two engines on one Mac with the slave's entries
+  16 ms old: 25p on 60 Hz looping frames 20–39 showed frame 40 (19 in reverse)
+  at 19–25 of 24–25 wraps before, and 60p at 250 % showed 80 or 39 at 55 of 56
+  loop wraps, 26 ticks of bounce turns and 30 ticks over 29 once ends; with the
+  range none in the same runs at 3 ms and at 12 ms of age. Each side of a
+  mixed pair decodes the other's packets (no decode errors) and keeps the
+  behaviour of its own version as a slave.
 - `live.sync` carries packet totals (`packetsIn`, `packetsOut`,
   `packetsDropped` since B123, `decodeErrors`) and the machine id instead of `packetsPerSecond`; the UI
   shows the totals. A master's `name` is shown for masters on this machine only.
