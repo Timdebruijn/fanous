@@ -274,6 +274,32 @@ struct UniverseSettingsEngineTests {
         #expect(control() == 0)
     }
 
+    /// B306 with Signal lost after 5 s and Go to zero: the owner stops, the standby streams. The universe is never lost
+    /// (the standby's packets keep it alive), so the layer never drops to zero (the loss path writes zeros and marks the
+    /// DMX lost together): the owner's level at 3 s, the standby's once the owner has been silent past 5 s.
+    @Test func aStreamingStandbyKeepsTheUniverseAliveUntilItTakesOver() {
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        var settings = UniverseSettings(for: Self.a0)
+        settings.lossTimeout = 5
+        settings.holdOnLoss = .zero
+        store.setUniverseSettings([Self.a0: settings])
+        var levels: [(Double, UInt16?)] = []
+        store.queue.sync { store.receive(artnet: Self.frame(0x40), from: "10.0.0.1", at: 0) }
+        for step in 1..<60 {
+            let t = Double(step) / 10
+            store.queue.sync {
+                store.receive(artnet: Self.frame(0x80), from: "10.0.0.2", at: t)
+                if step % 5 == 0 { store.tick(at: t) }  // the 0.5 s tick: loss and hold on loss
+            }
+            levels.append((t, Self.intensity(store, at: t)?.raw))
+        }
+        #expect(levels.allSatisfy { $0.1 == 0x4040 || $0.1 == 0x8080 }, "\(levels.filter { $0.1 != 0x4040 && $0.1 != 0x8080 }.prefix(3))")
+        #expect(levels.first { abs($0.0 - 3) < 0.05 }?.1 == 0x4040)
+        #expect(levels.last?.1 == 0x8080 && levels.filter { $0.0 < 4.95 }.allSatisfy { $0.1 == 0x4040 })
+    }
+
+    static func frame(_ level: UInt8) -> ArtDmx { ArtDmx(portAddress: 0, data: [UInt8](repeating: level, count: 512)) }
+
     /// A port someone holds without SO_REUSEPORT (nc -u -l 5568) fails the bind: the engine catches it and runs on.
     @Test func sacnBindFailureThrowsAndReadinessWarns() throws {
         let (holder, port) = try holdUDP()

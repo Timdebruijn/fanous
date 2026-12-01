@@ -742,9 +742,17 @@ three existing modes and their footprints alone.
   one with another Physical port: Art-Net 4, Data Merging) owns it and a
   second is its standby (B306): the standby's packets are parsed, sequence
   checked and counted as received but not applied; it takes over when the
-  owner has been silent for the universe's `lossTimeout` (Signal lost
-  after, `UniverseSettings.defaultLossTimeout` 2.5 s), and keeps it when the
-  old owner returns as the standby. A third sender is ignored and counted.
+  owner has been silent for `max(lossTimeout, 4.5 s)` (Signal lost after,
+  default 2.5 s; `ArtNetUniverseState.refreshFloor`: an idle Art-Net input
+  repeats its frame only about every 4 s), and keeps it when the old owner
+  returns as the standby. The rule is one function,
+  `ArtNetUniverseState.owner(of:current:at:takeover:)`, first-come as built;
+  ownership is decided again at every engine start and every change of the
+  universe's protocol or pair (`configure` resets the state). A sender's
+  silence counts from its last packet that passed the sequence gate. A
+  console that changes its Physical value is a new sender (with a standby
+  present, a third); two senders behind one address and Physical value are
+  one sender. A third sender is ignored and counted.
   Not the spec's HTP merge: with 16-bit coarse/fine parameters, numbered
   clips and the Master Control channel, a per-slot maximum of two consoles
   is a silent wrong value (0x01FF and 0x0200 give 0x02FF, the higher clip,
@@ -755,7 +763,9 @@ three existing modes and their footprints alone.
   are known); the universe reads the owner's frame without copying it.
 - Loss of signal: after 2.5 s without packets on a universe, its fixtures
   **hold last values** (Catalyst behaviour) and the universe turns red in the
-  status bar. Hold-vs-release is a project setting (per universe, §6.5a).
+  status bar. Hold-vs-release is a project setting (per universe, §6.5a). An
+  Art-Net standby's packets keep the universe alive (B306), so it is not lost
+  while the standby streams and the owner is silent.
 - The server answers `ArtPoll` with `ArtPollReply` (name, IP, port
   addresses; unicast back to the poller, one reply per Net/Sub-Net group of
   four ports). It sends no sACN universe discovery in v1 as it only

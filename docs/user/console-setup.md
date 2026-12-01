@@ -178,7 +178,7 @@ thumbnails ([Remote control](remote-control.md#citpmsex)).
 | Port | UDP 6454 | UDP 5568 |
 | Reaches the Mac by | broadcast on the subnet, or unicast to the Mac's address | multicast on `239.255.hi.lo` per universe, joined on every interface that can multicast or on one named interface; or unicast to the Mac |
 | Universe in Fanous | `A net.subnet.universe`, port-address 0 and up | `S 1` to `S 63999` |
-| Two senders on one universe | not merged: the first sender (an address, or one physical input of a node) owns the universe and only its levels apply; the second is its standby and takes over once the first has been silent for the universe's Signal lost after (2.5 s by default), and keeps it when the first comes back. A third sender is ignored. The universe's source reads "first (second standby)" | the highest priority wins; at equal priority the latest packet, or a per-channel merge by highest value when the universe is set to Merge equal (HTP). A source silent for 2.5 s drops out; a source that sends the stream-terminated flag (a clean shutdown) drops out at once |
+| Two senders on one universe | not merged: the first sender heard after the engine starts (an address, or one physical input of a node) owns the universe and only its levels apply; the second is its standby and takes over once the first has been silent for the universe's Signal lost after, but at least 4.5 s, and keeps it when the first comes back. A third sender is ignored. The universe's source reads "10.0.0.1 (10.0.0.2 standby)" | the highest priority wins; at equal priority the latest packet, or a per-channel merge by highest value when the universe is set to Merge equal (HTP). A source silent for 2.5 s drops out; a source that sends the stream-terminated flag (a clean shutdown) drops out at once |
 | Not honoured | ArtSync; ArtAddress (no merge modes, no Cancel Merge); a packet with a sequence number 0 to 19 behind the last one from the same sender is dropped (sequence 0 switches the check off) | per-address priority (start code 0xDD), sACN sync, and packets flagged as preview or with another start code; the same 0 to 19 sequence check applies per source |
 | What Fanous answers | ArtPoll, with an ArtPollReply as a media server node naming its patched port-addresses, sent back to the poller | nothing; it only listens |
 | Port conflicts | a program that holds it exclusively is named by the readiness item **Art-Net port 6454 available** (`sudo lsof -nP -iUDP:6454` shows who) | the port is shared with other receivers on the Mac (sACNView, a second engine); unicast reaches only the one that opened it last; a program that holds it exclusively is named by the readiness item **sACN port 5568 available** (`sudo lsof -nP -iUDP:5568` shows who) |
@@ -396,12 +396,18 @@ flowchart TD
   that the backup is alive on the desk, not in Fanous.
 - **A main and a backup console on Art-Net.** Start the main first: the
   first console Fanous hears on a universe owns it, the other is the standby
-  and nothing it sends applies. When the main stops, the backup takes over
-  once the main has been silent for the universe's Signal lost after (2.5 s
-  by default); when the main comes back, the backup keeps the universe and
-  the main is the standby. To give the main back, stop the backup for that
-  long. Two consoles that both send are not merged: the second one's
-  levels never show. The Universes panel reads "main (backup standby)".
+  and nothing it sends applies. This is decided again whenever the engine
+  starts or the universe's protocol changes: with both consoles streaming,
+  whichever packet arrives first then owns the universe. When the main
+  stops, the backup takes over once the main has been silent for the
+  universe's Signal lost after, but at least 4.5 s (an idle Art-Net desk
+  repeats its levels only about every 4 s: give such a desk a Signal lost
+  after of 5 s or more); when the main comes back, the backup keeps the
+  universe and the main is the standby. To give the main back, stop the
+  backup for that long. Two consoles that both send are not merged: the
+  second one's levels never show. The Universes panel names the senders by
+  address, the owner first: "10.0.0.1 (10.0.0.2 standby)", and its packet
+  count includes the standby's packets.
 - **A backup on the other protocol.** Set the universe's Protocol to Art-Net
   + sACN. Art-Net counts as sACN priority 100 on the paired universe (`S 1`
   for `A 0.0.0`): give the sACN console a priority above 100 to make it the

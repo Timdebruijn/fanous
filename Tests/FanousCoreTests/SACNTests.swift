@@ -253,25 +253,49 @@ import Testing
         #expect(inputs.slots?.prefix(2) == [9, 0] && inputs.lastSource == "10.0.0.1 (10.0.0.1 input 1 standby)")
     }
 
-    /// The owner stops: after the loss timeout the standby's next packet takes over, and the old owner, back, is the
-    /// standby (no hand-back). A third sender is ignored and counted while both live; sequence numbers per sender.
-    @Test func theStandbyTakesOverAfterTheLossTimeoutAndKeepsIt() {
+    /// The owner stops: the standby takes over after `max(loss timeout, 4.5 s)` (an idle Art-Net console repeats its
+    /// frame only about every 4 s, so 2.5 s is not enough), and the old owner, back, is the standby (no hand-back). A
+    /// third sender is ignored and counted while both live; a silent standby frees its place; an owner whose packets
+    /// are all out of sequence counts as silent.
+    @Test func theStandbyTakesOverAfterTheRefreshFloorAndKeepsIt() {
         var state = ArtNetUniverseState()
         _ = state.apply(ArtDmx(sequence: 5, portAddress: 0, data: [100]), from: "10.0.0.1", at: 0, timeout: 2.5)
         _ = state.apply(ArtDmx(sequence: 5, portAddress: 0, data: [50]), from: "10.0.0.2", at: 0.1, timeout: 2.5)
         do { let outcome = !state.apply(ArtDmx(portAddress: 0, data: [200]), from: "10.0.0.3", at: 1, timeout: 2.5); #expect(outcome) }
         #expect(state.slots?[0] == 100 && state.ignored == 1 && !state.tracks("10.0.0.3"))
-        do { let outcome = !state.apply(ArtDmx(sequence: 4, portAddress: 0, data: [7]), from: "10.0.0.1", at: 0.05, timeout: 2.5); #expect(outcome, "an old sequence is refused") }
-        _ = state.apply(ArtDmx(sequence: 6, portAddress: 0, data: [50]), from: "10.0.0.2", at: 2.4, timeout: 2.5)
-        #expect(state.slots?[0] == 100, "the owner silent 2.35 s of 2.5: still its frame")
-        _ = state.apply(ArtDmx(sequence: 7, portAddress: 0, data: [60]), from: "10.0.0.2", at: 2.6, timeout: 2.5)
-        #expect(state.slots?[0] == 60 && state.lastSource == "10.0.0.2", "silent 2.55 s: the standby owns it")
-        _ = state.apply(ArtDmx(sequence: 6, portAddress: 0, data: [100]), from: "10.0.0.1", at: 3, timeout: 2.5)
+        _ = state.apply(ArtDmx(sequence: 6, portAddress: 0, data: [50]), from: "10.0.0.2", at: 2.6, timeout: 2.5)
+        #expect(state.slots?[0] == 100 && state.lastSource == "10.0.0.1 (10.0.0.2 standby)", "the owner silent 2.6 s: past 2.5, still its frame")
+        _ = state.apply(ArtDmx(sequence: 7, portAddress: 0, data: [50]), from: "10.0.0.2", at: 4.4, timeout: 2.5)
+        #expect(state.slots?[0] == 100, "silent 4.4 s of 4.5: still its frame")
+        _ = state.apply(ArtDmx(sequence: 8, portAddress: 0, data: [60]), from: "10.0.0.2", at: 4.6, timeout: 2.5)
+        #expect(state.slots?[0] == 60 && state.lastSource == "10.0.0.2", "silent 4.6 s: the standby owns it")
+        _ = state.apply(ArtDmx(sequence: 6, portAddress: 0, data: [100]), from: "10.0.0.1", at: 5, timeout: 2.5)
         #expect(state.slots?[0] == 60 && state.lastSource == "10.0.0.2 (10.0.0.1 standby)", "back, the first is the standby")
-        // a standby silent past the timeout frees its place for another sender
-        _ = state.apply(ArtDmx(sequence: 8, portAddress: 0, data: [60]), from: "10.0.0.2", at: 5.6, timeout: 2.5)
-        do { let outcome = state.apply(ArtDmx(portAddress: 0, data: [1]), from: "10.0.0.3", at: 5.7, timeout: 2.5); #expect(outcome) }
+        // a standby silent past the takeover time frees its place for another sender
+        _ = state.apply(ArtDmx(sequence: 9, portAddress: 0, data: [60]), from: "10.0.0.2", at: 9.6, timeout: 2.5)
+        do { let outcome = state.apply(ArtDmx(portAddress: 0, data: [1]), from: "10.0.0.3", at: 9.7, timeout: 2.5); #expect(outcome) }
         #expect(state.slots?[0] == 60 && state.lastSource == "10.0.0.2 (10.0.0.3 standby)" && state.ignored == 1)
+        // the owner's packets all refused by its sequence gate (a stale sender): the standby takes over all the same
+        for t in stride(from: 10.0, through: 15.0, by: 0.5) {
+            _ = state.apply(ArtDmx(sequence: 9, portAddress: 0, data: [60]), from: "10.0.0.2", at: t, timeout: 2.5)
+            _ = state.apply(ArtDmx(portAddress: 0, data: [2]), from: "10.0.0.3", at: t + 0.1, timeout: 2.5)
+        }
+        #expect(state.slots?[0] == 2 && state.lastSource == "10.0.0.3 (10.0.0.2 standby)")
+    }
+
+    /// The table hands each universe's own loss timeout to the takeover: at 8 s the standby waits 8 s, not the 4.5 s floor
+    /// (a default parameter of 2.5 s would hide a call that passes none).
+    @Test func theTakeoverUsesTheUniversesOwnLossTimeout() {
+        var table = UniverseTable()
+        let a0 = UniverseID(.artnet, 0)
+        var settings = UniverseSettings(for: a0)
+        settings.lossTimeout = 8
+        table.configure([a0: settings], at: 0)
+        _ = table.apply(artnet: ArtDmx(portAddress: 0, data: [100]), from: "10.0.0.1", at: 0)
+        for t in stride(from: 0.5, through: 7.5, by: 0.5) { _ = table.apply(artnet: ArtDmx(portAddress: 0, data: [60]), from: "10.0.0.2", at: t) }
+        #expect(table.slots(for: a0)?[0] == 100, "the owner silent 7.5 s of 8")
+        _ = table.apply(artnet: ArtDmx(portAddress: 0, data: [60]), from: "10.0.0.2", at: 8.5)
+        #expect(table.slots(for: a0)?[0] == 60)
     }
 
     /// A wire universe that feeds a configured one (its pair) is held while the table is full.

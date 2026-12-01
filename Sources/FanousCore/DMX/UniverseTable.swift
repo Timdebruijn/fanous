@@ -112,29 +112,37 @@ public struct SACNUniverseMerger: Sendable {
     }
 }
 
-/// Two Art-Net senders on one port-address (B306): the first owns the universe, a second is its standby. Senders are
-/// keyed by address and Physical port (Art-Net 4, Data Merging: two inputs of one node are two sources), each with its
-/// own sequence gate and frame. The standby's packets are parsed and tracked but not applied; it takes over when the
-/// owner has been silent for the universe's loss timeout ("Signal lost after", `UniverseSettings.lossTimeout`), and
-/// then owns the universe: the old owner, back, is the standby (no hand-back). A third sender is ignored and counted.
-/// Not the spec's HTP merge: on this fixture it would mix a 16-bit value's coarse byte from one console with the fine
-/// byte from the other, take the higher clip number, and let one console's Blackout beat the other's Normal. ArtAddress
-/// (merge modes, AcCancelMerge) is not parsed. A frame is 512 bytes per sender, written in place: no allocation per
-/// packet once both senders are known.
+/// Two Art-Net senders on one port-address (B306): one owns the universe, the other is its standby. Senders are keyed
+/// by address and Physical port (Art-Net 4, Data Merging: two inputs of one node are two sources), each with its own
+/// sequence gate and frame. The standby's packets are parsed, sequence-checked and count as received (the universe is
+/// not lost while it streams), but only the owner's frame applies. Who owns is `owner(of:current:at:takeover:)`, the one
+/// place the rule lives: first-come, and the standby takes over once the owner has been silent for `takeover` (the
+/// universe's loss timeout, at least `refreshFloor`), then keeps it: the old owner, back, is the standby. A non-owner
+/// silent that long leaves, freeing its place. A third sender is ignored and counted. Edges: a console that changes its
+/// Physical value is a new sender (with a standby present, a third, ignored until the old key leaves); two senders behind
+/// one address and Physical value (a NAT) are one sender. Not the spec's HTP merge: on this fixture it would mix a 16-bit
+/// value's coarse byte from one console with the fine byte from the other, take the higher clip number, and let one
+/// console's Blackout beat the other's Normal. ArtAddress (merge modes, AcCancelMerge) is not parsed. A frame is 512
+/// bytes per sender, written in place: no allocation per packet once both senders are known.
 public struct ArtNetUniverseState: Sendable, Equatable {
     /// An owner and a standby.
     public static let maxSenders = 2
-    private struct Sender: Equatable {
+    /// The shortest silence after which the standby takes over: an Art-Net input that is active but not changing
+    /// re-transmits its last frame only "at approximately 4-second intervals" (Art-Net 4, ArtDmx), so an idle main must
+    /// not lose the universe to a streaming backup at the default 2.5 s loss timeout.
+    public static let refreshFloor: TimeInterval = 4.5
+    fileprivate struct Sender: Equatable {
         var host: String
         var physical: UInt8
         var gate = SequenceGate()
+        /// The last packet that passed the sequence gate: an owner whose packets are all refused loses the universe.
         var lastSeen: TimeInterval = 0
         var frame = [UInt8](repeating: 0, count: 512)
 
         /// Sequence 0 means "not used" (Art-Net 4): accepted without touching the gate.
         mutating func take(_ packet: ArtDmx, at time: TimeInterval) -> Bool {
-            lastSeen = time
             guard packet.sequence == 0 || gate.accept(packet.sequence) else { return false }
+            lastSeen = time
             frame.withUnsafeMutableBufferPointer { frame in
                 packet.data.withUnsafeBufferPointer { data in
                     let n = min(data.count, 512)
@@ -147,14 +155,15 @@ public struct ArtNetUniverseState: Sendable, Equatable {
 
         var name: String { physical == 0 ? host : "\(host) input \(physical)" }
     }
-    /// The owner first, then the standby.
     private var senders: [Sender] = []
+    /// Index of the owner in `senders`; nil before the first sender.
+    private var ownerIndex: Int?
     /// Packets of a third sender ignored; `UniverseTable` collects them.
     var ignored = 0
-    /// Whether the owner has delivered a frame (a standby that took over has).
+    /// Whether the owner has delivered a frame.
     private var owned = false
     /// The owner's frame.
-    public var slots: [UInt8]? { owned ? senders.first?.frame : nil }
+    public var slots: [UInt8]? { owned ? ownerIndex.map { senders[$0].frame } : nil }
     /// When the owner's last frame was applied.
     public private(set) var lastSeen: TimeInterval = 0
     /// The owner, and the standby while there is one: "10.0.0.1 (10.0.0.2 standby)".
@@ -162,17 +171,23 @@ public struct ArtNetUniverseState: Sendable, Equatable {
 
     public init() {}
 
+    /// The owner rule (B306), and the only place it lives: the current owner keeps the universe until it has been silent
+    /// for `takeover` and another sender has not; then that one owns it. The first sender owns it from the start.
+    fileprivate static func owner(of senders: [Sender], current: Int?, at time: TimeInterval, takeover: TimeInterval) -> Int? {
+        guard let current else { return senders.isEmpty ? nil : 0 }
+        guard time - senders[current].lastSeen > takeover else { return current }
+        return senders.indices.first { $0 != current && time - senders[$0].lastSeen <= takeover } ?? current
+    }
+
     /// True for a packet of the owner or the standby (the universe is receiving; only the owner's frame applies), false
-    /// for a third sender's (ignored) or one out of sequence. `timeout`: the universe's loss timeout, after which a
-    /// silent owner hands over to the standby.
+    /// for a third sender's (ignored) or one out of sequence. `timeout`: the universe's loss timeout; the standby takes
+    /// over after `max(timeout, refreshFloor)` of the owner's silence.
     public mutating func apply(_ packet: ArtDmx, from source: String, at time: TimeInterval, timeout: TimeInterval = UniverseSettings.defaultLossTimeout) -> Bool {
-        var changed = false
-        // a standby silent that long is gone: its place is free for another sender
-        if senders.count == 2, time - senders[1].lastSeen > timeout {
-            senders.removeLast()
-            changed = true
-        }
-        var index = senders.firstIndex { $0.host == source && $0.physical == packet.physical }
+        let takeover = max(timeout, Self.refreshFloor)
+        let owner = ownerIndex
+        var changed = dropSilentStandby(at: time, takeover: takeover)  // a newcomer may take its place
+        func isSender(_ s: Sender) -> Bool { s.host == source && s.physical == packet.physical }
+        var index = senders.firstIndex(where: isSender)
         if index == nil, senders.count < Self.maxSenders {
             senders.append(Sender(host: source, physical: packet.physical))
             index = senders.count - 1
@@ -182,19 +197,25 @@ public struct ArtNetUniverseState: Sendable, Equatable {
             ignored += 1
             return false
         }
-        var index2 = found
-        // the owner silent past the timeout: the standby that sends now takes over, the old owner leaves
-        if index2 == 1, time - senders[0].lastSeen > timeout {
-            senders.removeFirst()
-            index2 = 0
-            changed = true
+        let accepted = senders[found].take(packet, at: time)
+        ownerIndex = Self.owner(of: senders, current: ownerIndex, at: time, takeover: takeover)
+        if dropSilentStandby(at: time, takeover: takeover) { changed = true }  // the old owner after a takeover
+        if changed || ownerIndex != owner, let owner = ownerIndex {
+            lastSource = senders.count == 2 ? "\(senders[owner].name) (\(senders[1 - owner].name) standby)" : senders[owner].name
         }
-        if changed { lastSource = senders.count == 2 ? "\(senders[0].name) (\(senders[1].name) standby)" : senders[0].name }
-        guard senders[index2].take(packet, at: time) else { return false }
-        if index2 == 0 {
+        guard accepted else { return false }
+        if let owner = ownerIndex, isSender(senders[owner]) {
             owned = true
             lastSeen = time
         }
+        return true
+    }
+
+    /// The sender that does not own the universe leaves once it has been silent for `takeover`; true when one left.
+    private mutating func dropSilentStandby(at time: TimeInterval, takeover: TimeInterval) -> Bool {
+        guard senders.count == 2, let owner = ownerIndex, time - senders[1 - owner].lastSeen > takeover else { return false }
+        senders.remove(at: 1 - owner)
+        ownerIndex = 0
         return true
     }
 
