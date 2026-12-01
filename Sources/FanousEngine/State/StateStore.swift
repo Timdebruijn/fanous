@@ -107,6 +107,9 @@ public final class StateStore: @unchecked Sendable {
     private let unqueuedCommands = Mutex<[String: CommandSpec]>([:])
     /// Called on `queue` after every project change (autosave), before the change goes out to clients.
     public var onProjectChanged: (@Sendable (JSONValue) -> Void)?
+    /// B377: called off the queue before a client's welcome while no client is connected: the engine builds the live
+    /// document only while one is, so without it the welcome would carry the one of the last client's time (or none).
+    public var refreshLive: (@Sendable () -> Void)?
 
     public init(project: JSONValue, logger: Logger) {
         projectDocument = project
@@ -338,6 +341,7 @@ public final class StateStore: @unchecked Sendable {
 
     /// Makes `client` a member at `role` and sends its welcome before any broadcast (built for the new role) reaches it.
     public func admit(_ client: StateClient, role: Role, caps: JSONValue, setRole: () -> Void) {
+        if clientCount == 0 { refreshLive?() }
         send(to: client, setup: {
             setRole()
             let id = ObjectIdentifier(client)
