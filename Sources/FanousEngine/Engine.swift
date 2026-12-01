@@ -1922,6 +1922,17 @@ public final class Engine: @unchecked Sendable {
         return facts
     }
 
+    /// `live.metrics`: the 1-second summary, milliseconds to two decimals. `staleFrames` (B384) is the movie pictures
+    /// queued with a frame other than their clock's in that second (B371).
+    static func liveMetrics(_ summary: MetricsSummary) -> JSONValue {
+        func ms(_ v: Double) -> JSONValue { .number((v * 100).rounded() / 100) }
+        return [
+            "frames": .number(Double(summary.frames)), "missed": .number(Double(summary.missed)), "late": .number(Double(summary.late)),
+            "textureMisses": .number(Double(summary.textureMisses)), "staleFrames": .number(Double(summary.staleFrames)), "idle": .number(Double(summary.idle)),
+            "cpuP50": ms(summary.cpuP50), "cpuP99": ms(summary.cpuP99), "gpuP50": ms(summary.gpuP50), "gpuP99": ms(summary.gpuP99), "dmxP99": ms(summary.dmxP99),
+        ]
+    }
+
     private func publishLive() {
         guard let dmx, let store, let auth, let ingest, let library else { return }
         // before the client check: a headless show driven by a console records its Syphon numbers too (B69)
@@ -1932,7 +1943,6 @@ public final class Engine: @unchecked Sendable {
         guard store.clientCount > 0 else { return }
         let facts = currentHostFacts()
         let summary = metrics.summary(seconds: 1, now: CACurrentMediaTime())
-        func ms(_ v: Double) -> JSONValue { .number((v * 100).rounded() / 100) }
         let snapshot = library.snapshot
         let modeNotes = modeChecks.withLock { $0 }.compactMapValues(\.note)
         // per output: keystone active (not the identity) and invalid (the console's quad was refused), and Raw, from the DMX side's copy
@@ -1958,11 +1968,7 @@ public final class Engine: @unchecked Sendable {
                 "version": .string(FanousVersion.string), "chip": .string(SystemInfo.chipName),
                 "uptimeSeconds": .number(Date().timeIntervalSince(startedAt).rounded()), "rendering": .bool(render != nil),
             ],
-            "metrics": [
-                "frames": .number(Double(summary.frames)), "missed": .number(Double(summary.missed)), "late": .number(Double(summary.late)),
-                "textureMisses": .number(Double(summary.textureMisses)), "idle": .number(Double(summary.idle)), "cpuP50": ms(summary.cpuP50), "cpuP99": ms(summary.cpuP99),
-                "gpuP50": ms(summary.gpuP50), "gpuP99": ms(summary.gpuP99), "dmxP99": ms(summary.dmxP99),
-            ],
+            "metrics": Self.liveMetrics(summary),
             "dmx": (try? JSONValue(encoding: dmx.snapshot())) ?? [:],
             "ingest": (try? JSONValue(encoding: ingest.jobs)) ?? [],
             "library": [

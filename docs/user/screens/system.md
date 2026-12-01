@@ -66,7 +66,7 @@ yet. Run the checks, or enter show mode, which runs them."
 
 ## Live metrics
 
-<img src="../images/metrics.png" width="1396" alt="System › Live metrics: tiles for fps, dropped, GPU and CPU time, DMX to photon, texture misses, clients, preview and audio, and the GPU graph">
+<img src="../images/metrics.png" width="1396" alt="System › Live metrics: tiles for fps, dropped, GPU and CPU time, DMX to photon, texture misses, stale frames, clients, preview and audio, and the GPU graph">
 
 Refreshed every 2 s; the polling pauses while the tab is hidden. The frame,
 GPU, CPU, DMX and texture tiles cover the last second; the preview and audio
@@ -80,6 +80,7 @@ badge appears when a poll fails.
 | GPU ms, CPU ms | p50 / p99 / max of the frame times; p99 against the frame budget is the one to watch |
 | DMX to photon ms | From a changed DMX frame arriving to the time the frame that shows it is scheduled to appear, p50 / p99 with the sample count (one per changed DMX frame); the display's own delay is not included; "—" without samples |
 | texture misses | How often a visible layer had no decoded frame ready, summed over every frame of the second (60 on one layer is one second of a stuck layer); the previous frame is shown again; yellow above 0 |
+| stale frames | How often a movie layer showed a frame other than the one its play position is on, in the last second (a layer that holds or lags behind, which texture misses do not see). About 1 per layer at a retrigger, a seek or a play mode switch is by design, so the tile turns yellow only when two polls in a row (2 s apart) both had stale frames: a layer that stays behind; a count every second on a plain loop is not by design: see [Troubleshooting](../troubleshooting.md#a-layer-shows-stale-frames) |
 | clients | Connected browsers and windows, and how many lag |
 | preview frames | in / out / skipped since the engine started, or "no encoder running" |
 | audio | underruns / corrections / max drift since the engine started, or "no mixer running"; yellow once an underrun happened, until the engine restarts |
