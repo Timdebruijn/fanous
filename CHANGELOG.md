@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- Engine, web: a universe whose sACN source or Art-Net sender the 16-per-universe limit refused or replaced, and universes refused past the 256 held, show it in the status bar and the Universes panel for a minute; new live keys `dmx.universes[].limits` and `dmx.universesRefused` (B347) (PR #NNN)
+- Engine, web: a universe whose sACN source or Art-Net sender the 16-per-universe limit refused or replaced, and universes refused past the 256 held, show it in the status bar and the Universes panel for a minute; new live keys `dmx.universes[].limits` and `dmx.universesRefused` (B347) (PR #538)
 - Web: vite 8.3.8 → 8.4.0 (rolldown 1.3.4); same bundle size, smaller source map (PR #505)
 - Web: svelte-check 4.7.8 → 4.7.9; TypeScript 7 still outside its peer range (B247) (PR #507)
 - Web: svelte 5.59.1 → 5.59.2, runtime fixes (stale derived after a disconnect, effect flushing) (PR #506)
