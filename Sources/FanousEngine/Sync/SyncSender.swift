@@ -63,7 +63,8 @@ public struct SyncSettings: Codable, Sendable, Equatable {
 }
 
 /// One slot of the sender's triple buffer: the packet the compositor fills in place at the end of a tick, with the
-/// tick's time (`TickContext.now`) as its `sendTime`; the sender thread moves the positions on to its send time.
+/// tick's host time (`TickContext.now`) as its `sendTime`; the positions are for the tick's target, and the sender
+/// thread adds the time since then before it sends.
 final class SyncSlot: @unchecked Sendable {
     var packet: SyncPacket
     init(machine: UUID) {
@@ -136,12 +137,13 @@ final class SyncSender: @unchecked Sendable {
         var lastDropLog = -Double.infinity
         while running.load(ordering: .relaxed) {
             _ = wake.wait(timeout: .now() + .seconds(1))
-            let now = CACurrentMediaTime()
             let slot = slots.read()
+            let now = CACurrentMediaTime()  // after the read: a tick published in between is never newer than now
             if !slot.packet.layers.isEmpty, slot.packet.tick != lastTick {
                 lastTick = slot.packet.tick
-                // B425: the positions are the tick's (`sendTime` holds its time); moved on to now, as the packet leaves,
-                // so a slave aging the entry from its arrival is not behind by the tick's CPU work and this thread's wake
+                // B425: `sendTime` holds the tick's host time; the positions are for its target, and the time since is added
+                // here, as the packet leaves, so a slave aging the entry from its arrival is not behind by the tick's CPU
+                // work and this thread's wake
                 let late = now - slot.packet.sendTime
                 for i in slot.packet.layers.indices { slot.packet.layers[i].position += Double(slot.packet.layers[i].rate) * late }
                 slot.packet.sendTime = now

@@ -470,7 +470,7 @@ public final class Compositor: @unchecked Sendable {
         if let sync, !syncClocks.isEmpty {
             // the sender thread sends the slot; local slaves read the table from the next tick on
             let tick = UInt32(truncatingIfNeeded: ticks.load(ordering: .relaxed))
-            let now = frame.now  // the positions' time, as for the local table below; the sender moves them on (B425)
+            let now = frame.now  // the tick's host time, as for the local table below; the positions are for its target, and the sender adds the time since (B425)
             sync.sender.slots.write { slot in
                 slot.packet.tick = tick
                 slot.packet.sendTime = now
