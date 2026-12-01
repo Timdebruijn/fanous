@@ -62,16 +62,19 @@ and the TLS fingerprint from programmer.
 | `/api/channel-map.md`, `/api/channel-map.json` | any | none | The channel map as Markdown or JSON (`footprints`, `modes`, `fixtures`; per fixture mode: name, key, channel, bits, default, group, unit, bands) |
 | `/api/library` | any | none; full from operator | `{root, rootExists, folders: [{number, name, path, items: [{folder, file, name, path, kind, status, reason, metadata, thumbnail, modified, size}]}], scannedAt, fileCount, invalidCount}`; `kind` is movie, still, sequence or other, `status` playable, needsTranscode, invalid, unreadable or probing, `thumbnail` the file name for `/api/thumbnail/` or null until made. Below operator the root is empty and the paths relative |
 | `/api/library/rescan` | POST | operator | Rescans the disk 0.5 s later, once for a burst of requests and file changes; 202 "rescan scheduled". A rescan that finds a change gives the live document a new `library.scannedAt` |
-| `/api/library/folder` | POST | programmer | `{"number": 1–255, "name": "…"}` makes `NNN_name` under the root; 200 with the name, 409 when the number exists |
+| `/api/library/folder` | POST | programmer | `{"number": 1–255, "name": "…"}` makes `NNN_name` under the root; 200 with the name, 409 when the number exists or the show is locked |
 | `/api/thumbnail/<name>.jpg` | any | none | A thumbnail, `name` from the library item; 404 when there is none; cached a day |
 | `/api/ingest` | GET | operator | The ingest jobs: `{id, source, destination, kind, state, originalsDirectory, deleteSource, createdAt, finishedAt}` each, plus `originalMovedTo` when a transcode in place moves the original to `_originals/` (the path it goes to), `interruptedRuns` (1 or 2) when the engine stopped while the job ran (at 2 the job is failed), `note` on a done job whose original was left in place after an engine stop (the job then stays until removed), and, for a moment, `outputWritten: true` between the result taking its name and the job being saved as done (seconds when the original moves to another volume) |
-| `/api/ingest` | POST | programmer | `{"source": "<absolute path>", "folder": 1–255, "file"?, "name"?, "codec"?, "fps"?, "keepOriginal"?}`: queues a transcode; `codec` is `prores4444`, `prores422hq`, `prores422`, `hap`, `hapalpha`, `hapq` or `hapalphaonly` (unknown falls back to ProRes 422 HQ, or 4444 for a sequence); `fps` 1–240 applies to a folder source (an image sequence); a still is kept as it is. `keepOriginal` is true unless you say false, and false deletes the source after success. 202 with the job, 404 when the source is missing, 409 when the folder is full |
-| `/api/ingest/<id>/cancel`, `/api/ingest/<id>/remove` | POST | programmer | 200 "cancelled" or "removed"; 404 for a malformed id |
-| `/api/upload/<folder>/<name>` | PUT | programmer | The body is the file: it lands in `_incoming` and is queued into the folder with the next free number, without the original kept; 202 with the job |
+| `/api/ingest` | POST | programmer | `{"source": "<absolute path>", "folder": 1–255, "file"?, "name"?, "codec"?, "fps"?, "keepOriginal"?}`: queues a transcode; `codec` is `prores4444`, `prores422hq`, `prores422`, `hap`, `hapalpha`, `hapq` or `hapalphaonly` (unknown falls back to ProRes 422 HQ, or 4444 for a sequence); `fps` 1–240 applies to a folder source (an image sequence); a still is kept as it is. `keepOriginal` is true unless you say false, and false deletes the source after success. 202 with the job, 404 when the source is missing, 409 when the folder is full or the show is locked |
+| `/api/ingest/<id>/cancel`, `/api/ingest/<id>/remove` | POST | programmer | 200 "cancelled" or "removed"; 404 for a malformed id. Also while the show is locked |
+| `/api/upload/<folder>/<name>` | PUT | programmer | The body is the file: it lands in `_incoming` and is queued into the folder with the next free number, without the original kept; 202 with the job, 409 while the show is locked (a body over 1 MiB is refused before it is read, with 413 "body too large") |
 
 Reads need no login except `/api/logs` (programmer) and `GET /api/ingest`
 (operator); every POST and PUT needs programmer except login and logout
-(none) and rescan (operator).
+(none) and rescan (operator). While the show is locked, `POST
+/api/library/folder`, `POST /api/ingest` and `PUT /api/upload/…` answer
+409 with the WebSocket's `showLocked` text, "the show is locked; unlock it
+first (programmer)"; cancel, remove and rescan are not refused.
 
 ## WebSocket
 

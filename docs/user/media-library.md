@@ -13,9 +13,11 @@ can play. Every control of the Media screen is in
 [Built-in content](reference/built-in-content.md). Terms are in
 the [glossary](reference/glossary.md).
 
-Creating folders, importing and transcoding need the programmer role; the
-show lock does not stop them. Putting a file on a layer from the UI and
-changing the library root are refused while the show is locked.
+Creating folders, importing and transcoding need the programmer role and
+are refused while the show is locked, as are putting a file on a layer from
+the UI and changing the library root. A transcode that is already running
+when the show is locked goes on; Cancel and Remove in the ingest queue and
+Rescan keep working under the lock. Show mode, not the lock, pauses ingest.
 
 ## The library and its numbers
 

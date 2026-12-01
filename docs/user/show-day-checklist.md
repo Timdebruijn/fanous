@@ -113,13 +113,14 @@ wallpaper, desktop icons and widgets, the menu bar, the Dock and the pointer.
       timecode lost, an output lost.
 - [ ] Lock the show again after every fix: the status bar's red marks for
       dropped frames, timecode and outputs show only while it is locked.
-- [ ] No imports or transcodes; ingest is paused in show mode anyway.
+- [ ] No imports or transcodes: the show lock refuses them, and ingest is
+      paused in show mode.
 - [ ] Engine died: [the steps below](#the-engine-died-during-the-show).
 
 | Who | May, also while the show is locked |
 |---|---|
 | Operator (an iPad) | GO, Back, Go to; the timecode switch; show mode on or off; Run checks; read every screen |
-| Programmer | Everything above, Acknowledge, Release, Save version, unlock (L), the Engine menu on the Mac |
+| Programmer | Everything above, Acknowledge, Release, Save version, cancel or remove an ingest job, unlock (L), the Engine menu on the Mac |
 
 ## After the show
 

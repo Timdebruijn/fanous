@@ -20,8 +20,8 @@
   } from '../lib/media';
   import { folderZeroItems, layerNumbers, layersShowing, zeroCaption, zeroDot, zeroGroups } from '../lib/layers';
   import { lowestFree } from '../lib/outputs';
-  import { LOCKED_TITLE } from '../lib/patch-screen';
   import { lockTitle } from '../lib/show';
+  import { SHOW_LOCKED } from '../lib/errors';
   import { plural } from '../lib/system';
 
   interface Upload {
@@ -61,7 +61,8 @@
   const invalid = $derived(invalidCount(items));
   const probing = $derived(folders.some((f) => f.items.some((i) => i.status === 'probing')));
   const inFlight = $derived(activeSources(app.live.ingest));
-  const locked = $derived(!can('programmer'));
+  /** New folder and Import…: programmer, and refused while the show is locked (B171) */
+  const writeLock = $derived(programmerLock());
   const rescanLock = $derived(lockTitle('operator', can('operator'), false));
   const picked = $derived(shown.find((i) => i.path === selectedItem));
   const playable = $derived(picked !== undefined && picked.file !== null && current?.number != null && picked.status === 'playable');
@@ -148,6 +149,11 @@
     uploading = true;
     uploads = files.map((file) => ({ name: file.name, status: 'waiting' }));
     for (const [index, file] of files.entries()) {
+      // the show locked meanwhile: the engine would answer a large file "body too large" (B154), so say why here
+      if (app.project.showLock) {
+        uploads[index] = { name: file.name, status: 'failed', error: SHOW_LOCKED };
+        continue;
+      }
       uploads[index].status = 'uploading';
       const error = await send(`/api/upload/${folder}/${encodeURIComponent(file.name)}`, { method: 'PUT', body: file, headers: authHeaders() });
       uploads[index] = error ? { name: file.name, status: 'failed', error } : { name: file.name, status: 'queued' };
@@ -231,7 +237,7 @@
         </ul>
       {/if}
       <div class="pad">
-        <button class="btn" disabled={locked || creating || nextFolderNumber === 0} title={locked ? LOCKED_TITLE : undefined} onclick={startCreate}>New folder</button>
+        <button class="btn" disabled={writeLock !== undefined || creating || nextFolderNumber === 0} title={writeLock} onclick={startCreate}>New folder</button>
       </div>
       <p class="caption pad">Folders 1–255 are addressable from the console. Names without a number prefix are listed but never resolved.</p>
     </aside>
@@ -292,8 +298,8 @@
         </label>
         <button
           class="btn btn-primary"
-          disabled={locked || uploading || !canImport}
-          title={locked ? LOCKED_TITLE : !canImport ? 'Select a numbered folder to import into' : undefined}
+          disabled={writeLock !== undefined || uploading || !canImport}
+          title={writeLock ?? (!canImport ? 'Select a numbered folder to import into' : undefined)}
           onclick={() => picker?.click()}>{uploading ? 'Uploading…' : 'Import…'}</button
         >
         <input type="file" multiple hidden bind:this={picker} onchange={upload} />

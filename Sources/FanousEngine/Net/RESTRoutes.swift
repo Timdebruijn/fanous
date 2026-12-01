@@ -38,14 +38,31 @@ struct RESTRoutes: Sendable {
     /// 200 with `value` as JSON (an empty body if it does not encode).
     func json(_ value: some Encodable) -> HTTPResponse { .json(200, Array((try? encoder.encode(value)) ?? Data())) }
 
-    /// Where a large upload streams before the route runs: the role is checked before the body is accepted.
-    func uploadTarget(_ request: HTTPRequest) -> URL? { programmerAllowed(request) ? ingestAPI.uploadTarget(for: request) : nil }
+    /// B171: the show lock covers the library writes too (new folder, import, upload, transcode), with the WebSocket's
+    /// text. Cancel and remove of an ingest job stay allowed: they only take load off a running show.
+    var showLocked: Bool { store.project["showLock"]?.bool ?? false }
+    static let locked = HTTPResponse.text(409, CommandError.showLocked.message)
+
+    /// Where a large upload streams before the route runs: the role and the show lock are checked before the body is
+    /// accepted (a refusal here is the server's 413: the sink can only answer nil, B154).
+    func uploadTarget(_ request: HTTPRequest) -> URL? { programmerAllowed(request) && !showLocked ? ingestAPI.uploadTarget(for: request) : nil }
+
+    /// The route of a large upload once its body is in `file`: a show locked while it streamed refuses it, and the file goes.
+    func uploaded(_ request: HTTPRequest, file: URL) -> HTTPResponse {
+        guard !showLocked else {
+            try? FileManager.default.removeItem(at: file)
+            return Self.locked
+        }
+        return ingestAPI.handle(request, uploadedFile: file)
+    }
 
     /// The response for `request`; nil hands it to the static files.
     func handle(_ request: HTTPRequest) -> HTTPResponse? {
         if request.path.hasPrefix("/api/ingest") || request.path.hasPrefix("/api/upload/") {
             if request.method != "GET", !programmerAllowed(request) { return .text(403, "programmer role required") }
             if request.method == "GET", !allowed(.operator, request) { return .text(403, "operator role required") }  // job lists carry file paths
+            let reducesLoad = request.path.hasPrefix("/api/ingest/") && (request.path.hasSuffix("/cancel") || request.path.hasSuffix("/remove"))
+            if request.method != "GET", !reducesLoad, showLocked { return Self.locked }
             return ingestAPI.handle(request, uploadedFile: nil)
         }
         let library = self.library()
@@ -61,6 +78,7 @@ struct RESTRoutes: Sendable {
             // POST {"number": N, "name": "…"} creates NNN_name under the root (and the root itself)
             guard request.method == "POST" else { return Self.postOnly }
             guard programmerAllowed(request) else { return .text(403, "programmer role required") }
+            guard !showLocked else { return Self.locked }
             guard let body = try? JSONDecoder().decode(JSONValue.self, from: Data(request.body)), let number = body["number"]?.int, (1...255).contains(number),
                 let name = body["name"]?.string, !name.trimmingCharacters(in: .whitespaces).isEmpty
             else { return .text(400, "expected {\"number\": 1–255, \"name\": …}") }
