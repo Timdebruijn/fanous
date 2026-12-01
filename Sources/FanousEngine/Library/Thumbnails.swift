@@ -109,8 +109,10 @@ public final class Thumbnailer: @unchecked Sendable {
             intent: .defaultIntent)
     }
 
+    /// Atomic (B470): `make` serves any file of the name that exists, so a crash or a full disk part way must leave no
+    /// file there rather than a truncated JPEG.
     static func writeJPEG(_ image: CGImage, to url: URL) -> Bool {
         guard let jpeg = ThumbnailStreamer.jpeg(image, quality: 0.8) else { return false }
-        return (try? Data(jpeg).write(to: url)) != nil
+        return (try? Data(jpeg).write(to: url, options: .atomic)) != nil
     }
 }
