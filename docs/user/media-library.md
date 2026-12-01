@@ -253,8 +253,9 @@ while it was decoded as an image mask (a crash, or a power cut) is read once
 more at the next start; after the second time it is listed as unreadable and not read again until it changes,
 so a file that crashes the engine while it is read cannot keep it from starting (a still used as an image mask that
 is listed so is treated as a missing mask). For a layer this covers the open and the movie's first frames (the
-first eight, for five seconds at most), and a frame that takes over a second to decode until it is done; a crash at a
-later frame of a file whose first frames decode is not counted. After an update that rewords the reasons, every file that is not playable
+first eight, for five seconds at most), and a frame that takes over a second to decode until it is done (a Force Quit
+or a power cut then; a normal quit is not counted); a crash at a later frame of a file whose first frames decode is
+not counted. After an update that rewords the reasons, every file that is not playable
 (needs transcode, unreadable) is probed again once and shows "probing…" until then; playable files and files listed
 as stopping the engine twice are not touched. The cache is saved every 200 files or 2 seconds while files are read,
 when the reading is done and when the engine stops, and not in show mode (it is saved when show mode ends), so after a

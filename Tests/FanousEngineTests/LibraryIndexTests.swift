@@ -925,25 +925,30 @@ struct LibraryIndexTests {
         #expect(index.decoding(first) { decodeMarkers(index) }.first?.stops == 0)
     }
 
-    /// B440: a decode held across threads (a layer's open until its first frames decoded) keeps its marker until `end()`,
-    /// which clears the stop count like a decode that came through; a second `end()` does nothing, and `again()` marks
-    /// the same file with the count still unread.
-    @Test func aDecodeMarkerIsHeldUntilItEnds() throws {
+    /// B440, in the loader's order: the open's marker of a retry ends without its first frames (capped, retired), which
+    /// keeps the stop count; a long decode call after it is marked with the same count, and its end keeps it too; only a
+    /// decode that came through uses it up. A second `end()` does nothing.
+    @Test func aDecodeMarkerKeepsTheStopCountUntilADecodeComesThrough() throws {
         let (root, cache, first, key) = try twoStills()
         var index = LibraryIndex(root: root, cacheDirectory: cache, logger: testLogger)
         try leaveDecodeMarker(index, path: first, key: key, stops: 0)
         index = LibraryIndex(root: root, cacheDirectory: cache, logger: testLogger)
         index.rescan()
-        let held = try #require(index.beginDecoding(first))
+        let open = try #require(index.beginDecoding(first))
         #expect(decodeMarkers(index).map(\.stops) == [1], "the retry, held")
-        let hang = try #require(held.again())
-        #expect(decodeMarkers(index).map(\.stops) == [1, 1], "a long decode call of the retry carries the count too")
-        hang.end()
-        #expect(decodeMarkers(index).map(\.stops) == [1])
-        held.end()
-        held.end()
+        open.end(clean: false)
         #expect(decodeMarkers(index).isEmpty)
-        #expect(index.beginDecoding(first).map { _ in decodeMarkers(index).map(\.stops) } == [0], "came through: the count is used")
+        let hang = try #require(open.again())
+        #expect(decodeMarkers(index).map(\.stops) == [1], "a long decode call of the retry carries its count")
+        hang.end(clean: false)
+        let next = try #require(index.beginDecoding(first))
+        #expect(decodeMarkers(index).map(\.stops) == [1], "the count was used up without a decode that came through")
+        next.end()
+        next.end()
+        #expect(decodeMarkers(index).isEmpty)
+        let after = try #require(index.beginDecoding(first))
+        #expect(decodeMarkers(index).map(\.stops) == [0], "came through: the count is used")
+        after.end()
         #expect(index.beginDecoding(try tempDir("fanous-outside").appending(path: "scene.png")) == nil)
     }
 
