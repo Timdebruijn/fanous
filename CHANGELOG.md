@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- Tests (B398): the library root switch flake did not come back in 220 loaded runs; PR #469 closed the cache-write race behind it (PR #536)
+- Tests (B398): the library root switch flake did not come back in 220 loaded runs (PR #469 closed its likeliest cause, the cache-write race) (PR #536)
 - Web: vite 8.3.8 → 8.4.0 (rolldown 1.3.4); same bundle size, smaller source map (PR #505)
 - Web: svelte-check 4.7.8 → 4.7.9; TypeScript 7 still outside its peer range (B247) (PR #507)
 - Web: svelte 5.59.1 → 5.59.2, runtime fixes (stale derived after a disconnect, effect flushing) (PR #506)
