@@ -195,6 +195,8 @@ time ([Warp, slices and masks](../warp-and-masks.md#from-the-console)).
 
 ## Audio tab
 
+<img src="../images/outputs-audio.png" width="870" alt="The Audio tab: the state line Plays on USB Audio Interface, the Device list, Offset 40 ms, Apply, and the note on what the offset does">
+
 Where the sound of every layer plays: one stereo mix on one output device. It
 is a setting of this Mac (`settings.json` › `audio`), not of the project, so a
 project opened on another Mac plays on that Mac's choice.
