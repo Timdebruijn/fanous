@@ -41,6 +41,21 @@ struct UniverseSettingsEngineTests {
         #expect(ProjectDocument.universeSettings(from: store.project)[Self.a0]?.lossTimeout == 5)
     }
 
+    /// B502: "Two Art-Net senders" is absent from an entry until it is not `standby`; set and reset round trip, a wrong
+    /// value is refused, and an entry without the key reads as `standby`.
+    @Test func artnetMergeRoundTrips() throws {
+        let (store, _) = testStore(layers: 1)
+        #expect(try Self.set(store, "/artnetMerge", "standby").get().rev == 0)
+        _ = try Self.set(store, "/artnetMerge", "ltp").get()
+        #expect(store.project["universes"]?.array?.first?["artnetMerge"] == "ltp")
+        #expect(ProjectDocument.universeSettings(from: store.project)[Self.a0]?.artnetMerge == .ltp)
+        #expect(throws: (any Error).self) { try Self.set(store, "/artnetMerge", "max").get() }
+        _ = try Self.set(store, "/artnetMerge", "standby").get()
+        #expect(store.project["universes"] == nil || store.project["universes"]?.array?.isEmpty == true)
+        let old: JSONValue = ["universes": [["id": "artnet:0.0.0", "protocol": "artnet", "holdOnLoss": "zero"]]]
+        #expect(ProjectDocument.universeSettings(from: old)[Self.a0]?.artnetMerge == .standby)
+    }
+
     @Test func validationAndRefusals() throws {
         let (store, _) = testStore(layers: 1)
         let bad: [(String, String, JSONValue)] = [

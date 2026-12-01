@@ -8,9 +8,10 @@ import Foundation
 /// Per-universe settings in the project (B28): `/universes` is a list of
 /// `{"id":"artnet:0.0.1","protocol":"artnet","interface":"any","holdOnLoss":"hold","lossTimeout":2.5,"sacnPriorityMode":"highest","pair":"sacn:2"}`.
 /// A universe without an entry runs the defaults (the behaviour before B28), so projects without the list are unchanged;
-/// an entry set back to the defaults is removed.
+/// an entry set back to the defaults is removed. `artnetMerge` (B502: `standby`, `htp`, `ltp`) is written only when it
+/// is not `standby`, so entries written before it read the same and are written the same.
 extension ProjectDocument {
-    static let universeFields = ["protocol", "interface", "holdOnLoss", "lossTimeout", "sacnPriorityMode", "pair"]
+    static let universeFields = ["protocol", "interface", "holdOnLoss", "lossTimeout", "sacnPriorityMode", "artnetMerge", "pair"]
 
     /// The settings the engine runs (`universeEntries`).
     public static func universeSettings(from project: JSONValue) -> [UniverseID: UniverseSettings] { universeEntries(from: project).settings }
@@ -50,6 +51,7 @@ extension ProjectDocument {
         s.protocols = try pick("protocol", UniverseSettings.Protocols.self, "protocol must be artnet, sacn or both") ?? s.protocols
         s.holdOnLoss = try pick("holdOnLoss", UniverseSettings.Loss.self, "holdOnLoss must be hold, zero or internal") ?? s.holdOnLoss
         s.priorityMode = try pick("sacnPriorityMode", UniverseSettings.PriorityMode.self, "sacnPriorityMode must be highest or htp") ?? s.priorityMode
+        s.artnetMerge = try pick("artnetMerge", UniverseSettings.ArtnetMerge.self, "artnetMerge must be standby, htp or ltp") ?? s.artnetMerge
         if let value = entry["interface"] {
             guard let text = value.string, UniverseSettings.isValidInterface(text) else {
                 throw CommandError.invalidArgs("interface must be any, an interface name such as en0, or an IPv4 address")
@@ -73,19 +75,21 @@ extension ProjectDocument {
     }
 
     static func universeValue(_ id: UniverseID, _ s: UniverseSettings) -> JSONValue {
-        [
+        var value: JSONValue = [
             "id": .string(id.description), "protocol": .string(s.protocols.rawValue), "interface": .string(s.interface),
             "holdOnLoss": .string(s.holdOnLoss.rawValue), "lossTimeout": .number(s.lossTimeout),
             "sacnPriorityMode": .string(s.priorityMode.rawValue), "pair": .string(s.pair.description),
         ]
+        if s.artnetMerge != .standby { try? value.set(.string(s.artnetMerge.rawValue), at: JSONPointer("/artnetMerge")) }
+        return value
     }
 
     static func registerUniverseCommands(on store: StateStore) {
         store.register(
             CommandSpec(
                 name: "universe.set", role: .programmer,
-                summary: "Set one receive setting of a universe: protocol (artnet, sacn, both), interface (any, en0, an IPv4 address), holdOnLoss (hold, zero, internal), lossTimeout (1–60 s; the sACN source timeout stays 2.5 s), sacnPriorityMode (highest, htp), pair (the other protocol's universe; null = default); applies live.",
-                argsType: "{ id: string; path: '/protocol' | '/interface' | '/holdOnLoss' | '/lossTimeout' | '/sacnPriorityMode' | '/pair'; value: JSONValue }"
+                summary: "Set one receive setting of a universe: protocol (artnet, sacn, both), interface (any, en0, an IPv4 address), holdOnLoss (hold, zero, internal), lossTimeout (1–60 s; the sACN source timeout stays 2.5 s), sacnPriorityMode (highest, htp), artnetMerge (standby, htp, ltp: two Art-Net senders), pair (the other protocol's universe; null = default); applies live.",
+                argsType: "{ id: string; path: '/protocol' | '/interface' | '/holdOnLoss' | '/lossTimeout' | '/sacnPriorityMode' | '/artnetMerge' | '/pair'; value: JSONValue }"
             ) { project, args in
                 guard let id = args["id"]?.string.flatMap(UniverseID.init(parsing:)) else {
                     throw CommandError.invalidArgs("id must be artnet:net.subnet.universe or sacn:n")
