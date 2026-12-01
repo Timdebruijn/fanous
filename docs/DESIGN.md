@@ -2599,6 +2599,8 @@ SeamConfig { a, b (output ids; b is right of or below a), power, gamma, gammaRGB
     so any output id works (the DMX snapshot's slots stop at output 8). The
     render threads compare the lease's end with the frame time, so no tick is
     needed; the output preview now passes its frame time instead of 0 for that.
+    They only try the lock and on a busy one draw the pattern they read last
+    (B309).
   - An output draws the Master's pattern, else the Output fixture's
     (channel 4), else the lease's, else its own `testPattern`.
     `live.outputs[].pattern` is the leased pattern, null without one.
@@ -3208,7 +3210,8 @@ reviewed against the code. Built: the compile cache of item 0 (M2.2), item 1 (M2
   - **Not drawn:** in raw; while the preset shown, or a running morph's other side, is one the plan has (a number it
     lacks draws the edited mapping, and the overlay with it); on previews, whose plans the engine compiles without
     `EditOverlay`. The clock-master display and secondary displays draw it at their own frame time.
-  - Per frame: one locked dictionary lookup per output, nothing allocated. `scripts/check-mallocs.sh` does not run an
+  - Per frame: one dictionary lookup per output under a try-lock (a busy lock draws the lines read last, B309), nothing
+    allocated. `scripts/check-mallocs.sh` does not run an
     output pass (M2.4), so this is by construction.
 - **Status.** `live.outputs[].overlay`: null without a lease, else `"shown"`, `"preset"` (a preset or a morph shows,
   from `presetLive`'s fields, so it agrees with the render) or `"raw"` (`Engine.overlayLive`); it changes only when the
