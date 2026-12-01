@@ -8,7 +8,8 @@ import Logging
 import Network
 import Synchronization
 
-/// Art-Net 4 on UDP 6454: ArtDmx into the store, ArtPoll answered with ArtPollReply (unicast to the poller).
+/// Art-Net 4 on UDP 6454: ArtDmx into the store, ArtPoll and ArtAddress answered with ArtPollReply (unicast to the
+/// sender); of ArtAddress only AcCancelMerge acts (B306).
 public final class ArtNetReceiver: @unchecked Sendable {
     private let store: DMXStore
     private let logger: Logger
@@ -64,6 +65,10 @@ public final class ArtNetReceiver: @unchecked Sendable {
                 switch packet {
                 case .dmx(let dmx): store.receive(artnet: dmx, from: source)
                 case .poll: reply(to: connection)
+                case .address(let address):
+                    // a node answers ArtAddress with an ArtPollReply (Art-Net 4); only AcCancelMerge acts (B306)
+                    reply(to: connection)
+                    if address.command == ArtAddress.cancelMerge { store.cancelMerge(from: source) }
                 case .timeCode: break  // the Art-Net timecode source (docs/timecode-out.md §4) reads it; nothing yet
                 }
             }

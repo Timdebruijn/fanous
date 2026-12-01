@@ -19,7 +19,7 @@ import Testing
         var samples: [[UInt8]] {
             switch self {
             // the captures hold ArtPoll and ArtDmx only; the hand-built ArtTimeCode reaches the third opcode
-            case .artNet: CaptureTests.files("artnet").compactMap { try? Array(Data(contentsOf: $0)) } + [ArtNetTests.timeCodeFixture]
+            case .artNet: CaptureTests.files("artnet").compactMap { try? Array(Data(contentsOf: $0)) } + [ArtNetTests.timeCodeFixture, ArtAddress(command: ArtAddress.cancelMerge).encoded()]
             case .sacn: CaptureTests.files("sacn").compactMap { try? Array(Data(contentsOf: $0)) }
             case .osc:
                 [

@@ -130,7 +130,9 @@ struct DMXQueueTests {
             return bytes
         }
         /// (parse, store) allocations per packet.
-        func perPacket(_ transport: UniverseID.Transport, htp: Bool = false, _ packets: (Int) -> [UInt8]) -> (parse: Double, store: Double) {
+        func perPacket(
+            _ transport: UniverseID.Transport, htp: Bool = false, hosts: [String] = ["10.0.0.5"], _ packets: (Int) -> [UInt8]
+        ) -> (parse: Double, store: Double) {
             let store = DMXStore(patch: .standard(layers: 16, outputs: 1, transport: transport), logger: testLogger)
             if htp {
                 var settings = UniverseSettings(for: UniverseID(.sacn, 1))
@@ -156,7 +158,7 @@ struct DMXQueueTests {
             func feed(_ range: Range<Int>) {
                 var i = range.lowerBound
                 while i < range.upperBound {
-                    if transport == .artnet { store.receive(artnet: artnet[i], from: "10.0.0.5", at: 1 + Double(i) / 44) }
+                    if transport == .artnet { store.receive(artnet: artnet[i], from: hosts[i % hosts.count], at: 1 + Double(i) / 44) }
                     else { store.receive(sacn: sacn[i], from: "10.0.0.5", at: 1 + Double(i) / 44) }
                     i += 1
                 }
@@ -172,6 +174,9 @@ struct DMXQueueTests {
             ("Art-Net steady", perPacket(.artnet) { _ in artnet(100, 0) }),
             ("Art-Net changing", perPacket(.artnet) { artnet($0 % 2 == 0 ? 100 : 200, 0) }),
             ("Art-Net two universes", perPacket(.artnet) { artnet(100, UInt16($0 % 2)) }),
+            // B306: an owner and a standby that disagree, alternating: the table path (gates, frames, source text, notices)
+            ("Art-Net owner + standby", perPacket(.artnet, hosts: ["10.0.0.5", "10.0.0.6"]) { artnet($0 % 2 == 0 ? 100 : 200, 0) }),
+            ("Art-Net owner, standby and a flooding third", perPacket(.artnet, hosts: ["10.0.0.5", "10.0.0.6", "10.0.0.7", "10.0.0.7"]) { artnet(UInt8(100 + $0 % 4), 0) }),
             ("sACN steady", perPacket(.sacn) { sacn(100, 1, UInt8($0 & 0xFF)) }),
             ("sACN changing", perPacket(.sacn) { sacn($0 % 2 == 0 ? 100 : 200, 1, UInt8($0 & 0xFF)) }),
             ("sACN two universes", perPacket(.sacn) { sacn(100, UInt16($0 % 2 + 1), UInt8(($0 / 2) & 0xFF)) }),

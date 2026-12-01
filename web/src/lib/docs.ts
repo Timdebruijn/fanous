@@ -115,6 +115,7 @@ export interface UniverseInfo {
   packets: number;
   source: string;
   ageSeconds: number; // -1 = never seen
+  conflict?: boolean; // two Art-Net senders: the first in control, the other standby (B306); always sent by the engine
 }
 
 export interface LayerStatus {

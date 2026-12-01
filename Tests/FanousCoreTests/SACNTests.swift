@@ -134,14 +134,15 @@ import Testing
         let artnet = ArtDmx(sequence: 1, portAddress: 0, data: [1, 2])
         do { let outcome = table.apply(artnet: artnet, from: "10.0.0.5", at: 0) == [UniverseID(.artnet, 0)]; #expect(outcome) }
         do { let outcome = table.apply(artnet: artnet, from: "10.0.0.5", at: 0.1).isEmpty; #expect(outcome) }  // repeated sequence 1
-        do { let outcome = table.apply(artnet: ArtDmx(sequence: 0, portAddress: 0, data: [3, 4]), from: "10.0.0.6", at: 0.2).count == 1; #expect(outcome) }
-        #expect(table.slots(for: UniverseID(.artnet, 0))?.prefix(2) == [3, 4])
+        do { let outcome = table.apply(artnet: ArtDmx(sequence: 0, portAddress: 0, data: [3, 0]), from: "10.0.0.6", at: 0.2).count == 1; #expect(outcome) }
+        // 10.0.0.5 owns the universe: its [1, 2], not the standby's [3, 0] (last packet) nor their HTP mix [3, 2]
+        #expect(table.slots(for: UniverseID(.artnet, 0))?.prefix(2) == [1, 2])
         #expect(table.slots(for: UniverseID(.artnet, 0))?.count == 512)
         let sacn = SACNData(cid: Self.cidA, sourceName: "A", universe: 5, slots: [9])
         do { let outcome = table.apply(sacn: sacn, at: 0.3) == [UniverseID(.sacn, 5)]; #expect(outcome) }
         #expect(table.knownUniverses == [UniverseID(.artnet, 0), UniverseID(.sacn, 5)])
         let status = table.status(for: UniverseID(.artnet, 0), at: 1.0)
-        #expect(status.active && status.packets == 2 && status.source == "10.0.0.6")
+        #expect(status.active && status.packets == 2 && status.source == "10.0.0.5 (10.0.0.6 standby)")
         #expect(!table.status(for: UniverseID(.artnet, 0), at: 4.0).active)
         #expect(table.status(for: UniverseID(.sacn, 5), at: 1.0).source == "A (p100)")
         table.expire(at: 10)
@@ -230,30 +231,187 @@ import Testing
         #expect(merger.winner?.cid == Self.cid(16))
     }
 
-    /// Art-Net: a 17th sender replaces the gate of the sender seen longest ago, not every gate, so the live senders'
-    /// sequence numbers are still checked.
-    @Test func artNetSendersPastTheCapReplaceTheOldest() {
+    /// B306: two consoles on one Art-Net universe that disagree, sending alternately. Each packet used to replace the
+    /// whole frame, so the universe flipped between the two looks on every packet; an HTP merge would mix them: a 16-bit
+    /// value 0x01FF from one and 0x0200 from the other gave 0x02FF, the higher clip number won. The first sender owns the
+    /// universe and every packet shows its frame exactly; the second is its standby, named in the source.
+    @Test func twoArtNetSendersThatDisagreeShowTheOwnersFrame() {
         var state = ArtNetUniverseState()
-        for n in 0..<16 { _ = state.apply(ArtDmx(sequence: 10, portAddress: 0, data: [1]), from: "10.0.0.\(n)", at: Double(n)) }
-        _ = state.apply(ArtDmx(sequence: 10, portAddress: 0, data: [1]), from: "10.0.0.99", at: 20)
-        #expect(!state.tracks("10.0.0.0") && state.tracks("10.0.0.1") && state.tracks("10.0.0.99"))
-        do { let outcome = !state.apply(ArtDmx(sequence: 9, portAddress: 0, data: [2]), from: "10.0.0.5", at: 21); #expect(outcome, "a live sender's old sequence is still refused") }
-        do { let outcome = state.apply(ArtDmx(sequence: 9, portAddress: 0, data: [2]), from: "10.0.0.0", at: 21); #expect(outcome, "the replaced one starts over") }
+        let owner: [UInt8] = [0x01, 0xFF, 3, 7], standby: [UInt8] = [0x02, 0x00, 9, 2]
+        for n in 1...20 {
+            do { let outcome = state.apply(ArtDmx(sequence: UInt8(n), portAddress: 0, data: owner), from: "10.0.0.1", at: Double(n) / 10); #expect(outcome) }
+            #expect(Array(state.slots!.prefix(4)) == owner)
+            do { let outcome = state.apply(ArtDmx(sequence: UInt8(n), portAddress: 0, data: standby), from: "10.0.0.2", at: Double(n) / 10 + 0.05); #expect(outcome, "the standby is tracked") }
+            #expect(Array(state.slots!.prefix(4)) == owner, "packet \(n) of the standby")
+        }
+        #expect(state.slots?.count == 512 && state.slots?[4] == 0)
+        #expect(state.lastSource == "10.0.0.1 (10.0.0.2 standby)" && state.tracks("10.0.0.2"))
+        // the same address with another Physical port is a second sender too (two inputs of one node)
+        var inputs = ArtNetUniverseState()
+        _ = inputs.apply(ArtDmx(physical: 0, portAddress: 0, data: [9, 0]), from: "10.0.0.1", at: 0)
+        _ = inputs.apply(ArtDmx(physical: 1, portAddress: 0, data: [0, 9]), from: "10.0.0.1", at: 0.1)
+        #expect(inputs.slots?.prefix(2) == [9, 0] && inputs.lastSource == "10.0.0.1 (10.0.0.1 input 1 standby)")
     }
 
-    /// 17 live Art-Net senders in rotation: every packet replaces the oldest gate, so each sender re-enters with a fresh
-    /// one; no packet is dropped (the sequence check is in effect off for them), and the state stays at 16 senders.
-    @Test func seventeenLiveArtNetSendersDropNothingAndStayBounded() {
+    /// The owner stops: the standby takes over after `max(loss timeout, 4.5 s)` (an idle Art-Net console repeats its
+    /// frame only about every 4 s, so 2.5 s is not enough), and the old owner, back, is the standby (no hand-back). A
+    /// third sender is ignored and counted while both live; a silent standby frees its place; an owner whose packets
+    /// are all out of sequence counts as silent.
+    @Test func theStandbyTakesOverAfterTheRefreshFloorAndKeepsIt() {
         var state = ArtNetUniverseState()
-        var accepted = 0
-        for round in 0..<100 {
-            for n in 0..<17 where state.apply(ArtDmx(sequence: UInt8(round % 255 + 1), portAddress: 0, data: [1]), from: "10.0.0.\(n)", at: Double(round * 17 + n)) {
-                accepted += 1
-            }
+        _ = state.apply(ArtDmx(sequence: 5, portAddress: 0, data: [100]), from: "10.0.0.1", at: 0, timeout: 2.5)
+        _ = state.apply(ArtDmx(sequence: 5, portAddress: 0, data: [50]), from: "10.0.0.2", at: 0.1, timeout: 2.5)
+        do { let outcome = !state.apply(ArtDmx(portAddress: 0, data: [200]), from: "10.0.0.3", at: 1, timeout: 2.5); #expect(outcome) }
+        #expect(state.slots?[0] == 100 && state.ignored == 1 && !state.tracks("10.0.0.3"))
+        _ = state.apply(ArtDmx(sequence: 6, portAddress: 0, data: [50]), from: "10.0.0.2", at: 2.6, timeout: 2.5)
+        #expect(state.slots?[0] == 100 && state.lastSource == "10.0.0.1 (10.0.0.2 standby)", "the owner silent 2.6 s: past 2.5, still its frame")
+        _ = state.apply(ArtDmx(sequence: 7, portAddress: 0, data: [50]), from: "10.0.0.2", at: 4.4, timeout: 2.5)
+        #expect(state.slots?[0] == 100, "silent 4.4 s of 4.5: still its frame")
+        _ = state.apply(ArtDmx(sequence: 8, portAddress: 0, data: [60]), from: "10.0.0.2", at: 4.6, timeout: 2.5)
+        #expect(state.slots?[0] == 60 && state.lastSource == "10.0.0.2", "silent 4.6 s: the standby owns it")
+        _ = state.apply(ArtDmx(sequence: 6, portAddress: 0, data: [100]), from: "10.0.0.1", at: 5, timeout: 2.5)
+        #expect(state.slots?[0] == 60 && state.lastSource == "10.0.0.2 (10.0.0.1 standby)", "back, the first is the standby")
+        // a standby silent past the takeover time frees its place for another sender
+        _ = state.apply(ArtDmx(sequence: 9, portAddress: 0, data: [60]), from: "10.0.0.2", at: 9.6, timeout: 2.5)
+        do { let outcome = state.apply(ArtDmx(portAddress: 0, data: [1]), from: "10.0.0.3", at: 9.7, timeout: 2.5); #expect(outcome) }
+        #expect(state.slots?[0] == 60 && state.lastSource == "10.0.0.2 (10.0.0.3 standby)" && state.ignored == 1)
+        // the owner's packets all refused by its sequence gate (a stale sender): the standby takes over all the same
+        for t in stride(from: 10.0, through: 15.0, by: 0.5) {
+            _ = state.apply(ArtDmx(sequence: 9, portAddress: 0, data: [60]), from: "10.0.0.2", at: t, timeout: 2.5)
+            _ = state.apply(ArtDmx(portAddress: 0, data: [2]), from: "10.0.0.3", at: t + 0.1, timeout: 2.5)
         }
-        #expect(accepted == 1700)
-        #expect((0..<17).filter { state.tracks("10.0.0.\($0)") }.count == ArtNetUniverseState.maxSenders)
-        #expect(state.replaced == 1700 - 16)
+        #expect(state.slots?[0] == 2 && state.lastSource == "10.0.0.3 (10.0.0.2 standby)")
+    }
+
+    /// B306: AcCancelMerge. From the standby: its next packet takes control while the owner still sends; the old owner is
+    /// the standby, and gets control back only by its own cancel (or the timeout). From an address that is neither sender:
+    /// the next packet of either takes control (the specification's "next ArtDmx"). With one sender: nothing. Unused
+    /// for `cancelLapse` (3 s): it lapses.
+    @Test func cancelMergeHandsControlToTheNextPacket() {
+        func two() -> ArtNetUniverseState {
+            var state = ArtNetUniverseState()
+            _ = state.apply(ArtDmx(portAddress: 0, data: [100]), from: "10.0.0.1", at: 0)
+            _ = state.apply(ArtDmx(portAddress: 0, data: [50]), from: "10.0.0.2", at: 0.1)
+            return state
+        }
+        var state = two()
+        state.cancelMerge(from: "10.0.0.2", at: 0.2)
+        _ = state.apply(ArtDmx(portAddress: 0, data: [100]), from: "10.0.0.1", at: 0.3)
+        #expect(state.slots?[0] == 100, "the owner's packet does not decide a cancel the standby asked for")
+        _ = state.apply(ArtDmx(portAddress: 0, data: [50]), from: "10.0.0.2", at: 0.4)
+        #expect(state.slots?[0] == 50 && state.lastSource == "10.0.0.2 (10.0.0.1 standby)" && state.notice == .takenByCancel)
+        _ = state.apply(ArtDmx(portAddress: 0, data: [100]), from: "10.0.0.1", at: 0.5)
+        #expect(state.slots?[0] == 50, "the old owner is the standby now")
+        state.cancelMerge(from: "10.0.0.1", at: 0.6)
+        _ = state.apply(ArtDmx(portAddress: 0, data: [101]), from: "10.0.0.1", at: 0.7)
+        #expect(state.slots?[0] == 101, "and takes control back by its own cancel")
+
+        var third = two()
+        third.cancelMerge(from: "10.0.0.9", at: 0.2)
+        _ = third.apply(ArtDmx(portAddress: 0, data: [50]), from: "10.0.0.2", at: 0.3)
+        #expect(third.slots?[0] == 100, "a cancel from neither sender: nothing")
+
+        var one = ArtNetUniverseState()
+        _ = one.apply(ArtDmx(portAddress: 0, data: [100]), from: "10.0.0.1", at: 0)
+        one.cancelMerge(from: "10.0.0.2", at: 0.1)
+        _ = one.apply(ArtDmx(portAddress: 0, data: [50]), from: "10.0.0.2", at: 0.2)
+        #expect(one.slots?[0] == 100, "one sender at the cancel: nothing pending, the newcomer is the standby")
+
+        var lapsed = two()
+        lapsed.cancelMerge(from: "10.0.0.2", at: 0.2)
+        _ = lapsed.apply(ArtDmx(portAddress: 0, data: [100]), from: "10.0.0.1", at: 3.0)
+        _ = lapsed.apply(ArtDmx(portAddress: 0, data: [50]), from: "10.0.0.2", at: 3.3)
+        #expect(lapsed.slots?[0] == 100, "3.1 s after the cancel it has lapsed")
+    }
+
+    /// A host that is neither sender repeating AcCancelMerge every 100 ms, while both senders stream at 44 Hz: control
+    /// never moves (honoured, it handed control to whichever sender came next: about five swaps a second).
+    @Test func cancelsFromAThirdHostDoNotFlapControl() {
+        var table = UniverseTable()
+        let a0 = UniverseID(.artnet, 0)
+        var looks: Set<UInt8> = []
+        var cancels = 0
+        for step in 0..<132 {  // 3 s at 44 Hz; a cancel every fourth step (about 100 ms), between the two packets or after
+            let t = Double(step) / 44
+            _ = table.apply(artnet: ArtDmx(portAddress: 0, data: [100]), from: "10.0.0.1", at: t)
+            if step % 8 == 0 { table.cancelMerge(from: "10.0.0.9", at: t + 0.005); cancels += 1 }
+            _ = table.apply(artnet: ArtDmx(portAddress: 0, data: [50]), from: "10.0.0.2", at: t + 0.011)
+            if step % 8 == 4 { table.cancelMerge(from: "10.0.0.9", at: t + 0.015); cancels += 1 }
+            looks.insert(table.slots(for: a0)?[0] ?? 0)
+        }
+        #expect(cancels == 33)
+        #expect(looks == [100])
+        #expect(!table.takeNotices().contains { $0.kind == .takenByCancel })
+    }
+
+    /// One AcCancelMerge from a backup that is the standby on universe 1 and sends nothing on universe 11: it takes
+    /// universe 1 at its next packet; universe 11, where D is the standby, stays A's however D's packets fall.
+    @Test func aBackupsCancelTakesOnlyItsOwnUniverses() {
+        var table = UniverseTable()
+        let u1 = UniverseID(.artnet, 1), u11 = UniverseID(.artnet, 11)
+        _ = table.apply(artnet: ArtDmx(portAddress: 1, data: [100]), from: "10.0.0.1", at: 0)
+        _ = table.apply(artnet: ArtDmx(portAddress: 1, data: [50]), from: "10.0.0.2", at: 0.01)
+        _ = table.apply(artnet: ArtDmx(portAddress: 11, data: [100]), from: "10.0.0.1", at: 0)
+        _ = table.apply(artnet: ArtDmx(portAddress: 11, data: [70]), from: "10.0.0.4", at: 0.01)
+        table.cancelMerge(from: "10.0.0.2", at: 0.1)
+        for step in 1...20 {
+            let t = 0.1 + Double(step) * 0.0227
+            _ = table.apply(artnet: ArtDmx(portAddress: 11, data: [70]), from: "10.0.0.4", at: t)  // D first, every time
+            _ = table.apply(artnet: ArtDmx(portAddress: 11, data: [100]), from: "10.0.0.1", at: t + 0.001)
+            _ = table.apply(artnet: ArtDmx(portAddress: 1, data: [50]), from: "10.0.0.2", at: t + 0.002)
+            _ = table.apply(artnet: ArtDmx(portAddress: 1, data: [100]), from: "10.0.0.1", at: t + 0.003)
+        }
+        #expect(table.slots(for: u1)?[0] == 50 && table.slots(for: u11)?[0] == 100)
+    }
+
+    /// Both consoles stop: at the tick past the takeover time the standby leaves, so the universe no longer reports two
+    /// senders. The owner's silence handing control over is a notice with how long it was.
+    @Test func aStoppedPairClearsTheConflictAndATimeoutTakeoverIsANotice() {
+        var table = UniverseTable()
+        let a0 = UniverseID(.artnet, 0)
+        _ = table.apply(artnet: ArtDmx(portAddress: 0, data: [100]), from: "10.0.0.1", at: 0)
+        _ = table.apply(artnet: ArtDmx(portAddress: 0, data: [50]), from: "10.0.0.2", at: 0.1)
+        _ = table.takeNotices()
+        table.expire(at: 4)
+        #expect(table.status(for: a0, at: 4).conflict)
+        table.expire(at: 5)
+        #expect(!table.status(for: a0, at: 5).conflict && table.status(for: a0, at: 5).source == "10.0.0.1")
+
+        // the second sender back while the owner has been silent 6 s: it joins and takes over at once
+        _ = table.apply(artnet: ArtDmx(portAddress: 0, data: [50]), from: "10.0.0.2", at: 6)
+        let notices = table.takeNotices()
+        #expect(notices.map(\.kind) == [.takenByTimeout] && notices.first?.source == "10.0.0.2" && abs((notices.first?.silence ?? 0) - 6) < 1e-9)
+        #expect(table.slots(for: a0)?[0] == 50)
+    }
+
+    /// The second sender's arrival is a notice once; the universe reports the conflict while both are there.
+    @Test func aSecondSenderIsANoticeAndAConflict() {
+        var table = UniverseTable()
+        let a0 = UniverseID(.artnet, 0)
+        _ = table.apply(artnet: ArtDmx(portAddress: 0, data: [100]), from: "10.0.0.1", at: 0)
+        #expect(table.takeNotices().isEmpty && !table.status(for: a0, at: 0).conflict)
+        _ = table.apply(artnet: ArtDmx(portAddress: 0, data: [50]), from: "10.0.0.2", at: 0.1)
+        #expect(table.takeNotices() == [UniverseTable.Notice(universe: a0, kind: .secondSender, source: "10.0.0.1 (10.0.0.2 standby)")])
+        _ = table.apply(artnet: ArtDmx(portAddress: 0, data: [50]), from: "10.0.0.2", at: 0.2)
+        #expect(table.takeNotices().isEmpty && table.status(for: a0, at: 0.2).conflict)
+        table.cancelMerge(from: "10.0.0.2", at: 0.3)
+        _ = table.apply(artnet: ArtDmx(portAddress: 0, data: [50]), from: "10.0.0.2", at: 0.4)
+        #expect(table.takeNotices().map(\.kind) == [.takenByCancel] && table.slots(for: a0)?[0] == 50)
+    }
+
+    /// The table hands each universe's own loss timeout to the takeover: at 8 s the standby waits 8 s, not the 4.5 s floor
+    /// (a default parameter of 2.5 s would hide a call that passes none).
+    @Test func theTakeoverUsesTheUniversesOwnLossTimeout() {
+        var table = UniverseTable()
+        let a0 = UniverseID(.artnet, 0)
+        var settings = UniverseSettings(for: a0)
+        settings.lossTimeout = 8
+        table.configure([a0: settings], at: 0)
+        _ = table.apply(artnet: ArtDmx(portAddress: 0, data: [100]), from: "10.0.0.1", at: 0)
+        for t in stride(from: 0.5, through: 7.5, by: 0.5) { _ = table.apply(artnet: ArtDmx(portAddress: 0, data: [60]), from: "10.0.0.2", at: t) }
+        #expect(table.slots(for: a0)?[0] == 100, "the owner silent 7.5 s of 8")
+        _ = table.apply(artnet: ArtDmx(portAddress: 0, data: [60]), from: "10.0.0.2", at: 8.5)
+        #expect(table.slots(for: a0)?[0] == 60)
     }
 
     /// A wire universe that feeds a configured one (its pair) is held while the table is full.

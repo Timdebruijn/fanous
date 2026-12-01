@@ -25,6 +25,8 @@ public struct UniverseInfo: Encodable, Sendable {
     public var packets: Int
     public var source: String
     public var ageSeconds: Double
+    /// Two Art-Net senders: the first in control, the other standby (B306); Art-Net cannot rank them.
+    public var conflict: Bool
 }
 
 public struct InternalValueInfo: Encodable, Sendable {
@@ -162,6 +164,40 @@ public final class DMXStore: @unchecked Sendable {
             announce(universe, source: source)
             resolve(universe: universe, at: now, receivedAt: now)
         }
+        for notice in table.takeNotices() { tell(notice, at: now) }
+    }
+
+    /// ArtAddress AcCancelMerge from `source` (B306): on every universe with two senders the next ArtDmx decides.
+    func cancelMerge(from source: String, at now: TimeInterval = DMXStore.now) {
+        table.cancelMerge(from: source, at: now)
+    }
+
+    /// When a universe last logged each kind of Art-Net notice: once a minute per universe and kind at most (logging
+    /// takes a lock and writes, on the DMX queue).
+    private var noticeLogged: [UniverseTable.Notice.Key: TimeInterval] = [:]
+
+    private func tell(_ notice: UniverseTable.Notice, at now: TimeInterval) {
+        let key = UniverseTable.Notice.Key(universe: notice.universe, kind: notice.kind)
+        if let last = noticeLogged[key], now - last < 60 { return }
+        noticeLogged[key] = now
+        switch notice.kind {
+        case .secondSender:
+            logger.warning(
+                "two Art-Net senders on one universe; Art-Net has no priority: the first is in control, the other standby",
+                metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)"])
+        case .takenByCancel:
+            logger.info("Art-Net control of a universe taken (AcCancelMerge)", metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)"])
+        case .takenByTimeout:
+            logger.info(
+                "Art-Net control of a universe passed to the standby: the sender in control was silent for \(String(format: "%.1f", notice.silence)) s",
+                metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)"])
+        }
+    }
+
+    /// The lapse of an Art-Net cancel (tests on the real clock widen it).
+    var artnetCancelLapse: TimeInterval {
+        get { table.cancelLapse }
+        set { table.cancelLapse = newValue }
     }
 
     /// `receivedAt`: when the packet reached the socket (the kernel's time, B311), where dmxToPhoton starts; `now`, the
@@ -402,7 +438,8 @@ public final class DMXStore: @unchecked Sendable {
             }
             lines -= 1
             announced.insert(pair)
-            let what = priority.map { "\(universe) from \(source) (priority \($0))" } ?? "\(universe) from \(source)"
+            let what = priority.map { "\(universe) from \(source) (priority \($0))" }
+                ?? (table.isStandby(universe, source) ? "\(universe) from \(source) (standby)" : "\(universe) from \(source)")
             logger.info("DMX receiving", metadata: ["universe": "\(what)"])
         }
         lastAnnounced = pair
@@ -426,7 +463,7 @@ public final class DMXStore: @unchecked Sendable {
             return
         }
         logger.warning(
-            "DMX limits reached in the last minute: \(limits.universes) packets of universes past \(UniverseTable.maxEntries) held refused; \(limits.sources) packets of new sACN sources refused, \(limits.replaced) sACN sources replaced by a higher priority (\(SACNUniverseMerger.maxSources) per universe); \(limits.senders) Art-Net senders replaced (\(ArtNetUniverseState.maxSenders) per universe)")
+            "DMX limits reached in the last minute: \(limits.universes) packets of universes past \(UniverseTable.maxEntries) held refused; \(limits.sources) packets of new sACN sources refused, \(limits.replaced) sACN sources replaced by a higher priority (\(SACNUniverseMerger.maxSources) per universe); \(limits.senders) packets of a third Art-Net sender ignored (an owner and a standby per universe)")
         limits = UniverseTable.Refusals()
         lastWarned = now
     }
@@ -757,7 +794,7 @@ public final class DMXStore: @unchecked Sendable {
         let universes = statuses.map { status in
             UniverseInfo(
                 id: status.universe.description, active: status.active, packets: status.packets, source: status.source,
-                ageSeconds: status.lastSeen > 0 ? ((now - status.lastSeen) * 1000).rounded() / 1000 : -1)
+                ageSeconds: status.lastSeen > 0 ? ((now - status.lastSeen) * 1000).rounded() / 1000 : -1, conflict: status.conflict)
         }
         var fixtures: [String: [ResolvedParameterInfo]] = [:]
         var policies: [String: String] = [:]

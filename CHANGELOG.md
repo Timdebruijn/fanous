@@ -14,6 +14,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
   compile (main's CI could not build since PR #528; Swift 6.4 accepts it) (PR #561)
 - Engine: a library file being written settles only 2 s after the listing it is compared with, not at a second scan right after the first; a test baseline race on the hosted VM fixed with it (B430 follow-up) (PR #562)
 - Engine: an output on a display that has no screen yet (a hot-plug window) no longer stops the compositor: the headless driver ticks until the display's window and driver exist (PR #560)
+- Art-Net: the first console on a universe is in control and a second is its standby, with a warning, taking over after the first's silence or at once on ArtAddress AcCancelMerge, instead of the two flickering between their looks; a third sender is ignored (B306) (PR #552)
 - CI: a draft pull request runs no jobs; marking it ready starts its run. The one macOS runner stood queued behind
   drafts while main's run waited (PR #559)
 - Engine: a layer whose file selection has not come keeps saying so through the shown clip's own errors, says when a selection waits for a free open, and reopens a live input it still shows when that comes back (B380, B366) (PR #531)

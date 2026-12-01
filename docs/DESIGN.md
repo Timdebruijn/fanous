@@ -753,11 +753,58 @@ three existing modes and their footprints alone.
 - **One source protocol per universe** (project setting). Within sACN,
   priority and sequence numbers are honoured (highest priority wins; equal
   priorities → LTP by arrival; per-address priority (0xDD) is `[OPEN-10]`).
-  Within Art-Net, the latest `ArtDmx` for the port-address wins; sequence
-  wrap is handled.
+  Within Art-Net, two senders of one port-address (two IP addresses, or one
+  with two Physical values) are what Art-Net 4 calls a potential conflict
+  (Protocol Release V1.4, Document Revision 1.4dp, printed pages 64–66,
+  "Data Merging"): a node either treats it as an error condition awaiting
+  the user, or merges, and documents which. Fanous takes the error-condition
+  branch (B306), because a per-slot merge is unsafe on this fixture (16-bit
+  coarse/fine pairs split across consoles: 0x01FF and 0x0200 give 0x02FF;
+  the higher clip number; Blackout over Normal on Master Control): the first
+  sender is in control, a second is standby (parsed, sequence-checked,
+  counted as received so the universe is not lost while it streams, not
+  applied), a third is ignored and counted. The operator sees it: the
+  universe's `conflict` flag in the live document, its source text
+  "10.0.0.1 (10.0.0.2 standby)", and one warning per universe per minute
+  ("two Art-Net senders on one universe …"). Art-Net has no priority, and
+  the specification ranks no sender; its error condition awaits the user.
+  Ours: the first one heard is in control, and the standby takes over by
+  itself after the owner's silence;
+  this is decided again at every engine start and every change of the
+  universe's protocol or pair (`configure` resets the state). The rule is
+  one function, `ArtNetUniverseState.owner(of:current:at:takeover:)`. The
+  standby takes over when the owner has been silent for
+  `max(lossTimeout, 4.5 s)` (`ArtNetUniverseState.refreshFloor`: the
+  specification lets an unchanged input repeat its frame only about every
+  4 s, page 63), and keeps it (no hand-back); that takeover is logged at
+  most once a minute per universe. AcCancelMerge (ArtAddress command 0x01,
+  pages 38–41; the specification's way for a backup console to take
+  control) is honoured with our reading: only on the universes where the
+  asking console is itself one of the two senders, its own next ArtDmx makes
+  it the owner, also while the other keeps sending. The specification lets
+  the next ArtDmx from anyone end a merge; we do not: honoured from a third
+  address, a cancel would hand control to whichever sender came next, so a
+  host repeating it could swap control several times a second, and one
+  cancel from a backup would move universes where that backup is not a
+  sender. A pending cancel lapses after `ArtNetUniverseState.cancelLapse`
+  (3 s) or when its pair changes. The other sender stays standby (the specification discards it; we
+  keep it as the timeout takeover). ArtAddress is otherwise ignored (names,
+  switches, merge modes, AcnPriority, every other command: Fanous is not
+  programmed over Art-Net) and answered with an ArtPollReply, as the
+  specification asks. ArtPollReply's GoodOutput bit 3 ("merging") stays
+  clear: Fanous does not merge. A sender's silence counts from its last
+  packet that passed the sequence gate. A console that changes its Physical
+  value is a new sender (with a standby present, a third); two senders
+  behind one address and Physical value are one sender. Before B306 the
+  latest `ArtDmx` won and two senders flickered per packet. Each sender's
+  frame is 512 bytes written in place (no allocation per packet once both
+  are known); the universe fills its own buffer from the owner's frame in
+  place, without allocating.
 - Loss of signal: after 2.5 s without packets on a universe, its fixtures
   **hold last values** (Catalyst behaviour) and the universe turns red in the
-  status bar. Hold-vs-release is a project setting (per universe, §6.5a).
+  status bar. Hold-vs-release is a project setting (per universe, §6.5a). An
+  Art-Net standby's packets keep the universe alive (B306), so it is not lost
+  while the standby streams and the owner is silent.
 - The server answers `ArtPoll` with `ArtPollReply` (name, IP, port
   addresses; unicast back to the poller, one reply per Net/Sub-Net group of
   four ports). It sends no sACN universe discovery in v1 as it only
@@ -812,11 +859,11 @@ three existing modes and their footprints alone.
   refused otherwise; the winner is never replaced, so "highest priority wins"
   holds. The merge equals the uncapped one except when 16 sources already sit
   at the top priority: a 17th at that priority is refused, so it neither joins
-  an HTP merge nor wins `highest` by arriving last. Art-Net checks sequence
-  numbers for at most 16 senders per universe; a new one replaces the sender
-  seen longest ago. With 17 or more live senders every packet replaces one, so
-  each sender comes back with a fresh gate: no packet is dropped, but reordered
-  packets are no longer filtered (the last-wins flicker of B306 anyway).
+  an HTP merge nor wins `highest` by arriving last. Art-Net holds at most an
+  owner and a standby per universe (B306); a third sender's packets are
+  ignored and counted. A standby silent for the takeover time (the loss
+  timeout, at least 4.5 s) leaves, at a packet or at the 0.5 s tick, which
+  frees its place and clears the universe's `conflict`.
   "DMX receiving" logs each (universe, source) once, not again for a new
   priority, out of one budget for the engine: 512 lines that refill one per
   15 s, then one "held back" line until it is full again. A pair whose source
