@@ -786,6 +786,26 @@ struct ShowControlTests {
         #expect(engine.mtc == nil)
     }
 
+    /// B360: `stop()` stopped the timecode input it read at that moment, but a settings change applied on Control during
+    /// or after that read (a command still running, a WebSocket connection still open, an LTC reopen) installed and
+    /// started a new one that nothing stopped. Never started, so `stop()` writes no file; MTC on a device no source has.
+    @Test func noTimecodeInputStartsAfterTheEngineStopped() throws {
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        let (store, _) = testStore(outputs: 0)
+        ShowCommands.register(on: store, hooks: .noop)
+        engine.store = store
+        store.onProjectChanged = { [engine] in engine.projectChanged($0) }
+        let set = { (path: String, value: JSONValue) in _ = try store.execute("timecode.set", args: ["path": .string(path), "value": value], role: .programmer).get() }
+        try set("/device", "B360 none")
+        try set("/source", "mtc")
+        let running = try #require(engine.mtc)
+        #expect(running.status.withLock { $0.error } != nil, "the input runs, waiting for its source")
+        engine.stop()
+        #expect(running.status.withLock { $0.error } == nil, "stop() stopped the running input")
+        try set("/device", "B360 other")  // what opens the input changed after the stop
+        #expect(engine.mtc == nil, "an input was started after the stop")
+    }
+
     /// B262 review: a key an older build stored ("01") is kept, and the other settings stay editable, also from the
     /// Inputs screen, which sends the stored object back at path ""; only a key the command adds is refused.
     @Test func timecodeSetKeepsAStoredNonCanonicalKey() throws {
@@ -1047,6 +1067,22 @@ struct ShowControlTests {
         try engine.acknowledgeReadiness("outputs", false)
         #expect(try await offPool { engine.setShowMode(true) } == ["outputs"])
         #expect(!lines.all.withLock { $0 }.contains { $0.hasPrefix("readiness") })
+    }
+
+    /// B357: show mode on or off swaps the readiness timer on Control while the stopping thread clears it. Unguarded,
+    /// the thread sanitizer reported the two as a data race (and the unsynchronised releases can free a timer twice).
+    @Test func theReadinessTimerIsSwappedFromTwoThreadsSafely() async throws {
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        let control = DispatchQueue(label: "test.b357.control")
+        try await offPool {
+            let group = DispatchGroup()
+            for _ in 0..<200 {
+                control.async(group: group) { engine.startReadinessTimer() }
+                engine.stopReadinessTimer()
+            }
+            group.wait()
+        }
+        engine.stopReadinessTimer()
     }
 
     /// PR #341: a console repeating `/fanous/show/mode 1` in a show runs no entry checks, which would drop the

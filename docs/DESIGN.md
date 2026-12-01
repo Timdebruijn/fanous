@@ -325,11 +325,14 @@ display link's `targetTimestamp`:
 
 - `position` (in media frames, fractional), `speed`, `direction`, `in`, `out`,
   `mode` (§6.2). Timecode mode sets `position = (tc − offset) × fps` each tick.
-- The compositor writes the clock's *predicted* positions for the next N ticks
-  into the layer's `DecodeRequest` slot (atomic); the decoder thread reads it
-  and fills the frame ring ahead in play direction. Ring depth per tier (4 by
-  default, 8 for ≤1080p). Reverse play reads samples backwards; bounce flips
-  direction at in/out.
+- Every tick the compositor calls `LayerDecoder.request(frame:direction:loop:bounce:)` with the clock's frame (the
+  frame selection below), the play direction and, in the loop and bounce modes, the frame range. It stores three
+  relaxed atomics and never blocks; `request` wakes the decode thread only when the frame or the direction changed
+  (`nudge()` also wakes it, for a freed slot or audio). The
+  thread fills the frame ring ahead in play direction, reads across a loop's wrap and turns at a bounce's ends itself
+  (B293), and decodes nothing before the first request (B294). The ring holds 8 frames per layer
+  (`SceneConfig.ringCapacity`, `scene.json` `ringCapacity`), for every tier and size; the bench uses the same
+  default. Reverse play reads samples backwards; bounce flips direction at in/out.
 - On file change / retrigger / large seek (> ring depth), the decoder flushes
   and restarts; the compositor shows the previous frame (or black, per layer
   setting) until the first new frame is ready, then starts the dissolve if
@@ -375,8 +378,10 @@ display link's `targetTimestamp`:
   and of every rate ratio with a denominator dividing 8 or 12 (quarter speed,
   25p and 50p on 60 Hz), and 0.058 frame clear of 3-2 pulldown. A trigger's
   tick shows the first frame; a once mode ends when the clock's frame passes
-  the out point. The compositor picks, from the whole ring, the frame closest
-  at-or-before the clock's frame; frames older than that are released to the
+  the out point. The compositor picks, from the whole ring, the frame fewest
+  frames behind the clock's frame in play direction (a frame ahead of it counts as nearly a whole clip behind, so it
+  is never picked over an earlier one; when the nearest is `capacity + 2` or more behind, or is behind at all while the
+  ring is full (the ring does not hold the clock's frame), the layer holds its picture and the decoder restarts at the request); frames older than that are released to the
   pool (not the frames shown last tick and the one before), and none before the command
   buffer of the last tick that drew it has completed: a seek's drain waits
   for that too, holding the picture meanwhile (B405). There is **no frame
@@ -489,7 +494,7 @@ Dithering to the drawable's 8-bit format uses a 64×64 blue-noise texture
 ### 4.6 Memory and allocation rules
 
 - Texture/buffer pools are sized at layer activation from the file's
-  dimensions and the tier's ring depth; a layer that switches to a larger file
+  dimensions and the ring depth (8); a layer that switches to a larger file
   reallocates on Control, not on the compositor. A playback's scratch texture
   (§4.3, B2) is made by the loader on its thread the first time the layer
   blurs or edges, handed over through the layer's lock and adopted by the
@@ -520,7 +525,10 @@ Dithering to the drawable's 8-bit format uses a 64×64 blue-noise texture
     closure cost 3 per tick. With the ring full (the GPU 8 ticks behind) the
     compositor thread blocks in `waitUntilCompleted` on the oldest buffer,
     counted as `completionWaits` in `/metrics`; only headless or offscreen
-    ticking can get there, the display paths cap at 3 drawables in flight.
+    ticking can get there, the display paths cap at 3 drawables in flight
+    (except a display driver's ticks without a drawable, B275, which commit
+    too: in a GPU hang the master's thread blocks here after 8 of them and its
+    `stop()` join can time out).
     The tick's layer, output and mapped uniforms come in 9 sets, one per
     buffer that may be in flight plus the tick's own, taken in turn with every
     commit (B314): a set is written again only after the buffer that read it
@@ -603,7 +611,7 @@ labelled "not yet benchmarked".
 
 | Tier | Chips | Media engines (Apple spec) | Expected max layers, canvas 1080p60 | Expected max layers, canvas 4K60 | Notes |
 |---|---|---|---|---|---|
-| **1 Base** | M2, M3, M4, M5, M6 | 1 | 6 × 1080p60 ProRes 422 HQ · 8 × 1080p60 HAP Q | 2 × 4K60 ProRes HQ · 3 × 4K60 HAP Q | 8 GB/16 GB memory limits ring depth; 2 external displays (3 on the M6 Mac mini) |
+| **1 Base** | M2, M3, M4, M5, M6 | 1 | 6 × 1080p60 ProRes 422 HQ · 8 × 1080p60 HAP Q | 2 × 4K60 ProRes HQ · 3 × 4K60 HAP Q | 2 external displays (3 on the M6 Mac mini) |
 | **2 Pro** (reference: M1 Pro) | M1 Pro, M2 Pro, M3 Pro, M4 Pro, (M5 Pro) | 1 | **Measured 2026-11-18 (M1 Pro, 32 GB, headless, ring 8, a busy Mac):** 16 × 1080p60 ProRes 422 HQ (cap) · 16 × 1080p60 HAP Q (cap) | **Measured:** 16 × 4K30 ProRes HQ (cap) · 16 × 4K30 HAP Q (cap) · 5 × 4K60 ProRes HQ (6 on a quieter Mac, 2026-11-19) · 6 × 4K60 HAP Q (the next layer shows late GPU frames) | all v1 acceptance criteria are defined on this tier first; details in `docs/benchmarks/README.md`. **Phase 3:** the caps hold with both effect slots on every layer for the per-pixel effects; on one 1080p layer blur costs ≈ 1.2 ms and edge ≈ 0.4 ms of GPU time and both 1.8 to 3.0 ms (p50 over no effect, 2026-11-21, with the scratch pass of B2); it does not scale per layer: 16 layers with both add ≈ 0.4 ms a layer; with both on every layer 5 layers pass at 1080p60 and 8–9 at 4K30, and above 5 the 1080p60 result depends on the run (2026-11-19, B388); a dissolve costs one extra layer, and 8 layers in permanent dissolves drew a stale frame at their first dissolve until the decoder warm-up of §4.2 (B389) |
 | **3 Max** | M1 Max, M2 Max, M3 Max, M4 Max, (M5 Max) | 2 | 16 (cap) | 8 × 4K60 ProRes HQ · 8 × 4K60 HAP Q | 4 external displays |
 | **4 Ultra** | M1 Ultra, M2 Ultra, M3 Ultra | 4 | 16 (cap) | 16 (cap) | 5+ displays |
