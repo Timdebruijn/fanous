@@ -51,10 +51,11 @@ struct RESTRoutes: Sendable {
         let library = self.library()
         if request.path == "/api/library/rescan" {
             // B305: a rescan walks the whole root, so not for a GET or a client without a role; debounced with the FSEvents
-            // rescans, and one that finds a change bumps `scannedAt` in the live document
+            // rescans, and one that finds a change bumps `scannedAt` in the live document; it reads the files cached as
+            // unreadable again (B216)
             guard request.method == "POST" else { return Self.postOnly }
             guard allowed(.operator, request) else { return .text(403, "operator role required") }
-            library.scheduleRescan()
+            library.scheduleRescan(reprobingUnreadable: true)
             return .text(202, "rescan scheduled")
         }
         if request.path == "/api/library/folder" {

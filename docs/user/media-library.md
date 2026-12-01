@@ -248,7 +248,9 @@ for a movie in a codec Fanous cannot decode, such as H.264) and caches both unde
 then, and a layer pointing at the file shows "no file" until the probe is
 done. The same thumbnails go to a console over CITP and stand in on the
 Layers screen for a layer that shows nothing. A file that changes, moves or
-is renamed is probed again, and a layer whose open of it failed opens it again once it is read. A file that is still being
+is renamed is probed again, and a layer whose open of it failed opens it again once it is read. A file listed as
+unreadable is read again only when it changes or at **Rescan** on the Media screen (after fixing its permissions, or
+when its network volume was slow; in show mode the re-read waits until show mode is left); one the engine stopped on twice (below) only when it changes. A file that is still being
 written (a copy in Finder, an export) is read once neither its size nor its date has
 changed for 2 seconds; until then its tile reads "probing…". A file the engine stopped on while reading it, while a layer opened it or
 while it was decoded as an image mask (a crash, or a power cut) is read once
