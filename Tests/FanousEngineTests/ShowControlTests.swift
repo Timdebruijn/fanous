@@ -1705,18 +1705,27 @@ struct ShowControlTests {
         #expect(items.allSatisfy { !$0.fix.isEmpty && !$0.detail.isEmpty })
     }
 
-    /// B188: readiness item `home` fails when the last project save or show-mode state write failed, or when the project
-    /// folder's volume has less than 1 GB free; the free space is the test's.
-    @Test func theProjectFolderItemFailsOnAFailedSaveOrALowVolume() {
+    /// B188: readiness item `home` fails when the last project save or show-mode state write failed, when the project
+    /// folder cannot be written, or when its volume has less than 1 GB free; free space that cannot be read is unknown
+    /// (manual), not a red "0.0 GB free". The free space is the test's.
+    @Test func theProjectFolderItemFailsOnAFailedSaveOrALowVolume() throws {
         var context = ReadinessContext()
+        context.saveFolder = try tempDir("b188-folder").path
         context.freeSpace = { _ in 50 }
-        let home = { Readiness.check(context, acknowledged: []).first { $0.id == "home" }.map { "\($0.state): \($0.detail)" } }
-        #expect(home() == "ok: writable, 50.0 GB free")
-        context.freeSpace = { _ in 0.4 }
-        #expect(home() == "fail: 0.4 GB free")
-        context.freeSpace = { _ in 50 }
-        context.saveFailure = "project not saved: no room"
-        #expect(home() == "fail: project not saved: no room")
+        let home = { (context: ReadinessContext) in Readiness.check(context, acknowledged: []).first { $0.id == "home" }.map { "\($0.state): \($0.detail)" } }
+        #expect(home(context) == "ok: writable, 50.0 GB free")
+        var low = context
+        low.freeSpace = { _ in 0.4 }
+        #expect(home(low) == "fail: 0.4 GB free")
+        var unknown = context
+        unknown.freeSpace = { _ in nil }
+        #expect(home(unknown) == "manual: free space unknown")
+        var failed = context
+        failed.saveFailure = "project not saved: no room"
+        #expect(home(failed) == "fail: project not saved: no room")
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: context.saveFolder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: context.saveFolder) }
+        #expect(home(context) == "fail: folder not writable")
     }
 
     /// B188: the engine reports a failed project save (its folder is missing: a full or unwritable folder fails the same
@@ -1739,6 +1748,25 @@ struct ShowControlTests {
         engine.showMode.enter()
         defer { engine.showMode.leave() }
         #expect(engine.readinessContext().saveFailure?.hasPrefix("show mode state not saved: ") == true)
+    }
+
+    /// B188 (review): a show-mode state removal that failed at leave (the folder not writable) is tried again at the next
+    /// readiness check; once it works the failure clears, so `home` does not keep failing outside show mode, where nothing
+    /// else writes the state.
+    @Test func aFailedStateRemovalIsTriedAgainAtTheNextCheck() throws {
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        let folder = try tempDir("b188-state")
+        let file = folder.appending(path: "show-state.json")
+        engine.showMode.persist(to: file)
+        engine.showMode.enter()
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+        engine.showMode.leave()  // the removal fails
+        #expect(engine.readinessContext().saveFailure?.hasPrefix("show mode state not saved: ") == true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        #expect(engine.readinessContext().saveFailure == nil, "the failed removal was not tried again")
+        #expect(!FileManager.default.fileExists(atPath: file.path))
     }
 
     /// B180: show mode's PreventUserIdleDisplaySleep assertion keeps the display awake whatever `pmset` displaysleep says,

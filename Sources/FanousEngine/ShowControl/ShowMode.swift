@@ -144,6 +144,13 @@ public final class ShowModeController: @unchecked Sendable {
     /// B188: why the last state write failed; nil once one works (readiness item `home`).
     private let writeFailure = Mutex<String?>(nil)
     var stateWriteFailure: String? { writeFailure.withLock { $0 } }
+
+    /// B188: after a failed write, the file written again as `isOn` says (or removed when off: a removal at leave that
+    /// failed is not repeated by anything else); the engine calls it before each readiness check, off the tick.
+    func retryFailedWrite() {
+        guard stateWriteFailure != nil else { return }
+        state.withLock { s in persist(s) }
+    }
     /// Side effects owned by the engine (ingest pause, display modes, log level), run on enter/leave.
     nonisolated(unsafe) public var onChange: (@Sendable (Bool) -> Void)?
 
@@ -256,7 +263,7 @@ public final class ShowModeController: @unchecked Sendable {
             writeFailure.withLock { $0 = nil }
         } catch {
             logger.error("show mode state not saved", metadata: ["error": "\(error)"])
-            writeFailure.withLock { $0 = error.localizedDescription }
+            writeFailure.withLock { $0 = error.clientText }
         }
     }
 }
@@ -373,10 +380,15 @@ public struct ReadinessContext: Sendable {
     /// B281: the project did not come from `project.json` at start, and what runs instead.
     public var projectProblem: String?
     /// B188: why the last project save or show-mode state write failed (nil: the last of each worked), and the folder they
-    /// go to ("": the home folder); its free space is read with `freeSpace` (GB), which a test replaces.
-    public var saveFailure: String?
+    /// go to ("": the home folder); its free space is read with `freeSpace` (GB; nil: unknown, or not read within the
+    /// volume timeout, as a library volume, B197: a home on a network mount), which a test replaces.
     public var saveFolder = ""
-    var freeSpace: @Sendable (String) -> Double = { Readiness.freeDisk(at: $0).freeGB }
+    public var saveFailure: String?
+    var freeSpace: @Sendable (String) -> Double? = { path in
+        Readiness.readVolume(path, timeout: Readiness.toolTimeout) { p in
+            Readiness.LibraryVolume(disk: Readiness.freeDisk(at: p) ?? (0, -1), local: true, volume: p)  // -1 GB: not read
+        }.flatMap { $0.disk.freeGB < 0 ? nil : $0.disk.freeGB }
+    }
     public var outputsLost: [Int] = []
     public var outputsUnassigned: [Int] = []
     public var outputsBound = 0
@@ -436,10 +448,14 @@ public enum Readiness {
             "disk", "Free disk > 10 %", volume.map { $0.disk.fraction > 0.10 } ?? false,
             volume.map { String(format: "%.0f %% free (%.1f GB)", $0.disk.fraction * 100, $0.disk.freeGB) } ?? notAnswering,
             volume == nil ? "Reconnect the library volume, or copy the library to the internal disk" : "Free space on the library volume")
-        let homeFree = context.freeSpace(context.saveFolder)
+        let homeFolder = context.saveFolder.isEmpty ? NSHomeDirectory() : context.saveFolder
+        let homeFree = context.freeSpace(homeFolder)
+        let homeWritable = FileManager.default.isWritableFile(atPath: homeFolder)  // an access check, nothing written
         add(
-            "home", "Project folder writable", context.saveFailure == nil && homeFree >= homeFloorGB,
-            context.saveFailure ?? String(format: homeFree >= homeFloorGB ? "writable, %.1f GB free" : "%.1f GB free", homeFree),
+            "home", "Project folder writable",
+            context.saveFailure != nil || !homeWritable ? false : homeFree.map { $0 >= homeFloorGB },
+            context.saveFailure ?? (!homeWritable ? "folder not writable"
+                : homeFree.map { String(format: $0 >= homeFloorGB ? "writable, %.1f GB free" : "%.1f GB free", $0) } ?? "free space unknown"),
             "Free space on the volume of your home folder, or make ~/Library/Application Support/Fanous writable; the item passes after the next save that works")
         let memory = memoryHeadroom()
         add("memory", "Memory headroom", memory > 0.15, String(format: "%.0f %% free", memory * 100), "Quit other applications")
@@ -554,10 +570,11 @@ public enum Readiness {
         return FileManager.default.fileExists(atPath: url.path) ? url : URL(fileURLWithPath: NSHomeDirectory())
     }
 
-    static func freeDisk(at path: String) -> (fraction: Double, freeGB: Double) {
+    /// nil: the volume did not say (B188: the `home` item reads that as unknown).
+    static func freeDisk(at path: String) -> (fraction: Double, freeGB: Double)? {
         guard let values = try? existingPath(path).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey]),
             let free = values.volumeAvailableCapacityForImportantUsage, let total = values.volumeTotalCapacity, total > 0
-        else { return (1, 0) }
+        else { return nil }
         return (Double(free) / Double(total), Double(free) / 1e9)
     }
 
@@ -598,7 +615,7 @@ public enum Readiness {
     static func libraryVolume(_ path: String) -> LibraryVolume {
         let url = URL(fileURLWithPath: path.isEmpty ? NSHomeDirectory() : path)
         let volume = (try? url.resourceValues(forKeys: [.volumeURLKey]))?.volume ?? URL(fileURLWithPath: "/")
-        return LibraryVolume(disk: freeDisk(at: path), local: volumeIsLocal(path), volume: volume.path)
+        return LibraryVolume(disk: freeDisk(at: path) ?? (1, 0), local: volumeIsLocal(path), volume: volume.path)  // unread passes, as before
     }
 
     /// A volume read in flight, which a later check of the same path joins instead of starting another.

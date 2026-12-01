@@ -1364,6 +1364,7 @@ public final class Engine: @unchecked Sendable {
         context.oscError = osc?.failure
         context.sacnError = sacn?.failure
         context.projectProblem = projectProblem.withLock { $0 }
+        showMode.retryFailedWrite()  // B188: a failed state write or removal is tried again here, off the tick
         context.saveFailure = projectSaveFailure.withLock { $0 }.map { "project not saved: \($0)" }
             ?? showMode.stateWriteFailure.map { "show mode state not saved: \($0)" }
         context.saveFolder = projectFile?.deletingLastPathComponent().path ?? ""
@@ -1845,7 +1846,7 @@ public final class Engine: @unchecked Sendable {
             try ProjectDocument.save(document, to: file)
             projectSaveFailure.withLock { $0 = nil }
         } catch {
-            projectSaveFailure.withLock { $0 = error.localizedDescription }
+            projectSaveFailure.withLock { $0 = error.clientText }
             throw error
         }
     }
