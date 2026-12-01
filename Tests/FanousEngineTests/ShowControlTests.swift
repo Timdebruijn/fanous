@@ -1000,30 +1000,30 @@ struct ShowControlTests {
             ReadinessItem(id: id, title: id, state: state, detail: "", fix: "", acknowledged: acknowledged)
         }
         func change(_ old: [ReadinessItem], _ new: [ReadinessItem]) -> [[String]]? {
-            ReadinessChange(from: old, to: new).map { [$0.failing, $0.acknowledged, $0.passing, $0.blocking, $0.blockingGained ? ["gained"] : []] }
+            ReadinessChange(from: old, to: new).map { [$0.failing, $0.acknowledged, $0.passing, $0.blocking] }
         }
         let ok = [item("dmx", .ok), item("outputs", .ok)]
         // nothing changes, nothing reported: also the same failure on the next run
         #expect(change(ok, ok) == nil)
         #expect(change([item("dmx", .fail)], [item("dmx", .fail)]) == nil)
         // starts blocking
-        #expect(change(ok, [item("dmx", .fail), item("outputs", .ok)]) == [["dmx"], [], [], ["dmx"], ["gained"]])
+        #expect(change(ok, [item("dmx", .fail), item("outputs", .ok)]) == [["dmx"], [], [], ["dmx"]])
         // more start blocking: only the new one fails anew, the blocking set has both
-        #expect(change([item("dmx", .fail), item("outputs", .ok)], [item("dmx", .fail), item("outputs", .hard)]) == [["outputs"], [], [], ["dmx", "outputs"], ["gained"]])
+        #expect(change([item("dmx", .fail), item("outputs", .ok)], [item("dmx", .fail), item("outputs", .hard)]) == [["outputs"], [], [], ["dmx", "outputs"]])
         // one clears while another stays, then the last clears
-        #expect(change([item("dmx", .fail), item("outputs", .fail)], [item("dmx", .ok), item("outputs", .fail)]) == [[], [], ["dmx"], ["outputs"], []])
-        #expect(change([item("dmx", .ok), item("outputs", .fail)], ok) == [[], [], ["outputs"], [], []])
+        #expect(change([item("dmx", .fail), item("outputs", .fail)], [item("dmx", .ok), item("outputs", .fail)]) == [[], [], ["dmx"], ["outputs"]])
+        #expect(change([item("dmx", .ok), item("outputs", .fail)], ok) == [[], [], ["outputs"], []])
         // one clears and another starts in the same run: both are in it
-        #expect(change([item("dmx", .fail), item("outputs", .ok)], [item("dmx", .ok), item("outputs", .fail)]) == [["outputs"], [], ["dmx"], ["outputs"], ["gained"]])
+        #expect(change([item("dmx", .fail), item("outputs", .ok)], [item("dmx", .ok), item("outputs", .fail)]) == [["outputs"], [], ["dmx"], ["outputs"]])
         // an acknowledged item that passes, then fails again: reported as failing and acknowledged, not blocking
         let acknowledgedFail = [item("dmx", .fail, acknowledged: true), item("outputs", .ok)]
         let acknowledgedPass = [item("dmx", .ok, acknowledged: true), item("outputs", .ok)]
-        #expect(change(acknowledgedFail, acknowledgedPass) == [[], [], ["dmx"], [], []])
-        #expect(change(acknowledgedPass, acknowledgedFail) == [["dmx"], ["dmx"], [], [], []])
+        #expect(change(acknowledgedFail, acknowledgedPass) == [[], [], ["dmx"], []])
+        #expect(change(acknowledgedPass, acknowledgedFail) == [["dmx"], ["dmx"], [], []])
         // an acknowledged failing item that turns hard blocks: no state starts failing, the blocking set gains it
-        #expect(change(acknowledgedFail, [item("dmx", .hard, acknowledged: true), item("outputs", .ok)]) == [[], [], [], ["dmx"], ["gained"]])
+        #expect(change(acknowledgedFail, [item("dmx", .hard, acknowledged: true), item("outputs", .ok)]) == [[], [], [], ["dmx"]])
         // after a resume the ledger is empty: every failing item is new
-        #expect(change([], [item("dmx", .fail), item("outputs", .ok)]) == [["dmx"], [], [], ["dmx"], ["gained"]])
+        #expect(change([], [item("dmx", .fail), item("outputs", .ok)]) == [["dmx"], [], [], ["dmx"]])
 
         // a discarded older run leaves the stored items, so it reports nothing
         var ledger = ReadinessLedger()
@@ -1685,7 +1685,7 @@ struct ShowControlTests {
         context.libraryRoot = NSHomeDirectory()
         let items = Readiness.check(context, acknowledged: ["dmx"])
         let ids = items.map(\.id)
-        #expect(ids == ["project", "power", "thermal", "disk", "memory", "dmx", "interfaces", "artnetport", "sacnport", "oscport", "outputs", "modes", "syncmaster", "syncpackets", "camera", "screen", "microphone", "audiodevice", "decoders", "maskimages", "library", "spotlight", "updates", "timemachine", "focus", "displaysleep", "hardware"])
+        #expect(ids == ["project", "power", "thermal", "disk", "memory", "dmx", "interfaces", "artnetport", "sacnport", "oscport", "outputs", "modes", "mirroring", "syncmaster", "syncpackets", "camera", "screen", "microphone", "audiodevice", "decoders", "maskimages", "library", "spotlight", "updates", "timemachine", "focus", "displaysleep", "hardware"])
         let dmx = items.first { $0.id == "dmx" }!
         #expect(dmx.state == .fail && dmx.acknowledged && !dmx.blocks)
         let outputs = items.first { $0.id == "outputs" }!
@@ -1703,6 +1703,27 @@ struct ShowControlTests {
         // B182: an exclusion under Spotlight Privacy is not readable without root, so the hint must not offer it
         #expect(items.first { $0.id == "spotlight" }!.fix == "sudo mdutil -i off <volume>")
         #expect(items.allSatisfy { !$0.fix.isEmpty && !$0.detail.isEmpty })
+    }
+
+    /// B42: an output bound to a display in a mirror set warns (never blocks) and names the display; an unbound output, or
+    /// a mirrored display no output uses, does not count. Fake displays: nothing is bound to a real one.
+    @Test func aMirroredOutputDisplayWarnsByName() {
+        func display(_ uuid: String, _ name: String, mirrored: Bool) -> DisplayInfo {
+            DisplayInfo(id: 7, uuid: uuid, name: name, pixelWidth: 1920, pixelHeight: 1080, scale: 1, hz: 60, isMain: false, isBuiltin: false, modes: [], mirrored: mirrored)
+        }
+        var one = OutputConfig(id: 1), two = OutputConfig(id: 2), three = OutputConfig(id: 3)
+        one.display = DisplayIdentity(uuid: "A", name: "Epson")
+        two.display = DisplayIdentity(uuid: "B", name: "LG HDR 4K")
+        three.display = DisplayIdentity(uuid: "gone", name: "Barco")
+        let displays = [display("A", "Epson", mirrored: false), display("B", "LG HDR 4K", mirrored: true), display("C", "Sidecar", mirrored: true)]
+        let mirrored = Engine.mirrored([three, two, one], displays: displays)
+        #expect(mirrored == ["Output 2: LG HDR 4K"])
+        var context = ReadinessContext()
+        context.outputsMirrored = mirrored
+        let item = Readiness.check(context, acknowledged: []).first { $0.id == "mirroring" }
+        #expect(item?.state == .warn && item?.blocks == false && item?.detail == "mirrored: Output 2: LG HDR 4K")
+        #expect(item?.fix == "System Settings › Displays: set the display's Use as to Extended display")
+        #expect(Readiness.check(ReadinessContext(), acknowledged: []).first { $0.id == "mirroring" }?.state == .ok)
     }
 
     /// B180: show mode's PreventUserIdleDisplaySleep assertion keeps the display awake whatever `pmset` displaysleep says,

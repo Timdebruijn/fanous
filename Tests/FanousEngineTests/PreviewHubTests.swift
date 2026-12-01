@@ -679,6 +679,35 @@ import Testing
         #expect(rig.hub.encoders == 4)
     }
 
+    /// B42: show mode keeps one H.264 encoder per canvas: canvas 1's own streamer, canvas 2's own stream. The other
+    /// viewers move to their canvas's stream, told in their subscriber (`stream` descriptions); a new viewer gets that
+    /// fallback too. Leaving gives the moved viewers their own encoders back (`rebalance`).
+    @Test func showModeCapsEncodersAtOnePerCanvasAndLeavingGivesThemBack() async throws {
+        let r = try LimitRig(), rig = r.rig
+        let (a, b, c, d) = (rig.connection(), rig.connection(), rig.connection(), rig.connection())
+        #expect(rig.streamer("canvas", width: nil, a) === rig.hub.canvas)
+        let output1 = try #require(rig.streamer("output:1", width: 640, b))
+        _ = try #require(rig.streamer("output:3", width: 640, c))  // on canvas 2
+        let canvas2 = try #require(rig.streamer("canvas:2", width: 640, d))
+        #expect(rig.hub.encoders == 4)
+
+        rig.hub.capEncoders(true)
+        #expect(rig.hub.encoders == 2, "canvas 1 and canvas 2")
+        #expect(rig.hub.keys == [.init(target: "canvas:2", width: 640)], "the output streamers went with their viewers")
+        #expect(rig.hub.canvas.subscriberList.first { $0.connection === b }.map { !$0.jpeg && $0.fallback } == true, "b: canvas 1's stream, flagged")
+        #expect(canvas2.subscriberList.first { $0.connection === c }.map { !$0.jpeg && $0.fallback } == true, "c: canvas 2's stream, flagged")
+        #expect(!output1.hasSubscribers)
+        let e = rig.connection()
+        #expect(rig.served("output:2", width: 640, e).map { $0.streamer === rig.hub.canvas && !$0.jpeg } == true, "a new viewer: the fallback")
+        #expect(rig.hub.encoders == 2)
+
+        rig.hub.capEncoders(false)
+        let own1 = PreviewHub.Key(target: "output:1", width: 640), own3 = PreviewHub.Key(target: "output:3", width: 640)
+        #expect(await waitUntil { rig.hub.keys.isSuperset(of: [own1, own3]) }, "b and c have their own again")
+        #expect(!rig.hub.canvas.subscriberList.contains { $0.connection === b } && !canvas2.subscriberList.contains { $0.connection === c })
+        #expect(rig.hub.encoders == 4, "e, the youngest fallback, waits on canvas 1 at the limit")
+    }
+
     /// B96: a viewer put on its canvas's stream at the limit is told so in the `sub` reply and in its subscriber (its
     /// `stream` descriptions carry it), also in the canvas's shape (output:4 is 160×90 like canvas 1); a fallback to its
     /// own target at another size is not; the move to its own stream clears it.

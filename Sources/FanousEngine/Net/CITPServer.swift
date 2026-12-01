@@ -243,7 +243,7 @@ public final class CITPServer: @unchecked Sendable {
         defer { lastStallCheck = now }
         guard now - lastStallCheck < 4 * Self.statusInterval else { return }
         for session in connections.values where session.stalled(now: now, limit: stallLimit) {
-            logger.info("CITP client closed: stalled", metadata: ["peer": "\(session.label)"])
+            logger.warning("CITP client closed: stalled", metadata: ["peer": "\(session.label)"])
             session.close()
         }
     }
@@ -510,7 +510,7 @@ public final class CITPServer: @unchecked Sendable {
                 server?.status.withLock { $0.dropped += 1 }
                 if !behind {
                     behind = true
-                    server?.logger.info("CITP client behind: layer status and stream frames dropped", metadata: ["peer": "\(label)", "queued": "\(queued)"])
+                    server?.logger.warning("CITP client behind: layer status and stream frames dropped", metadata: ["peer": "\(label)", "queued": "\(queued)"])
                 }
                 return
             }

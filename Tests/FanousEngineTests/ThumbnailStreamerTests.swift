@@ -101,6 +101,32 @@ import Testing
         #expect(try Self.brightest(thumb) > 128, "the grid of layer 5, not the black slot of the first row")
     }
 
+    /// B42: in show mode a pass a second (every 60th tick at 60 fps) instead of four, back to four on leaving; a CITP
+    /// console streaming a layer keeps four. Time is the tick count; each period waits until its set is encoded, so no
+    /// pass is skipped as still encoding.
+    @Test func showModeThumbnailsComeOnceASecondUnlessAConsoleStreamsALayer() async throws {
+        let rig = try Rig(layers: 1, grid: 0)
+        rig.thumbnails.alwaysEncode = true
+        func passes(seconds: Int) async -> Int {
+            let before = rig.thumbnails.passes.load(ordering: .relaxed)
+            for _ in 0..<(4 * seconds) {
+                rig.tick(15)
+                await waitUntil { !rig.thumbnails.encoding.load(ordering: .relaxed) }
+            }
+            return rig.thumbnails.passes.load(ordering: .relaxed) - before
+        }
+        #expect(await passes(seconds: 2) == 8)
+        rig.thumbnails.showMode.store(true, ordering: .relaxed)
+        #expect(await passes(seconds: 2) == 2, "show mode: one a second")
+        let console = Atomic<Bool>(true)
+        rig.thumbnails.externalWanted = { console.load(ordering: .relaxed) }
+        #expect(await passes(seconds: 2) == 8, "a console streams a layer: CITP keeps its rate")
+        console.store(false, ordering: .relaxed)
+        #expect(await passes(seconds: 2) == 2)
+        rig.thumbnails.showMode.store(false, ordering: .relaxed)
+        #expect(await passes(seconds: 2) == 8, "left: four a second again")
+    }
+
     /// The brightest RGB value of a JPEG.
     static func brightest(_ thumb: ThumbnailStreamer.Thumb) throws -> Int {
         let image = try #require(CGImageSourceCreateWithData(Data(thumb.jpeg) as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })

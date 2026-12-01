@@ -74,6 +74,8 @@ public final class Engine: @unchecked Sendable {
     private var unlockObservers: [NSObjectProtocol] = []
     /// Output id → what the status line and readiness say about its display mode; written on the main actor.
     private let modeChecks = Mutex<[Int: DisplayModeMatching.Check]>([:])
+    /// Readiness `mirroring` (B42), set with `modeChecks`.
+    private let mirroredOutputs = Mutex<[String]>([])
     /// What the project assigns to canvases, as last seen by Control; applied (main actor) against the canvases that
     /// actually render, so a switch deferred in show mode or a failed one never leaves layers or slices on nothing.
     private struct CanvasUse: Equatable, Sendable {
@@ -218,7 +220,7 @@ public final class Engine: @unchecked Sendable {
     public init(options: EngineOptions, logger: Logger) {
         self.options = options
         self.logger = logger
-        showMode = ShowModeController(logger: logger)
+        showMode = ShowModeController(logger: logger, logFloor: .shared)
     }
 
     public func start() throws {
@@ -520,6 +522,9 @@ public final class Engine: @unchecked Sendable {
             if on { self.versionsQueue.async { versions.saveAutomatic(store.project, reason: .showMode) } }  // B23
             if on { self.startReadinessTimer() } else { self.stopReadinessTimer() }
             if on { self.endLeases() }  // a lease never outlives show mode or show lock (§9.10 item 4)
+            // B42: thumbnails at 1 fps and one preview encoder per canvas; a resume enters before the hub exists, which
+            // then takes show mode from `isOn` when it is made
+            if let preview = self.stateServer?.preview { Self.showModePreview(preview, on) }
             if !on {
                 self.showResumed.withLock { $0 = nil }
                 self.canvasSwitch?.run()  // a canvas change deferred during show mode (B31)
@@ -571,6 +576,7 @@ public final class Engine: @unchecked Sendable {
             } catch {
                 logger.error("live layer thumbnails unavailable", metadata: ["error": "\(error)"])
             }
+            if showMode.isOn { Self.showModePreview(preview, true) }  // resumed (B284): entered before the hub existed
             render.compositor.previewTap = { canvas, commandBuffer, target, live in
                 preview.tap(canvas: canvas, commandBuffer: commandBuffer, target: target, live: live)
             }
@@ -1367,6 +1373,7 @@ public final class Engine: @unchecked Sendable {
         context.outputsUnassigned = statuses.filter { $0.state == .unassigned }.map(\.id)
         context.outputsBound = statuses.filter { $0.state == .bound }.count
         context.modeIssues = modeChecks.withLock { $0 }.sorted { $0.key < $1.key }.compactMap { id, check in check.issue.map { "Output \(id): \($0)" } }
+        context.outputsMirrored = mirroredOutputs.withLock { $0 }
         context.layerErrors = projectLayers.compactMap { layer in layer.mediaStatus.withLock { $0.error.map { "Layer \(layer.index + 1): \($0)" } } }
         context.libraryRoot = library?.snapshot.root ?? ""
         context.maskImagesMissing = Self.imageMasks(in: canvasUse.withLock { $0.outputs }).compactMap { place, image in
@@ -1450,7 +1457,8 @@ public final class Engine: @unchecked Sendable {
         if inShow, showMode.isOn, let change {
             let none = { (ids: [String]) in Logger.MetadataValue.string(ids.isEmpty ? "none" : ids.joined(separator: ", ")) }
             let metadata: Logger.Metadata = ["failing": none(change.failing), "acknowledged": none(change.acknowledged), "passing": none(change.passing), "blocking": none(change.blocking)]
-            if change.blockingGained { logger.warning("readiness changed in show mode", metadata: metadata) } else { logger.info("readiness changed in show mode", metadata: metadata) }
+            // a warning, as the line below: only show mode logs them, and it writes nothing under warning (B42)
+            logger.warning("readiness changed in show mode", metadata: metadata)
         }
         return flagged
     }
@@ -1478,7 +1486,7 @@ public final class Engine: @unchecked Sendable {
         if seenChanged, store != nil { runReadiness() }  // the item turns green (or red again) without Run checks
         if showMode.isOn {
             let metadata: Logger.Metadata = ["item": "\(id)", "blocking": "\(blocking.isEmpty ? "none" : blocking.joined(separator: ", "))"]
-            if on { logger.info("readiness acknowledged in show mode", metadata: metadata) } else { logger.warning("readiness acknowledgement taken back in show mode", metadata: metadata) }
+            logger.warning(on ? "readiness acknowledged in show mode" : "readiness acknowledgement taken back in show mode", metadata: metadata)
         }
         publishReadiness()
     }
@@ -1528,6 +1536,12 @@ public final class Engine: @unchecked Sendable {
         }
     }
 
+    /// Show mode's preview side (DESIGN.md §14, B42): live thumbnails at 1 fps, preview encoders capped.
+    static func showModePreview(_ preview: PreviewHub, _ on: Bool) {
+        preview.thumbnails?.showMode.store(on, ordering: .relaxed)
+        preview.capEncoders(on)
+    }
+
     /// Show mode on: the bound outputs' desired modes (first output per display wins); off: the previous modes back.
     /// Runs after every rebind, on unlock and wake too, so a replugged display gets its mode again. The switcher works
     /// on its own queue and refreshes the notes when done (`modeSwitched`).
@@ -1567,6 +1581,14 @@ public final class Engine: @unchecked Sendable {
                 output, resolved: resolved, current: display.mode, available: display.modes, showMode: show, fps: fps, failure: failures[display.uuid])
         }
         modeChecks.withLock { $0 = checks }
+        mirroredOutputs.withLock { $0 = Self.mirrored(outputs, displays: displays) }
+    }
+
+    /// "Output 2: LG HDR 4K" for every output bound to a display in a mirror set (B42), by output id.
+    static func mirrored(_ outputs: [OutputConfig], displays: [DisplayInfo]) -> [String] {
+        outputs.sorted { $0.id < $1.id }.compactMap { output in
+            displays.first { $0.uuid == output.display?.uuid && $0.mirrored }.map { "Output \(output.id): \($0.name)" }
+        }
     }
 
     /// Switcher queue: an apply or restore finished. Fresh modes from CG (the reconfiguration rebind comes later),

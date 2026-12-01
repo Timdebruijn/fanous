@@ -139,14 +139,18 @@ public final class ShowModeController: @unchecked Sendable {
     }
 
     private let logger: Logger
+    /// Raised to `warning` while on (B42); nil: no log level change (tests). Set with the assertions, so it follows them
+    /// through enter, leave, the stop and a resume after a restart.
+    private let logFloor: LogFloor?
     /// The file is written inside this lock, so it never lags `isOn` out of order.
     private let state: Mutex<State>
-    /// Side effects owned by the engine (ingest pause, display modes, log level), run on enter/leave.
+    /// Side effects owned by the engine (ingest pause, display modes, thumbnails, preview encoders), run on enter/leave.
     nonisolated(unsafe) public var onChange: (@Sendable (Bool) -> Void)?
 
     /// Not persisted until `persist(to:)`.
-    public init(logger: Logger) {
+    public init(logger: Logger, logFloor: LogFloor? = nil) {
         self.logger = logger
+        self.logFloor = logFloor
         state = Mutex(State())
     }
 
@@ -166,6 +170,7 @@ public final class ShowModeController: @unchecked Sendable {
             let system = IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleSystemSleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn), "Fanous show mode" as CFString, &s.system)
             if system != kIOReturnSuccess { logger.warning("system sleep assertion not created", metadata: ["result": "\(system)"]) }
             s.activity = ProcessInfo.processInfo.beginActivity(options: [.latencyCritical, .userInitiated, .idleDisplaySleepDisabled], reason: "Fanous show mode")
+            logFloor?.quiet.store(true, ordering: .relaxed)
             s.on = true
             s.since = since.timeIntervalSince1970
             persist(s)
@@ -234,6 +239,7 @@ public final class ShowModeController: @unchecked Sendable {
         if s.display != 0 { IOPMAssertionRelease(s.display) }
         if s.system != 0 { IOPMAssertionRelease(s.system) }
         if let activity = s.activity { ProcessInfo.processInfo.endActivity(activity) }
+        logFloor?.quiet.store(false, ordering: .relaxed)
         s.on = false
         s.display = 0
         s.system = 0
@@ -334,8 +340,6 @@ struct ReadinessChange: Equatable {
     var acknowledged: [String] = []
     var passing: [String] = []
     var blocking: [String] = []
-    /// The blocking set has an item it did not have before: the line is a warning.
-    var blockingGained = false
 
     /// Compares the stored items before and after a store, nil when nothing changed. A run the ledger discards leaves
     /// the stored items as they were, so it reports nothing.
@@ -348,7 +352,6 @@ struct ReadinessChange: Equatable {
         acknowledged = started.filter(\.acknowledged).map(\.id)
         passing = new.filter { !fails($0) && failedBefore.contains($0.id) }.map(\.id)
         blocking = new.filter(\.blocks).map(\.id)
-        blockingGained = blocking.contains { !blockedBefore.contains($0) }
         if failing.isEmpty, passing.isEmpty, Set(blocking) == blockedBefore { return nil }
     }
 }
@@ -372,6 +375,8 @@ public struct ReadinessContext: Sendable {
     public var outputsBound = 0
     /// "Output 2: …" for every bound output whose desired display mode cannot be or was not applied.
     public var modeIssues: [String] = []
+    /// "Output 2: LG HDR 4K" for every bound output whose display is in a mirror set (B42).
+    public var outputsMirrored: [String] = []
     public var layerErrors: [String] = []
     /// "Output 2 slice 1: folder 3 file 5" per image mask whose file the library does not have (§9.10 item 5).
     public var maskImagesMissing: [String] = []
@@ -451,6 +456,10 @@ public enum Readiness {
             "modes", "Outputs in their desired display mode", context.modeIssues.isEmpty,
             context.modeIssues.isEmpty ? "applied in show mode, or none set" : context.modeIssues.joined(separator: "; "),
             "Pick an available mode for the output (Outputs › Mode), or set it in System Settings › Displays", failing: .warn)
+        add(
+            "mirroring", "Output displays not mirrored", context.outputsMirrored.isEmpty,
+            context.outputsMirrored.isEmpty ? "not mirrored, or none bound" : "mirrored: \(context.outputsMirrored.joined(separator: "; "))",
+            "System Settings › Displays: set the display's Use as to Extended display", failing: .warn)
         add(
             "syncmaster", "Sync groups have one master", context.syncMasterIssues.isEmpty,
             context.syncMasterIssues.isEmpty ? "every slave in use has one master, or none in use" : context.syncMasterIssues.joined(separator: "; "),
