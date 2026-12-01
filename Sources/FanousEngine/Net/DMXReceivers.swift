@@ -164,18 +164,26 @@ public final class SACNReceiver: @unchecked Sendable {
     /// A path update or the periodic re-assert (tests).
     func pathUpdated() { store.queue.sync { apply() } }
 
-    /// Drops every membership behind the receiver's back, as the kernel does when an adapter goes away (tests).
-    func dropMembershipsBehindItsBack() { store.queue.sync { for m in joined { _ = setMembership(m, IP_DROP_MEMBERSHIP) } } }
-
-    /// Whether the socket is a member of `universe`'s group on `interface` (an IPv4 address, "0.0.0.0" = default), asked
-    /// of the kernel: adding a membership it already has fails with EADDRINUSE (tests).
-    func isMember(_ universe: Int, on interface: String) -> Bool {
+    /// Drops every membership behind the receiver's back, as the kernel does when an adapter goes away, and returns
+    /// whether the kernel then holds none of them, asked in the same block: the path monitor's first update comes at a
+    /// moment of its own and re-joins, so a separate `isMember` after this may already see them back (B369) (tests).
+    func dropMembershipsBehindItsBack() -> Bool {
         store.queue.sync {
-            let m = Membership(universe: universe, interface: inet_addr(interface))
-            let error = setMembership(m, IP_ADD_MEMBERSHIP)
-            if error == 0 { _ = setMembership(m, IP_DROP_MEMBERSHIP) }
-            return error == EADDRINUSE
+            for m in joined { _ = setMembership(m, IP_DROP_MEMBERSHIP) }
+            return !joined.contains { member($0) }
         }
+    }
+
+    /// Whether the socket is a member of `universe`'s group on `interface` (an IPv4 address, "0.0.0.0" = default) (tests).
+    func isMember(_ universe: Int, on interface: String) -> Bool {
+        store.queue.sync { member(Membership(universe: universe, interface: inet_addr(interface))) }
+    }
+
+    /// Asked of the kernel: adding a membership it already has fails with EADDRINUSE. DMX queue (tests).
+    private func member(_ m: Membership) -> Bool {
+        let error = setMembership(m, IP_ADD_MEMBERSHIP)
+        if error == 0 { _ = setMembership(m, IP_DROP_MEMBERSHIP) }
+        return error == EADDRINUSE
     }
 
     private func setMembership(_ m: Membership, _ option: Int32) -> Int32 {
