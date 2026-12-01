@@ -207,29 +207,49 @@ struct LibraryIndexTests {
     }
 
     /// B430: a file whose date lies in the past but whose size grew since the last scan (a server clock that is off, a date
-    /// set only at close, a 2 s date resolution) is still being written: not probed until a scan finds it as the one before.
-    @Test func aFileThatGrewSinceTheLastScanWaitsWhateverItsDate() async throws {
+    /// set only at close, a 2 s date resolution) is still being written: not queued for a probe until a scan finds it as the
+    /// one before. No probe thread: the queue is read right after each scan.
+    @Test func aFileThatGrewSinceTheLastScanWaitsWhateverItsDate() throws {
         let root = try tempDir("fanous-library")
-        let file = root.appending(path: "001_Show/001_a.png")
+        let file = root.appending(path: "001_Show/001_a.mov")
         let date = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 - 60).rounded())
-        try Self.png(file)
+        try Self.touch(file)
         try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
         let index = LibraryIndex(root: root, cacheDirectory: try tempDir("fanous-library-cache"), logger: testLogger)
-        index.settleTime = 0.5
-        index.start()
-        defer { index.stop() }
-        #expect(await waitUntil(every: .milliseconds(20)) { index.resolve(MediaKey(folder: 1, file: 1)) != nil }, "an old file is probed at once")
-        let handle = try FileHandle(forWritingTo: file)
-        try handle.seekToEnd()
-        try handle.write(contentsOf: Data(repeating: 0, count: 16))  // after the PNG's end: still a PNG
-        try handle.close()
+        index.rescan()
+        #expect(index.pendingProbeCount == 1, "a new file with an old date is queued at once")
+        try Self.touch(file, bytes: 32)
         try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
         index.rescan()
+        #expect(index.pendingProbeCount == 0, "queued although it grew since the last scan")
         #expect(index.snapshot.folders.first?.items.first?.status == .probing)
-        try await Task.sleep(for: .milliseconds(200))  // nothing to wait for: the library thread would probe a queued file now
-        #expect(index.probes.load(ordering: .relaxed) == 1, "probed although it grew since the last scan")
-        #expect(await waitUntil(every: .milliseconds(20)) { index.probes.load(ordering: .relaxed) == 2 }, "not probed once settled")
-        #expect(await waitUntil(every: .milliseconds(20)) { index.resolve(MediaKey(folder: 1, file: 1)) != nil })
+        index.rescan()
+        #expect(index.pendingProbeCount == 1, "not queued once settled")
+    }
+
+    /// B430: a queued probe whose file a later scan listed under another key (being written again) reads nothing.
+    @Test func aProbeOfAFileThatChangedSinceItWasQueuedIsSkipped() throws {
+        let root = try tempDir("fanous-library")
+        let file = root.appending(path: "001_Show/001_a.png")
+        try Self.png(file)
+        let index = LibraryIndex(root: root, cacheDirectory: try tempDir("fanous-library-cache"), logger: testLogger)
+        index.rescan()
+        index.probe(file, listedAs: "\(file.path)|0|0|v2")
+        #expect(index.probes.load(ordering: .relaxed) == 0)
+        #expect(index.snapshot.folders.first?.items.first?.status == .probing, "a result landed")
+    }
+
+    /// B430: a pending settle rescan (2 s) is brought forward by a request for a sooner one (an FSEvents burst, Rescan).
+    @Test func aSoonerRescanBringsAPendingOneForward() async throws {
+        let root = try tempDir("fanous-library")
+        try FileManager.default.createDirectory(at: root.appending(path: "001_Show"), withIntermediateDirectories: true)
+        let index = LibraryIndex(root: root, cacheDirectory: try tempDir("fanous-library-cache"), logger: testLogger)
+        index.start()
+        defer { index.stop() }
+        let scans = index.rescans.load(ordering: .relaxed)
+        index.scheduleRescan(after: 30)
+        index.scheduleRescan(after: 0.1)
+        #expect(await waitUntil(.seconds(5), every: .milliseconds(20)) { index.rescans.load(ordering: .relaxed) > scans }, "the sooner request waited for the later one")
     }
 
     /// B430: a file copied into a numbered folder (one append every 100 ms, as a copy grows it; on one open file, or opened
@@ -237,7 +257,7 @@ struct LibraryIndexTests {
     /// it grows, and its growth bumps no `scannedAt` (every client refetches `/api/library` on one); it shows "probing"
     /// meanwhile and is probed once, after it stopped growing, with a new `scannedAt` for its result; nothing is written to
     /// the cache while it grows. In show mode too.
-    /// The settle time is shortened to 0.5 s and the copy to 1.5 s; the measurements in PR #543 used 2 s and 20 s.
+    /// The settle time is shortened to 1 s and the copy to 1.5 s; the measurements in PR #543 used 2 s and 20 s.
     @Test(arguments: [(false, false), (false, true), (true, true)])
     func aGrowingFileIsProbedOnceItStopsGrowing(inShow: Bool, reopen: Bool) async throws {
         let root = try tempDir("fanous-library")
@@ -249,7 +269,7 @@ struct LibraryIndexTests {
         index.onChange = { changes.count.wrappingAdd(1, ordering: .relaxed) }
         index.thumbnailer = { _, _, _ in "t.jpg" }
         index.paused = inShow
-        index.settleTime = 0.5
+        index.settleTime = 1  // above the 100 ms between appends with margin for a loaded Mac
         index.start()
         defer { index.stop() }
         #expect(await waitUntil(every: .milliseconds(20)) { index.resolve(MediaKey(folder: 1, file: 1)) != nil }, "an old file is probed at once")

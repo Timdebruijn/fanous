@@ -1371,13 +1371,16 @@ Fanous Library/
   starts no rescan, and a rescan that finds what the last one found keeps
   `scannedAt`, on which every client refetches `/api/library` (B329). A file
   modified less than 2 s before a scan, or whose size or date differs from
-  the last scan's (being copied in or written; the second rule holds when a
-  server's clock is off, a date is set only at close or has 2 s resolution),
-  is not probed: it reads "probing", its growth is no change for `scannedAt`
-  (its starting and ending to wait are), and a rescan 2 s later (one pending
-  at a time, FSEvents' included) probes it once both hold still (B430). A
-  queued probe whose file a later scan found changed is skipped. A copy that
-  stalls for more than 2 s is probed at the stall and again when it ends. The
+  the last scan's (being copied in or written; the second rule also holds
+  for a file the last scan listed when a server's clock is off, a date is set
+  only at close or has 2 s resolution; a new file there is judged by its date
+  alone, so a partial one can be probed at its first scan and waits from the
+  next), is not probed: it reads "probing", its growth is no change for
+  `scannedAt` (its starting and ending to wait are), and a rescan 2 s later
+  probes it once both hold still (B430). One rescan is pending at a time, the
+  earliest asked for: an FSEvents burst brings a pending settle rescan
+  forward. A queued probe whose file a later scan found changed is skipped. A
+  copy that stalls for more than 2 s is probed at the stall (B518). The
   probe queue's drain stamps `scannedAt` once when it probed anything, so
   clients see the results. Metadata (codec, size, fps, duration, alpha, audio channels,
   colour primaries, file hash) and thumbnails are cached in

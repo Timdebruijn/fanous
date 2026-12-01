@@ -165,7 +165,10 @@ public final class LibraryIndex: @unchecked Sendable {
     /// Probes made, for the tests (B430).
     let probes = Atomic<Int>(0)
     private let eventQueue = DispatchQueue(label: "org.fanous.library.fsevents", qos: .utility)
-    private var rescanPending = false
+    /// When the pending rescan runs (eventQueue only); nil: none pending.
+    private var rescanDue: DispatchTime?
+    /// Probes queued by the last scan and not taken yet, for the tests (B430).
+    var pendingProbeCount: Int { state.withLock { $0.pendingProbes.count } }
     public var onChange: (@Sendable () -> Void)?
     /// Makes thumbnails (needs the GPU decoders); installed by the engine. Returns the written file name.
     public var thumbnailer: (@Sendable (URL, MediaMetadata, LibraryItem.Kind) -> String?)?
@@ -370,7 +373,10 @@ public final class LibraryIndex: @unchecked Sendable {
         var waiting: Set<String> = []  // B430: written to now, not probed yet
         let (cache, deferred, last) = state.withLock { ($0.cache, $0.deferred, $0.snapshot) }
         // B430: size and date of each file in the last scan; one that differs is being written, whatever its date says (a
-        // server clock that is off, a date set only at close, a 2 s date resolution)
+        // server clock that is off, a date set only at close, a 2 s date resolution). A file the last scan did not list is
+        // judged by its date alone: on such a volume a partial new file is probed at its first scan, and waits from the
+        // next scan that sees it grow
+
         let lastSeen = Dictionary(last.folders.lazy.flatMap(\.items).map { ($0.path, ($0.size, $0.modified)) }, uniquingKeysWith: { first, _ in first })
         for folderName in folderNames {
             let folderURL = root.appending(path: folderName)
@@ -527,7 +533,7 @@ public final class LibraryIndex: @unchecked Sendable {
 
     /// `listedAs`: the cache key the scan queued it under; a file a later scan found changed (being written again) is not
     /// read here: that scan decides (B430).
-    private func probe(_ url: URL, listedAs listed: String) {
+    func probe(_ url: URL, listedAs listed: String) {
         guard let item = state.withLock({ s in s.snapshot.folders.lazy.flatMap(\.items).first { $0.path == url.path } }) else { return }
         let key = Self.cacheKey(item)
         guard key == listed else { return }
@@ -863,13 +869,16 @@ public final class LibraryIndex: @unchecked Sendable {
     }
 
     /// Debounced: one rescan 500 ms after the first event of a burst (DESIGN.md §8.1); `after` a file settles (B430). One
-    /// pending at a time: a scan that still finds a file waiting schedules the next.
+    /// pending at a time, the earliest asked for: an event brings a pending settle rescan forward, a scan that still finds a
+    /// file waiting schedules the next.
     func scheduleRescan(after delay: TimeInterval = 0.5) {
         eventQueue.async { [self] in
-            guard !rescanPending else { return }
-            rescanPending = true
-            eventQueue.asyncAfter(deadline: .now() + delay) { [self] in
-                rescanPending = false
+            let due = DispatchTime.now() + delay
+            if let pending = rescanDue, pending <= due { return }
+            rescanDue = due
+            eventQueue.asyncAfter(deadline: due) { [self] in
+                guard rescanDue == due else { return }  // brought forward: that one ran or runs
+                rescanDue = nil
                 if running.load(ordering: .relaxed) { rescan() }  // never after stop(): the root may have been replaced
             }
         }

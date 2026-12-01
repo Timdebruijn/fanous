@@ -61,7 +61,7 @@ link here. Back to the [index](../README.md).
 | A correction of drift between sound and picture plays the sound up to about 3 semitones higher or 3.6 lower (at 512-frame callbacks) for 0.1 to 0.16 s; it has not been listened to. | B445 |
 | A movie whose audio track has a sample rate outside 1 Hz–768 kHz does not open on a layer at all, picture included: transcode it. | B471 |
 | A file whose decoding stops the engine after it opened on a layer (not during the open) is not marked unreadable: it stops the engine again each time a layer selects it. | B440 |
-| A copy into a numbered folder that stalls for more than 2 seconds (a slow network share) shows the file as **unreadable** until the copy goes on; it is read again when the copy ends. | — |
+| A copy into a numbered folder that stalls for more than 2 seconds (a slow network share) can show the file as **unreadable**, or playable with the wrong length, until the copy ends; it is read again then. | B518 |
 | A crash or power cut while a thumbnail is being written can leave a cut-off thumbnail, shown on the Media and Layers screens and over CITP until the file changes. | B470 |
 | Audio plays only forward at 100 % speed (layer speed × Master speed); at any other speed, and in Freeze, Scrub and Timecode, the layer is silent. A looping clip whose audio is shorter than its video has a short gap at the loop; the first moment after a long pause can be silent. | B3 |
 
