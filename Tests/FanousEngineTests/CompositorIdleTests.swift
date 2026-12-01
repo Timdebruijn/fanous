@@ -259,7 +259,7 @@ struct CompositorIdleTests {
         rig.tick(3)
         let (reusedBefore, drawsBefore) = (rig.compositor.reusedCanvases.load(ordering: .relaxed), generator.encodeCount)
         generator.drawnSecond -= 1
-        rig.tick(1)
+        rig.tick(1, from: 3)  // targets move forward: a target behind the last tick's is a stopped driver's, skipped (B276)
         #expect(rig.compositor.reusedCanvases.load(ordering: .relaxed) == reusedBefore && generator.encodeCount == drawsBefore + 1)
     }
 

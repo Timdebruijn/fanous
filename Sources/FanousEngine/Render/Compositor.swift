@@ -156,6 +156,8 @@ public final class Compositor: @unchecked Sendable {
     private let ticking = Atomic<Bool>(false)
     /// Ticks that returned at once because another thread was inside the tick (B276).
     public let overlappingTicks = Atomic<Int>(0)
+    /// Ticks skipped because their target was a whole interval or more behind the last tick's: a stopped driver's late tick (B276).
+    public let staleTargets = Atomic<Int>(0)
     private var lastSequence: UInt64 = 0
     /// Static-picture reuse (nothing visible changed since the canvas was last drawn): what the last drawn canvas showed.
     private var drawItems: [DrawItem] = []
@@ -413,6 +415,12 @@ public final class Compositor: @unchecked Sendable {
             return
         }
         defer { ticking.store(false, ordering: .releasing) }  // every return below
+        // a target a whole interval or more behind the last one comes from a driver that was stopped and ran late (B276):
+        // every driver's targets are host time and move forward, and a canvas change resets `lastTarget`
+        if lastTarget > 0, target <= lastTarget - 1 / fps {
+            staleTargets.wrappingAdd(1, ordering: .relaxed)
+            return
+        }
         let signpost = Signposts.id(self)  // a thumbnail's compositor ticks on the library thread meanwhile
         Signposts.begin("tick", id: signpost)
         defer { Signposts.end("tick", id: signpost) }

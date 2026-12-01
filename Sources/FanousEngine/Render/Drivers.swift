@@ -139,18 +139,25 @@ public final class HeadlessDriver: @unchecked Sendable {
 /// 2026-10-26; 0 missed in 6 min with three). The loop still produces at the canvas rate, so the queue stays short and
 /// the third drawable only absorbs the phase drift.
 public final class DrawableLoopDriver: @unchecked Sendable {
-    private let thread: PacedThread
+    private var thread: PacedThread?
+    /// Set by `stop` (B276): a body that was waiting in `nextDrawable()` (up to its 1 s timeout, longer than the join gives
+    /// it) returns without ticking, so a stopped driver never ticks with a target from before the stop.
+    private let stopped = Atomic<Bool>(false)
 
     public init(layer: CAMetalLayer, fps: Double, compositor: Compositor) {
         layer.maximumDrawableCount = 3
         layer.displaySyncEnabled = true
-        thread = PacedThread(name: "org.fanous.compositor", hz: fps) { target in
+        thread = PacedThread(name: "org.fanous.compositor", hz: fps) { [self] target in
             // blocks only when every drawable is still in flight (the GPU or display is behind)
             guard let drawable = layer.nextDrawable() else { return }
+            guard !stopped.load(ordering: .relaxed) else { return }
             compositor.tick(target: target, drawable: drawable)
         }
     }
 
     /// Stops and waits (≤ `timeout` s) for the last tick, so another driver can take the compositor; false = still ticking.
-    @discardableResult public func stop(timeout: Double = 1) -> Bool { thread.stop(timeout: timeout) }
+    @discardableResult public func stop(timeout: Double = 1) -> Bool {
+        stopped.store(true, ordering: .relaxed)
+        return thread?.stop(timeout: timeout) ?? true
+    }
 }

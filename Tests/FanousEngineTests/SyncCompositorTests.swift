@@ -118,6 +118,23 @@ struct SyncCompositorTests {
         }
     }
 
+    /// B276: a display driver stopped while it waited in `nextDrawable()` (up to 1 s, longer than its stop's join) could
+    /// tick once more after the next driver took over, with a target about 1 s behind: every playing clock stepped back
+    /// 1 s (and a sync master published that) and the next tick stepped forward again. Such a tick is skipped and counted,
+    /// and the tick after it advances by one interval.
+    @Test func aLateTickWithATargetASecondBehindChangesNoClock() async throws {
+        let rig = try await Rig([.off])
+        rig.tick(60)
+        let position = rig.position(0), ticks = rig.compositor.ticks.load(ordering: .relaxed)
+        #expect(abs(position - 10) < 1e-9, "one second of a 10 fps clip: \(position)")
+        rig.compositor.tick(target: 3600 + 59.0 / 60 - 1, drawable: nil)  // the last target was 3600 + 59/60
+        #expect(rig.position(0) == position, "the clock did not step back: \(rig.position(0))")
+        #expect(rig.compositor.ticks.load(ordering: .relaxed) == ticks, "no tick ran")
+        #expect(rig.compositor.staleTargets.load(ordering: .relaxed) == 1)
+        rig.tick()
+        #expect(abs(rig.position(0) - (position + 10.0 / 60)) < 1e-9, "the next tick advances one interval: \(rig.position(0))")
+    }
+
     @Test func aSlaveFollowsItsMasterAndFreewheelsWhenTheEntryGoesStale() async throws {
         let rig = try await Rig([.slave(group: 1)])
         rig.tick()
