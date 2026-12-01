@@ -119,9 +119,11 @@ flowchart TD
   trig -- "by hand" --> done["Done"]
 ```
 
-How a fade runs: a continuous value moves in a straight line from the last
-value any cue set for that parameter (the parameter's default when none
-has) to the new one; it does not start from what the console shows.
+How a fade runs: a continuous value moves in a straight line from what the
+parameter shows when the cue fires to the new one: the last cue value, or a
+console fader, UI slider or MIDI control that took the parameter since,
+whichever the source policy shows. So cue 1 at 100 %, a fader at 50 %, then
+a cue that fades to 0 starts at 50 %, not with a jump back to 100 %.
 Parameters that are choices (play mode, blend mode, effects, fit, folder,
 file, mapping preset) switch when the fade starts. A cue fired during a
 fade starts from where the fade is. Under **Console and Fanous, latest
