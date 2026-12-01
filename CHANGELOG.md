@@ -23,6 +23,8 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Engine: a timecode clock held by an MTC locate goes Freewheel and then Lost, counted from the unplug, when its MIDI
   source is unplugged, and keeps its position until the sender sends again, instead of reading Locked with no source
   (B409) (PR #579)
+- Engine: an output window stays open through a display change that leaves its display's size, scale and refresh rate as
+  they were, such as the main display moving, so the projector no longer blinks (B313) (PR #580)
 - Engine: each command buffer in flight has its own uniform set, so a headless or offscreen tick under GPU load no longer draws with a later tick's uniforms (B314) (PR #537)
 - Tests: the B405 test in `StaleFrameTests` marks the closures its tick thread calls `@Sendable`, which removes three compiler warnings on Swift 6.4 (PR #569)
 - Tests: the slow-reader and quiet-client checks of `ConnectionLimitTests` drive the HTTPS server's deadlines with a virtual clock (`HTTPSServer.uptime`, test-only) instead of real sleeps, so a starved runner can no longer make them fail (PR #565)
