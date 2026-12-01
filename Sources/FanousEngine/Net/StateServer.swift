@@ -93,6 +93,7 @@ public final class StateServer: @unchecked Sendable {
         private let session = Mutex<WebSocketSession?>(nil)
         private let grantedRole = Mutex<Role?>(nil)
         public let clientId = Mutex<String>("")
+        public var logName: String { clientId.withLock { $0 } }
         let subscriptions = Mutex<[UInt32: Subscription]>([:])
         /// B287: this connection's `show.mode` commands run here, in the order sent; an entry off its receive queue, as
         /// entering runs the readiness checks (up to about 12 s). Nothing here waits on the receive queue.

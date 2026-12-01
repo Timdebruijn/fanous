@@ -60,10 +60,13 @@ public protocol StateClient: AnyObject, Sendable {
     /// A welcome or snapshot: outside the send-queue limits for what follows it (`WebSocketSession.send(document:)`).
     func send(document text: String) -> Bool
     func disconnect(reason: String)
+    /// What the log lines about this client name it by (the `hello`'s `clientId`); empty when unknown.
+    var logName: String { get }
 }
 
 extension StateClient {
     public func send(document text: String) -> Bool { send(text: text, droppable: false) }
+    public var logName: String { "" }
 }
 
 public struct CommandResult: Sendable, Equatable {
@@ -386,7 +389,7 @@ public final class StateStore: @unchecked Sendable {
     public func resnapshot(_ client: StateClient, role: Role) {
         send(to: client, setup: {
             // the end of "client lagging", whose start is a warning: show mode writes warnings only (B42)
-            if clients[ObjectIdentifier(client)]?.lagging == true { logger.warning("client caught up; snapshot sent") }
+            if clients[ObjectIdentifier(client)]?.lagging == true { logger.warning("client caught up; snapshot sent", metadata: ["client": "\(client.logName)"]) }
             clients[ObjectIdentifier(client)]?.lagging = false
         }) { Self.snapshotMessage($0, role: role) }
     }
@@ -461,7 +464,7 @@ public final class StateStore: @unchecked Sendable {
     private func deliver(_ text: String, droppable: Bool, to id: ObjectIdentifier) {
         guard let entry = clients[id], !entry.client.send(text: text, droppable: droppable) else { return }
         if droppable {
-            if !entry.lagging { logger.warning("client lagging; live patches dropped") }
+            if !entry.lagging { logger.warning("client lagging; live patches dropped", metadata: ["client": "\(entry.client.logName)"]) }
             clients[id]?.lagging = true
         } else {
             entry.client.disconnect(reason: "cannot keep up with project changes")

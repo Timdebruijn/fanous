@@ -4,7 +4,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { previewReady } from '../lib/outputs';
-  import { ChunkHold, classChanged, latestOnly, otherShape, wantedWidth } from '../lib/preview';
+  import { DescriptionHolds, classChanged, latestOnly, otherShape, wantedWidth } from '../lib/preview';
   import { app, subscribePreview } from '../lib/state.svelte';
 
   // Canvas (or output) preview (DESIGN.md §11.3): WebCodecs H.264 when the browser decodes it, JPEG at 5 fps otherwise.
@@ -49,8 +49,8 @@
     const supportsWebCodecs = 'VideoDecoder' in window && 'EncodedVideoChunk' in window;
     let configured = false;
     let sawKey = false;
-    // a new stream's access units while its decoder is configured (B42); null otherwise
-    let holding: ChunkHold | null = null;
+    // a new stream's access units while its decoder is configured, for the latest description only (B42)
+    const holds = new DescriptionHolds();
     // a subscription refused to JPEG at the encoder limit (B70) is watched until its decoder is configured (B95): 5 s
     // without a drawn frame → JPEG, as when the engine moved it to a new streamer whose VideoToolbox session is slow or
     // fails. Armed by the `sub` reply, re-armed by each frame (again after the engine moves it back to JPEG, B88). A
@@ -158,7 +158,7 @@
             return;
           }
           if (kind !== 1 || payload.length < 9) return;
-          if (holding) holding.push(payload);
+          if (holds.active) holds.push(payload);
           else feed(payload);
         },
         async (description) => {
@@ -166,15 +166,20 @@
           // so they are held and fed to the new one once it is configured; the canvas keeps the last picture meanwhile
           closeDecoder();
           sawKey = false;
-          holding = new ChunkHold();
+          const hold = holds.begin();
+          let latest = false;  // set once this description is the one that builds the decoder
           const config: VideoDecoderConfig = { codec: description.codec, description: description.description, optimizeForLatency: true };
           try {
             const support = await VideoDecoder.isConfigSupported(config);
             if (!support.supported) throw new Error('config not supported');
             if (!run.current()) {
-              holding = null;
+              holds.drop(hold);
               return;  // paused (or fallen back) while the check ran: no decoder for a stopped stream
             }
+            // a newer description arrived during the check: it builds the decoder, with its own config and frames
+            const held = holds.finish(hold);
+            if (held === null) return;
+            latest = true;
             closeDecoder();
             decoder = new VideoDecoder({ output: drawBitmap, error: (e) => void fallbackToJPEG(`decoder: ${e.message}`) });
             decoder.configure(config);
@@ -188,12 +193,10 @@
               canvas.width = description.w;
               canvas.height = description.h;
             }
-            const held = holding?.take() ?? [];
-            holding = null;
             for (const payload of held) feed(payload);
           } catch (error) {
-            holding = null;
-            void fallbackToJPEG(String(error));
+            // a replaced description's failure is not the stream's
+            if (latest || holds.drop(hold)) void fallbackToJPEG(String(error));
           }
         },
         target,

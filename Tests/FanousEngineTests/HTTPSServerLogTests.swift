@@ -53,5 +53,9 @@ struct HTTPSServerLogTests {
         var lines = PeerLines()
         let due = [lines.due("10.0.0.2", now: 100), lines.due("10.0.0.2", now: 159), lines.due("10.0.0.3", now: 159), lines.due("10.0.0.2", now: 160)]
         #expect(due == [true, false, true, true], "the second 10.0.0.2 line within the minute is held; another address is not")
+        // a source cycling addresses within the minute: the table is cleared at its cap instead of growing
+        var cycling = PeerLines()
+        for i in 0..<(PeerLines.cap * 3) { _ = cycling.due("10.1.\(i / 256).\(i % 256)", now: 200) }
+        #expect(cycling.count <= PeerLines.cap)
     }
 }

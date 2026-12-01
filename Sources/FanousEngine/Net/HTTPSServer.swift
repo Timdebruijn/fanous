@@ -537,12 +537,19 @@ extension WebSocketHandshake {
 }
 
 /// One line a minute per peer address (B42): warnings about clients that come and go, such as a console in a reconnect
-/// loop or iPads going to sleep, stay readable.
+/// loop or iPads going to sleep, stay readable. HTTPS and CITP each keep one. At most `cap` addresses: past it the ones
+/// older than a minute go, and when that is not enough (a source cycling addresses) all of them, so an address may get
+/// a second line within the minute rather than the table growing.
 struct PeerLines {
+    static let cap = 256
     private var last: [String: Double] = [:]
+    var count: Int { last.count }
 
     mutating func due(_ peer: String, now: Double = ProcessInfo.processInfo.systemUptime) -> Bool {
-        if last.count > 256 { last = last.filter { now - $0.value < 60 } }
+        if last.count >= Self.cap {
+            last = last.filter { now - $0.value < 60 }
+            if last.count >= Self.cap { last = [:] }
+        }
         guard now - (last[peer] ?? -.infinity) >= 60 else { return false }
         last[peer] = now
         return true

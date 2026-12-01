@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Tim de Bruijn
 // Additional terms under GPLv3 §7 apply: see LICENSE-ADDITIONAL-TERMS.md
 import { describe, expect, it, vi } from 'vitest';
-import { ChunkHold, classChanged, latestOnly, otherShape, previewClass, wantedWidth } from './preview';
+import { ChunkHold, DescriptionHolds, classChanged, latestOnly, otherShape, previewClass, wantedWidth } from './preview';
 
 const resolveIn = (ms: number, stop: () => void) => new Promise<() => void>((r) => setTimeout(() => r(stop), ms));
 
@@ -92,5 +92,28 @@ describe('ChunkHold', () => {
     const hold = new ChunkHold(3);
     for (const [key, n] of [[true, 1], [false, 2], [false, 3], [false, 4], [true, 5], [false, 6]] as const) hold.push(unit(key, n));
     expect(hold.take().map((u) => u[1])).toEqual([5, 6]);
+  });
+});
+
+describe('DescriptionHolds', () => {
+  const unit = (key: boolean, n: number) => new Uint8Array([key ? 1 : 0, n]);
+  it('gives a description that resolves after a newer one nothing, and the newer one only its own frames', () => {
+    const holds = new DescriptionHolds();
+    const first = holds.begin();
+    holds.push(unit(true, 1));  // the first stream's key frame
+    const second = holds.begin();
+    holds.push(unit(true, 2));
+    holds.push(unit(false, 3));
+    expect(holds.finish(first)).toBeNull();  // its check resolved late: it must not build a decoder
+    expect(holds.active).toBe(true);
+    expect(holds.finish(second)?.map((u) => u[1])).toEqual([2, 3]);
+    expect(holds.active).toBe(false);
+  });
+  it('a failure of a replaced description is not the stream\'s', () => {
+    const holds = new DescriptionHolds();
+    const first = holds.begin();
+    const second = holds.begin();
+    expect(holds.drop(first)).toBe(false);
+    expect(holds.drop(second)).toBe(true);
   });
 });

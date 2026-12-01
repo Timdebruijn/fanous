@@ -91,3 +91,39 @@ export class ChunkHold {
     return held;
   }
 }
+
+/** The holds of overlapping stream descriptions (B42: a show-mode entry right after a leave sends two within one
+ * config check): frames go to the latest one only, and a description whose check resolves after a newer one began
+ * gets null from `finish` and must not touch the decoder. */
+export class DescriptionHolds {
+  private latest: ChunkHold | null = null;
+
+  /** A description arrived: its hold, now the latest. */
+  begin(): ChunkHold {
+    this.latest = new ChunkHold();
+    return this.latest;
+  }
+
+  /** A description's decoder is being configured: frames go to `push`, not to a decoder. */
+  get active(): boolean {
+    return this.latest !== null;
+  }
+
+  push(payload: Uint8Array): void {
+    this.latest?.push(payload);
+  }
+
+  /** `hold`'s check is done: its frames, or null when a newer description replaced it. */
+  finish(hold: ChunkHold): Uint8Array[] | null {
+    if (hold !== this.latest) return null;
+    this.latest = null;
+    return hold.take();
+  }
+
+  /** `hold`'s description failed or its stream stopped: true when it was the latest (the failure is the stream's). */
+  drop(hold: ChunkHold): boolean {
+    if (hold !== this.latest) return false;
+    this.latest = null;
+    return true;
+  }
+}
