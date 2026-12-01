@@ -1254,7 +1254,7 @@ struct OutputPassTests {
     }
 
     /// B315: allocations on the tick Freeze engages, printed (no limit: Metal's own first use dominates the first engage in a
-    /// process, 387 before B315 and 38 to 372 after; a repeated engage was 37 before and 28 after). That no texture is made
+    /// process, 387 before B315 and 38 to 372 after; a repeated engage was 37 before and 21 after). That no texture is made
     /// at engage is checked by identity in `freezesOnOneTickShareOneCopyFromThePool`. Release only (`scripts/check-mallocs.sh`).
     @Test(.mallocCounter)
     func mallocCounterFreezeEngage() throws {
