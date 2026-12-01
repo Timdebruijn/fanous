@@ -92,6 +92,25 @@ struct ArtNetMergeTests {
         #expect(state.slots?[0] == 200 && state.lastSource == "10.0.0.2 + 10.0.0.1 (HTP)", "silent 10 s: a new second source")
     }
 
+    /// In a merge mode too, AcCancelMerge counts only from one of the two senders: from a third address nothing changes.
+    /// A merge whose two consoles both stopped stops reading "A + B" at the table's tick after 10 s.
+    @Test func cancelFromAThirdAddressAndAStoppedMerge() {
+        var table = UniverseTable()
+        let a0 = UniverseID(.artnet, 0)
+        var settings = UniverseSettings(for: a0)
+        settings.artnetMerge = .htp
+        table.configure([a0: settings], at: 0)
+        _ = table.apply(artnet: Self.frame([200, 0]), from: "10.0.0.1", at: 0)
+        _ = table.apply(artnet: Self.frame([0, 60]), from: "10.0.0.2", at: 0.1)
+        table.cancelMerge(from: "10.0.0.9", at: 0.2)
+        _ = table.apply(artnet: Self.frame([0, 60]), from: "10.0.0.2", at: 0.3)
+        #expect(table.slots(for: a0)?.prefix(2) == [200, 60] && table.status(for: a0, at: 0.3).source == "10.0.0.1 + 10.0.0.2 (HTP)")
+        table.expire(at: 9.9)
+        #expect(table.status(for: a0, at: 9.9).source == "10.0.0.1 + 10.0.0.2 (HTP)")
+        table.expire(at: 10.2)
+        #expect(table.status(for: a0, at: 10.2).source == "10.0.0.2" && table.artnetMerge(0).merging == false)
+    }
+
     /// ArtPollReply reports a merging port in GoodOutput bit 3 and an LTP port in bit 1 (Art-Net 4 page 29).
     @Test func pollReplyReportsMergingAndLTP() {
         let replies = ArtPollReply.replies(

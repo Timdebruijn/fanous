@@ -345,6 +345,13 @@ public struct ArtNetUniverseState: Sendable, Equatable {
     /// The table's tick: a standby silent for the takeover time leaves, so a universe whose consoles both stopped no
     /// longer reports two senders (`conflict`, the source text).
     mutating func expire(at time: TimeInterval, timeout: TimeInterval) {
+        if mode != .standby {
+            // a merge: a source silent for `mergeHold` leaves at the tick too, so a stopped pair stops reading "A + B"
+            guard senders.count == 2, senders.contains(where: { time - $0.lastSeen > Self.mergeHold }) else { return }
+            senders.removeAll { time - $0.lastSeen > Self.mergeHold }
+            if let first = senders.first { lastSource = first.name }
+            return
+        }
         if dropSilentStandby(at: time, takeover: max(timeout, Self.refreshFloor)) { updateSource() }
     }
 

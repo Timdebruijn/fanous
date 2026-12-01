@@ -834,10 +834,12 @@ three existing modes and their footprints alone.
   ignored and counted. A source silent for 10 s
   (`ArtNetUniverseState.mergeHold`, page 66) is held in the merge, then
   leaves and the other's frame shows alone; the universe's own loss handling
-  starts only when no sender is left. AcCancelMerge in a merge mode follows
-  the specification's letter: the next ArtDmx's sender is the only source,
-  the other is discarded while it keeps sending and is a new second source
-  once it has been silent for 10 s. Source text: "A + B (HTP)", "A + B
+  starts only when no sender is left. AcCancelMerge in a merge mode counts
+  only from one of the two senders, as in `standby` (§6.5): the asker's next
+  ArtDmx makes it the only source, the other is discarded while it keeps
+  sending and is a new second source once it has been silent for 10 s. A
+  source silent for 10 s also leaves at the 0.5 s tick, so a stopped pair
+  stops reading "A + B". Source text: "A + B (HTP)", "A + B
   (LTP)", and "A (B discarded)" after a cancel; `conflict` is false, and no
   warning is logged: two senders are intended. ArtPollReply sets GoodOutput
   bit 3 ("merging") on a port while two senders merge and bit 1 ("merge mode
