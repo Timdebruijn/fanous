@@ -21,6 +21,15 @@ import Testing
     /// How long a test waits for an event: long, since it costs time only when the event never comes.
     static let wait = Duration.seconds(30)
 
+    /// An uptime clock a test moves by hand, for the server's deadlines (`HTTPSServer.uptime`): a check that a connection
+    /// STAYS then holds however long a starved runner keeps the test's own client waiting (measured on this Mac: a client
+    /// paused 2.6 s is cut by a 2 s deadline, so is a quiet client whose pongs are held 2.6 s).
+    final class VirtualClock: Sendable {
+        private let now = Mutex(1000.0)
+        func read() -> Double { now.withLock { $0 } }
+        func set(_ value: Double) { now.withLock { $0 = 1000 + value } }
+    }
+
     /// Set once the server ends a connection (or a client's connection fails).
     final class Watch: Sendable {
         let ended = Mutex(false)
@@ -197,13 +206,16 @@ import Testing
         #expect(watch.received.withLock { $0 } == Self.stored, "cut while the server was busy")
     }
 
-    /// A client that reads a large response slowly, for longer than the deadline in all, gets all of it. Deadline 2 s;
-    /// the reader takes 1 MiB every 100 ms on a thread of its own (about 3.2 s), so a slice must wait 2 s to cut it.
+    /// A client that reads a large response slowly, for longer than the deadline in all, gets all of it. Deadline 2 s on
+    /// the server's virtual clock, which the reader moves by 0.1 s per MiB it has read (10 MiB/s: 3.2 s for 32 MiB), so the
+    /// transfer outlasts the deadline and a slice must wait 20 MiB unread, never a runner's pause, to cut it.
     @Test(.timeLimit(.minutes(1))) func aSlowReaderGetsTheWholeResponse() async throws {
         let size = 32 << 20
         var limits = Self.short
         limits.request = 2
+        let clock = VirtualClock()
         let server = try Self.server(limits: limits) { _ in HTTPResponse(status: 200, body: [UInt8](repeating: 7, count: size)) }
+        server.uptime = { clock.read() }
         defer { server.stop() }
         let reader = try await HTTPSPipeliningTests.start(server)
         defer { reader.cancel() }
@@ -212,11 +224,12 @@ import Testing
             var received = 0
             while received < size, let data = Self.receiveBlocking(reader, maximum: 1 << 20) {
                 received += data.count
-                Thread.sleep(forTimeInterval: 0.1)
+                clock.set(Double(received) / Double(10 << 20))
             }
             return received
         }
         #expect(received >= size, "a slow reader got \(received) of \(size) bytes")
+        #expect(clock.read() - 1000 > limits.request, "the transfer outlasted the deadline")
     }
 
     /// A client that asks for a large response and does not read is closed once the transport stops taking slices
@@ -258,10 +271,14 @@ import Testing
 
     /// A client that says nothing after its hello but answers pings (a browser does, by itself) stays for longer than
     /// the silence limit; one that answers none is closed and its session, with its subscriptions, is gone. Silence
-    /// limit 2 s, a ping every 100 ms: the quiet client survives a 1.9 s delay of its pongs.
+    /// limit 2 s and a ping every 0.1 s on the server's virtual clock, which the test moves 0.15 s per ping the quiet
+    /// client has received (a step above the ping interval, so that rounding cannot hold a ping back): no pause of a
+    /// starved runner is silence, and the quiet client has been silent but for its pongs for 4.5 s of virtual time.
     @Test func aQuietClientStaysAndADeadOneIsClosed() async throws {
         let (server, stateServer) = try HTTPSPipeliningTests.stateServer()
         server.limits = HTTPSServer.Limits(hello: 2, ping: 0.1, silent: 2, tick: 0.05)
+        let clock = VirtualClock()
+        server.uptime = { clock.read() }
         defer { server.stop() }
         let quiet = try await HTTPSPipeliningTests.start(server)
         let dead = try Self.connect(server)
@@ -273,10 +290,18 @@ import Testing
         dead.send(content: hello, completion: .idempotent)
         #expect(await waitUntil(Self.wait) { stateServer.store.clientCount == 2 })
 
+        // one step = 0.15 s of virtual time and the ping it brings; the quiet client's pong is sent in the callback that
+        // counts the ping, so at most one pong is ever outstanding
+        var steps = 0
+        while steps < 30 {
+            let pings = quietWatch.pings.withLock { $0 }
+            steps += 1
+            clock.set(Double(steps) * 0.15)
+            guard await waitUntil(Self.wait, { quietWatch.pings.withLock { $0 } > pings }) else { break }
+        }
+        #expect(steps == 30, "30 pings, one per 0.15 s: the quiet client was pinged for 4.5 s, past the 2 s limit")
         #expect(await waitUntil(Self.wait) { deadWatch.hasEnded }, "a client that answers no ping is closed")
         #expect(await waitUntil(Self.wait) { stateServer.store.clientCount == 1 })
-        // 30 pings at one per 100 ms: the quiet client has been silent but for its pongs for 3 s, past the limit
-        #expect(await waitUntil(Self.wait) { quietWatch.pings.withLock { $0 } >= 30 })
         #expect(!quietWatch.hasEnded)
         #expect(stateServer.store.clientCount == 1)
     }
