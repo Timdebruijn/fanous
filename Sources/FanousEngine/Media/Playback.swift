@@ -170,7 +170,7 @@ public final class LayerPlayback: @unchecked Sendable {
     /// still reads the held picture. Outside a drain the pop loop keeps the shown slot (`currentShown`), so there
     /// `holdFrame` is the slot itself. After a seek lands, `held` keeps the old picture (one ProRes frame, about 8 MB
     /// at 1080p 4:2:2) until the next drain or the playback's end.
-    private let held: DecodedFrame
+    let held: DecodedFrame
     /// The mixer channel this playback's decoder fills (movies with an audio track only).
     public var audioChannel: LayerAudioChannel? { decoder?.audioChannel }
 
@@ -225,8 +225,10 @@ public final class LayerPlayback: @unchecked Sendable {
         return !(ring?.isEmpty ?? true)
     }
 
-    /// The frame to draw for media frame `index` (compositor thread).
-    func frame(at index: Int, direction: Int) -> DecodedFrame? {
+    /// The frame to draw for media frame `index` (compositor thread). `tick`: the compositor tick that draws it;
+    /// `finished`: every tick before this one has completed on the GPU (B405). The defaults (a caller that draws nothing
+    /// concurrently) free pictures as soon as the selection lets go of them.
+    func frame(at index: Int, direction: Int, tick: Int = 0, finished: Int = .max) -> DecodedFrame? {
         if let still { return still }
         if let live {
             let latest = live.latestFrame  // once: the fields below are one frame's
@@ -236,19 +238,20 @@ public final class LayerPlayback: @unchecked Sendable {
             liveFrame.bottomUp = latest?.bottomUp ?? false
             return latest == nil ? nil : liveFrame
         }
-        return select(index: index, direction: direction)
+        return select(index: index, direction: direction, tick: tick, finished: finished)
     }
 
-    /// Picks the ring frame for `index`, releasing frames that are no longer
-    /// needed. The previously shown frame is kept one tick for the GPU.
-    private func select(index: Int, direction: Int) -> DecodedFrame? {
+    /// Picks the ring frame for `index`, releasing frames that are no longer needed: a picture goes back to the decode
+    /// thread only once the command buffer of the last tick that drew it has completed (B405), and the pop loop keeps last
+    /// tick's shown frame and the one shown before it.
+    private func select(index: Int, direction: Int, tick: Int, finished: Int) -> DecodedFrame? {
         guard let ring else { return nil }
         var freed = false
         defer { if freed { decoder?.nudge() } }  // a slot is free again: the decode thread may be asleep on a full ring
         let n = frameCount
         func behind(_ f: Int) -> Int { direction > 0 ? (index - f + n) % n : (f - index + n) % n }
         while ring.count > 1, let head = ring.peek(0), let next = ring.peek(1) {
-            if head.frameIndex == previousShown || head.frameIndex == currentShown { break }
+            if head.frameIndex == previousShown || head.frameIndex == currentShown || head.drawnAt >= finished { break }
             // the next frame is as close or closer, or the head is behind the clock: after a bounce's turn the old leg's last
             // frames sit in front of the new leg's (B293). A frame ahead reads as `count - k` behind, so the second test is
             // sure only for clips longer than `2 * capacity + 2` frames; a shorter clip may pop a head that was ahead, which
@@ -261,7 +264,10 @@ public final class LayerPlayback: @unchecked Sendable {
                 break
             }
         }
-        guard ring.count > 0 else { return holdFrame }
+        guard ring.count > 0 else {
+            holdFrame?.drawnAt = tick
+            return holdFrame
+        }
         var best: DecodedFrame?  // the whole ring: with frames decoded ahead the clock's frame can be anywhere in it (B372)
         for i in 0..<ring.count {
             guard let f = ring.peek(i) else { break }
@@ -273,9 +279,14 @@ public final class LayerPlayback: @unchecked Sendable {
         // frame) and let the thread restart at the request now instead of `capacity + 2` frames later
         guard let best, behind(best.frameIndex) < ring.capacity + 2, behind(best.frameIndex) == 0 || ring.count < ring.capacity else {
             if holdFrame == nil, let best { (holdFrame, holdFrameIndex) = (best, best.frameIndex) }  // never shown (held invisible): better a stale picture than none until the seek lands
-            if let holdFrame, holdFrame !== held { held.exchange(with: holdFrame); self.holdFrame = held }  // the slot is freed below (B386)
-            freed = true
-            ring.drain()
+            // B405: the drain hands the ring's pictures but the held one, and `held`'s old one, to the decode thread; while a
+            // command buffer may still read one of them the layer holds and the ring stays as it is, until the GPU is done
+            if drainable(keeping: holdFrame, ring: ring, finished: finished) {
+                if let holdFrame, holdFrame !== held { held.exchange(with: holdFrame); self.holdFrame = held }  // the slot is freed below (B386)
+                freed = true
+                ring.drain()
+            }
+            holdFrame?.drawnAt = tick
             return holdFrame
         }
         if best.frameIndex != currentShown {
@@ -284,7 +295,18 @@ public final class LayerPlayback: @unchecked Sendable {
         }
         holdFrame = best
         holdFrameIndex = best.frameIndex
+        best.drawnAt = tick
         return best
+    }
+
+    /// No command buffer may still read a picture that a drain keeping `kept` would hand to the decode thread (B405): the
+    /// ring's other frames, and `held`'s old picture when `kept` is a slot that exchanges with it.
+    private func drainable(keeping kept: DecodedFrame?, ring: FrameRing, finished: Int) -> Bool {
+        if kept !== held, held.drawnAt >= finished { return false }
+        for i in 0..<ring.count {
+            if let f = ring.peek(i), f !== kept, f.drawnAt >= finished { return false }
+        }
+        return true
     }
 
     /// Lets go of the audio channel (compositor at retire, loader at stop): silence, no producer. Only the first call

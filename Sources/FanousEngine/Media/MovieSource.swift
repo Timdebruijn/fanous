@@ -62,6 +62,9 @@ public final class DecodedFrame {
     var metalTextures: (CVMetalTexture?, CVMetalTexture?, CVMetalTexture?) = (nil, nil, nil)
     /// Row 0 is the bottom of the picture (Syphon surfaces); sampled flipped, see `Compositor.uvRect`.
     public var bottomUp = false
+    /// The compositor tick that last drew this picture, `Int.min` for none: the playback hands it to the decode thread
+    /// only once that tick's command buffer has completed (B405). Goes with the picture in `exchange`.
+    var drawnAt = Int.min
 
     public init(poolIndex: Int) { self.poolIndex = poolIndex }
 
@@ -73,6 +76,7 @@ public final class DecodedFrame {
         pixelBuffer = nil
         metalTextures = (nil, nil, nil)
         bottomUp = false
+        drawnAt = .min
     }
 
     /// Exchanges pictures with another frame, pool slot included (B386): the held frame takes a drained slot's picture
@@ -89,6 +93,7 @@ public final class DecodedFrame {
         swap(&pixelBuffer, &other.pixelBuffer)
         swap(&metalTextures, &other.metalTextures)
         swap(&bottomUp, &other.bottomUp)
+        swap(&drawnAt, &other.drawnAt)
     }
 }
 

@@ -19,6 +19,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Tests (B378): `UDPFlowTests` drives the flow idle time and the OSC rate limit without real waits, about 30 s to 4 s (PR #541)
 - Tests (B379): `AudioTests` and `MovieWriterTests` run on the hosted CI runner (PR #542)
 - Engine: `HTTPSServer.boundPort` is an atomic and `AudioMixer.keepRunning` is guarded, two data races the thread sanitizer reported (PR #548)
+- Engine: a movie picture goes back to its decoder only once the GPU has read it, also when the GPU runs several ticks behind (B405) (PR #539)
 - Web: vite 8.3.8 → 8.4.0 (rolldown 1.3.4); same bundle size, smaller source map (PR #505)
 - Engine: a layer's file stays marked until its first frames decode, and while one decode call runs past a second, so a file that stops the engine there twice is listed as unreadable (B440) (PR #522)
 - Engine: at most 8 preview streamers of either codec (the canvas one counted); past it a new target and size shares the nearest stream of its target or its canvas, else is refused with `tooManyStreams` (B301) (PR #520)

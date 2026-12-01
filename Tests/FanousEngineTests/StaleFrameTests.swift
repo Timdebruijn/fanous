@@ -5,6 +5,7 @@
 import FanousCore
 import Foundation
 import Metal
+import Synchronization
 import Testing
 
 @testable import FanousEngine
@@ -22,7 +23,7 @@ struct StaleFrameTests {
         let metrics = MetricsRing(capacity: 4096)
         let playback: LayerPlayback
         private let parameters: TripleBuffer<ParameterSnapshotSlot>
-        private var ticks = 0
+        var ticks = 0
         private var sequence: UInt64 = 0
 
         /// A 20-frame 25 fps movie on a 25 fps compositor, playing in `mode`; the decode thread is not started yet.
@@ -230,6 +231,67 @@ struct StaleFrameTests {
         #expect(rig.stale == 0)
         #expect(rig.layer.staleFrames.load(ordering: .relaxed) == 0)
         #expect(rig.misses == 0)
+    }
+
+    /// One synchronous tick for a test that ticks from a thread of its own (the compositor thread may block in its wait for
+    /// the GPU); never at the same time as `tick`.
+    func tickNow(_ rig: Rig) { rig.compositor.tick(target: 3600 + Double(rig.ticks) / 25, drawable: nil); rig.ticks += 1 }
+
+    final class Drawn: @unchecked Sendable {
+        var pictures: [(texture: any MTLTexture, frame: Int)] = []
+        let stage = Atomic<Int>(0)
+    }
+
+    // B405: a picture a tick drew stays the playback's (in a ring slot or its held frame) until that tick's command buffer
+    // has completed; the decode thread gets it only then. The GPU is held by a command buffer that waits for an event on
+    // the compositor's queue; the layer seeks, lands, and seeks again (the held frame drawn on the first tick, its old
+    // picture handed to a slot by the second drain, two ticks later). The ticks run on a thread of their own: the third
+    // may wait for the GPU after its selection, however many command buffers the compositor keeps in flight. Before: a
+    // drain freed pictures two ticks after their last draw whatever the GPU, and the decode thread refilled them
+    @Test func aPictureTheGPUHasNotReadIsNotHandedToTheDecoder() async throws {
+        let rig = try await Rig(mode: .loopForward, frames: 100, drawn: true)
+        rig.decoder.start(name: "test.decode")
+        rig.decoder.request(frame: 0, direction: 1)
+        defer { rig.decoder.stop() }
+        for _ in 0..<10 { await rig.tick() }
+        let context = rig.compositor.context
+        let gate = try #require(context.device.makeSharedEvent())
+        let hold = try #require(context.queue.makeCommandBuffer())
+        hold.encodeWaitForEvent(gate, value: 1)
+        hold.commit()
+        defer { gate.signaledValue = 1 }
+        let drawn = Drawn()
+        nonisolated(unsafe) let unsafeRig = rig
+        let tickNow = { self.tickNow(unsafeRig) }
+        func ringFull() -> Bool { unsafeRig.ring.count == unsafeRig.ring.capacity }
+        Thread {
+            for (t, position) in [(0, 60.0), (1, nil), (2, 20.0)] {
+                if let position { unsafeRig.playback.clock.position = position }
+                drawn.stage.store(t + 1, ordering: .releasing)
+                tickNow()  // the third may wait here for the GPU
+                if t < 2, let held = unsafeRig.playback.holdFrame, let texture = held.texture0 { drawn.pictures.append((texture, held.frameIndex)) }
+                let until = Date().addingTimeInterval(0.3)
+                while !ringFull() && Date() < until { Thread.sleep(forTimeInterval: 0.005) }  // the decode thread took every slot it got
+            }
+            drawn.stage.store(4, ordering: .releasing)
+        }.start()
+        #expect(await waitUntil(.seconds(3)) { drawn.stage.load(ordering: .acquiring) >= 3 })
+        // the third tick's drain, and the decode thread's refill after it. The windows here are fixed (300 ms): on a loaded Mac
+        // the decoder may not refill in time, and then the old code passes too (a false pass of the old code, not a flake
+        // of the new)
+        _ = await waitUntil(.milliseconds(300)) { false }
+        #expect(hold.status != .completed, "the GPU was held throughout")
+        // a texture still carries the frame it was drawn with: VideoToolbox reuses the surfaces of its pool (and the texture
+        // cache their textures), so a picture handed back can return as the same texture with another frame in it
+        let pictures = rig.ring.slots + [rig.playback.held]
+        let rewritten = drawn.pictures.filter { d in !pictures.contains { $0.texture0 === d.texture && $0.frameIndex == d.frame } }.map(\.frame)
+        #expect(drawn.pictures.count == 2)
+        #expect(rewritten.isEmpty, "pictures of frames \(rewritten) drawn while the GPU was held went back to the decode thread")
+        gate.signaledValue = 1
+        await hold.completed()
+        #expect(await waitUntil(.seconds(3)) { drawn.stage.load(ordering: .acquiring) == 4 })
+        for _ in 0..<12 { await rig.tick() }
+        #expect(rig.shown == rig.clockFrame, "the layer caught up once the GPU was done")
     }
 
     final class Live: LiveTextureSource, @unchecked Sendable {
