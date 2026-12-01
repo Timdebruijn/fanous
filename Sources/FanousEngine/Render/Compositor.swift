@@ -38,14 +38,16 @@ public final class Compositor: @unchecked Sendable {
     private let timecodeOffsetsBox = Mutex(TimecodeOffsets(project: 0, layers: [:]))
     private var tickTimecodeOffsets = TimecodeOffsets(project: 0, layers: [:])
     /// Output regions of the master display (DESIGN.md §9): nil = the whole drawable shows the canvas.
-    /// Replaced as one reference by Control while the tick runs (`OutputCoordinator`, writers on the main actor): one
-    /// locked read per tick, before its preview tap, so the tick holds its own reference while a writer drops the old
-    /// set's last one; holds, preview and output pass use that set, and a swap takes effect on the next tick (B110).
+    /// Replaced as one reference by Control while the tick runs (`OutputCoordinator`, writers on the main actor): taken
+    /// once per tick, before its preview tap, so the tick holds its own reference while a writer drops the old set's last
+    /// one; holds, preview and output pass use that set, and a swap takes effect on the next tick (B110). The tick only
+    /// tries the lock and on a busy one draws the set it took last (B309).
     public var outputSet: OutputSet? {
         get { outputSetLock.withLock { $0 } }
-        set { outputSetLock.withLock { $0 = newValue } }
+        set { _ = outputSetLock.withLock { old in defer { old = newValue }; return old } }  // the old set is freed after the unlock, not under it
     }
-    private let outputSetLock = Mutex<OutputSet?>(nil)
+    let outputSetLock = Mutex<OutputSet?>(nil)  // internal: a test holds it (B309)
+    private var tickOutputSet: OutputSet?
     /// Engine only: with nothing consuming the canvas (no drawable, preview, Syphon client or CITP stream) a tick
     /// still runs hand-off, clocks, audio and decoder requests, but encodes no GPU work. Off by default (tests read back).
     nonisolated(unsafe) public var skipsIdleWork = false
@@ -539,7 +541,8 @@ public final class Compositor: @unchecked Sendable {
         }
         tickIndex = reuse ? (canvasIndex + 2) % 3 : canvasIndex
         let canvas = targets[0].textures[tickIndex]
-        let set = outputSet  // one locked read (B110): Control swaps it from the main actor without stopping the tick
+        outputSetLock.withLockIfAvailable { tickOutputSet = $0 }  // busy: the set taken last (B110, B309)
+        let set = tickOutputSet
         let outputTarget = drawable?.texture ?? offscreenOutput
         canvasPublished?(canvas, commandBuffer)
         // the hold before the tap: on the engage tick the preview of an output on this display shows the frame just held

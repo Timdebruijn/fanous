@@ -1364,6 +1364,46 @@ struct OutputPassTests {
         #expect(rig.tick(.normal, master: 1, layer: 1) == 200, "5 s after: it ran out")
     }
 
+    /// B309: a tick never waits on a lock Control holds (the output set, the test pattern leases, the edit overlay, the set's
+    /// `previous`): it draws what it read last. Before, each was a blocking `withLock` per tick, so a writer that held one
+    /// (an edit freeing a set's buffers, a lease growing its dictionary) stalled the projector.
+    @MainActor @Test func aTickNeverWaitsOnControlsLocks() throws {
+        let rig = try Rig(nil, value: 200)
+        let overlay = EditOverlay(device: rig.context.device), leases = PatternLeases()
+        overlay.lease(1, on: true, selected: nil, config: Self.overlayConfig(), at: 3600)
+        leases.lease([(1, .white)], at: 3600)
+        let set = OutputSet(plans: [try rig.compile(Self.overlayConfig(), overlay: overlay, patterns: leases)])
+        rig.compositor.outputSet = set
+        func drawn() -> (pattern: Int, line: Int) {
+            let image = rig.compositor.readbackOutput().bgra
+            return (Int(image[(100 * Self.width + 100) * 4 + 1]), Int(image[(90 * Self.width + 158) * 4 + 1]))
+        }
+        _ = rig.tick(.normal, master: 1, layer: 1)
+        #expect(drawn() == (255, 0), "the white lease over the content, the overlay's black edge at x = 158")
+        let compositor = rig.compositor
+        let locked = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        Thread {
+            compositor.outputSetLock.withLock { _ in
+                leases.entries.withLock { _ in
+                    overlay.entries.withLock { _ in
+                        set.previous.withLock { _ in
+                            locked.signal()
+                            _ = release.wait(timeout: .now() + 2)
+                        }
+                    }
+                }
+            }
+        }.start()
+        locked.wait()
+        let start = ContinuousClock.now
+        _ = rig.tick(.normal, master: 1, layer: 1)
+        let waited = ContinuousClock.now - start
+        release.signal()
+        print("a tick with Control's output locks held: \(waited)")
+        #expect(waited < .milliseconds(500), "the tick waited \(waited) on a held lock")
+        #expect(drawn() == (255, 0), "the pattern and lines read last")
+    }
+
     /// The keystone moves the lines with the mapping and they are extruded after it: still 2 px where it halves the picture.
     @MainActor @Test func theOverlayFollowsTheKeystoneAndKeepsItsWidth() throws {
         let rig = try Rig(nil, value: 200)

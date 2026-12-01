@@ -101,6 +101,10 @@ public final class OutputPlan: @unchecked Sendable {
     nonisolated(unsafe) var held: [Int: MTLTexture] = [:]
     /// The Master intensity `held` was drawn with (the canvas carries it); same thread as `held`.
     nonisolated(unsafe) var heldMaster: Float = 1
+    /// The lease pattern and overlay lines this plan read last, drawn again while Control holds their lock (B309); same
+    /// thread as `held`.
+    nonisolated(unsafe) var leased: TestPattern = .off
+    nonisolated(unsafe) var overlayLines: EditOverlay.Lines?
 
     init(
         id: Int, index: Int, region: MTLRegion, intensity: Float, testPattern: TestPattern, color: SIMD4<Float>, blendMap: MTLTexture?, warpField: MTLTexture?,
@@ -135,6 +139,8 @@ public final class OutputSet: @unchecked Sendable {
     /// The set this one replaces, whose Freeze holds its plans take over (`OutputPass.adopt`, B111); the thread that
     /// renders this set takes and clears it. Pass `holdSource` of the replaced set, so the chain stays one set long.
     let previous: Mutex<OutputSet?>
+    /// `previous` was taken (`OutputPass.adopt`): the thread that renders this set locks it once, not every frame (B309).
+    nonisolated(unsafe) var adopted = false
     public init(plans: [OutputPlan], previous: OutputSet? = nil) {
         self.plans = plans
         self.previous = Mutex(previous)
@@ -442,6 +448,8 @@ enum OutputPass {
     /// and presets sample at their sizes (a canvas resize blanks the outputs anyway, B59; otherwise it holds afresh); then the
     /// replaced set is released. Not on MainActor: `held` is written by the render thread while the edit runs.
     static func adopt(_ set: OutputSet, canvas: (Int) -> MTLTexture?, outputs: [OutputParameters]) {
+        guard !set.adopted else { return }
+        set.adopted = true
         guard let previous = set.previous.withLock({ p -> OutputSet? in
             defer { p = nil }
             return p
@@ -495,13 +503,16 @@ enum OutputPass {
             let warps: UInt32 = (geometry.warpField != nil ? 1 : 0) | (old.warpField != nil ? 16 : 0)
             // the edit overlay's lines belong to the edited mapping: not while a preset shows or a morph from or into one runs,
             // nor in raw (§9.10 item 4)
-            let overlay = !fixture.raw && plan.presets[Int(shown)] == nil && plan.presets[Int(from)] == nil ? plan.overlay?.lines(plan.id, at: now) : nil
+            let edited = !fixture.raw && plan.presets[Int(shown)] == nil && plan.presets[Int(from)] == nil
+            if edited, let read = plan.overlay?.linesIfAvailable(plan.id, at: now) { plan.overlayLines = read }  // busy (B309): the lines read last
+            let overlay = edited ? plan.overlayLines : nil
             let region = plan.region
             encoder.setViewport(MTLViewport(originX: Double(region.origin.x), originY: Double(region.origin.y), width: Double(region.size.width), height: Double(region.size.height), znear: 0, zfar: 1))
             encoder.setScissorRect(MTLScissorRect(x: region.origin.x, y: region.origin.y, width: region.size.width, height: region.size.height))
             // the Master's pattern, else the console's (Output ch 4), else the wall wizard's or seam check's lease (B102), else
             // the output's own
-            let leased = plan.patterns?.pattern(plan.id, at: now) ?? .off
+            if let read = plan.patterns?.patternIfAvailable(plan.id, at: now) { plan.leased = read }  // busy (B309): the pattern read last
+            let leased = plan.leased
             let pattern = masterPattern != .off ? masterPattern : fixture.testPattern != .off ? fixture.testPattern : leased != .off ? leased : plan.testPattern
             let level = fixture.control == .blackout ? 0 : plan.intensity * fixture.intensity
             // the Master once (B100): a pattern takes it here; the canvas already carries it (each layer is drawn with it, as

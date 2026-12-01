@@ -96,7 +96,7 @@ final class SecondaryDriver: @unchecked Sendable {
 public final class PatternLeases: Sendable {
     /// A lease runs this long after its last renewal (the UI renews every 2 s); the render threads stop drawing it then.
     static let lease: Double = 5
-    private let entries = Mutex<[Int: (pattern: TestPattern, until: Double)]>([:])
+    let entries = Mutex<[Int: (pattern: TestPattern, until: Double)]>([:])  // internal: a test holds it (B309)
 
     /// `output.pattern`: each output's lease starts or renews until `now` + 5 s with its pattern; off ends it.
     func lease(_ patterns: [(id: Int, pattern: TestPattern)], at now: Double) {
@@ -108,9 +108,14 @@ public final class PatternLeases: Sendable {
     /// Show mode and show lock end every lease at once.
     func endAll() { entries.withLock { $0.removeAll() } }
 
-    /// Output `id`'s pattern at `now` (host time) while its lease runs, else off. Allocates nothing (render threads).
+    /// Output `id`'s pattern at `now` (host time) while its lease runs, else off (`live.outputs`).
     func pattern(_ id: Int, at now: Double) -> TestPattern {
         entries.withLock { $0[id].flatMap { now < $0.until ? $0.pattern : nil } ?? .off }
+    }
+
+    /// `pattern` for the render threads, which never wait (B309): nil while Control holds the lock. Allocates nothing.
+    func patternIfAvailable(_ id: Int, at now: Double) -> TestPattern? {
+        entries.withLockIfAvailable { $0[id].flatMap { now < $0.until ? $0.pattern : nil } ?? .off }
     }
 }
 

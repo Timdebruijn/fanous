@@ -52,13 +52,13 @@ public final class EditOverlay: @unchecked Sendable {
         let buffer: MTLBuffer
         let count: Int
     }
-    private struct Entry: @unchecked Sendable {
+    struct Entry: @unchecked Sendable {
         var until: Double
         var selected: OverlaySelection?
         var lines: Lines?
     }
     private let device: MTLDevice
-    private let entries = Mutex<[Int: Entry]>([:])
+    let entries = Mutex<[Int: Entry]>([:])  // internal: a test holds it (B309)
 
     init(device: MTLDevice) { self.device = device }
 
@@ -87,9 +87,15 @@ public final class EditOverlay: @unchecked Sendable {
     /// Show mode and show lock end every lease at once.
     @MainActor func endAll() { entries.withLock { $0.removeAll() } }
 
-    /// What output `id` draws at `now` (host time): its lines while its lease runs. Allocates nothing (render threads).
+    /// What output `id` draws at `now` (host time): its lines while its lease runs.
     func lines(_ id: Int, at now: Double) -> Lines? {
         entries.withLock { $0[id].flatMap { now < $0.until ? $0.lines : nil } }
+    }
+
+    /// `lines` for the render threads, which never wait (B309): nil (the outer optional) while the main actor holds the
+    /// lock. Allocates nothing.
+    func linesIfAvailable(_ id: Int, at now: Double) -> Lines?? {
+        entries.withLockIfAvailable { $0[id].flatMap { now < $0.until ? $0.lines : nil } }
     }
 
     /// A lease runs for output `id` at `now` (`live.outputs`).
