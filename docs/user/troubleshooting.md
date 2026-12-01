@@ -143,6 +143,10 @@ silent ([the limits](reference/files-and-ports.md)). What the log says:
   removed the partial copy from `_incoming/`. In the Media screen's upload
   list the file reads "failed", with the browser's error ("Failed to fetch"
   in Chrome, "Load failed" in Safari). Upload it again over a better link.
+- "removed an upload no ingest job holds" (a notice at start, with the
+  `file`): the engine stopped or crashed while that file was uploading, so
+  its partial copy was left in `_incoming/`; the start removed it. Upload the
+  file again.
 
 ## The iPad warns about the certificate
 
