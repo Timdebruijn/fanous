@@ -21,7 +21,7 @@ public struct MachineSettings: Codable, Sendable, Equatable {
     public var oscFeedback: OSCFeedbackTarget?
     /// Multi-server sync interface, port and target (DESIGN.md §23.2); `sync.set` or the file. nil = defaults.
     public var sync: SyncSettings?
-    /// The A/V offset (B406); edited in the file, read at start. nil = 0.
+    /// The output device (B4) and the A/V offset (B406); `audio.set` or the file. nil = the system default and 0.
     public var audio: AudioOutputSettings?
 
     /// Fields that could not be read, with the reason; never written back.
@@ -153,6 +153,18 @@ public final class RoleAuth: @unchecked Sendable {
         }
         logger.info("sync settings set", metadata: ["interface": "\(sync.interface)", "port": "\(sync.port)", "target": "\(sync.target)"])
         return sync
+    }
+
+    /// Stores the given audio members (`audio.set`, DESIGN.md §12.1: `device`, a UID or null for the system default,
+    /// and `offsetMs`); the others keep the file's values. Returns the merged settings, to apply live.
+    public func setAudio(_ members: [String: JSONValue]) throws -> AudioOutputSettings {
+        var audio = AudioOutputSettings()
+        try rewrite("audio", members) { settings, object in
+            audio = (try? JSONValue.object(object).decoded(as: AudioOutputSettings.self)) ?? AudioOutputSettings()
+            settings.audio = audio
+        }
+        logger.info("audio settings set", metadata: ["device": "\(audio.device ?? "system default")", "offsetMs": "\(audio.offsetMs)"])
+        return audio
     }
 
     struct UnreadableSettings: Error, CustomStringConvertible, Equatable {

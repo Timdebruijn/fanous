@@ -367,13 +367,16 @@ several layers), or a slow volume for the library.
 
 ## No sound
 
-Audio plays on the Mac's default output device in one stereo mix
-([Media library](media-library.md#audio)). System Settings › Sound ›
-Output: the right device; a replugged HDMI display can switch it. The
+Audio plays in one stereo mix on the device chosen on Outputs › Audio, or
+the Mac's default output ([Media library](media-library.md#audio)). A red
+"Not connected" there: the chosen device is unplugged, and nothing plays
+until it is back or another is chosen. With System default: System
+Settings › Sound › Output, the right device; a replugged HDMI display can
+switch it. The
 layer's audio channels on the console (volume, mute); audio plays only at
 100 % speed forward. System › Live metrics › audio counts underruns. Sound
-late or early against a display that delays the picture: set
-`audio.offsetMs` in `settings.json` ([Media library](media-library.md#audio)).
+late or early against a display that delays the picture: set the Offset on
+Outputs › Audio ([Media library](media-library.md#audio)).
 A yellow **Warning** on the layer's row with "plays without sound: …" in
 its Media column: the movie's audio track is one the engine does not read;
 the picture plays ([Media library](media-library.md#audio)).

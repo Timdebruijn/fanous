@@ -11,6 +11,8 @@ public enum AudioError: Error, CustomStringConvertible {
     case unsupportedFormat(FourCharCode)
     case sampleRate(Double)
     case converter(OSStatus)
+    /// settings.json `audio.device` names an output device that is not connected: the engine plays nowhere (B4).
+    case outputDeviceMissing(String)
 
     public var description: String {
         switch self {
@@ -18,6 +20,7 @@ public enum AudioError: Error, CustomStringConvertible {
         case .unsupportedFormat(let f): "unsupported audio format \(fourCCString(f).trimmingCharacters(in: .whitespaces))"
         case .sampleRate(let rate): rate.isFinite ? "audio sample rate \(String(format: "%.10g", rate)) Hz outside 1 Hz–768 kHz" : "invalid audio sample rate"
         case .converter(let s): "AudioConverter error \(s)"
+        case .outputDeviceMissing(let uid): "the chosen output device is not connected (UID \(uid)); playing nowhere"
         }
     }
 }

@@ -241,7 +241,7 @@ Fanous/
 │   │   ├── Media/           sources: ProRes, HAP, still; frame rings; layer decoders, playback; live catalog
 │   │   ├── Capture/         camera/capture-card and screen inputs
 │   │   ├── Syphon/          Syphon input and the canvas output
-│   │   ├── Audio/           per-layer PCM rings, mixer source node (output device selection: not built, B4)
+│   │   ├── Audio/           per-layer PCM rings, mixer source node, output device by UID (B4)
 │   │   ├── DMX/             DMX store: universe table, one resolver per fixture
 │   │   ├── Net/             Art-Net/sACN/OSC/CITP transports; HTTPS+WSS server; state server
 │   │   ├── Sync/            multi-server sync: sender, receiver, slave clock (ADR-0021)
@@ -3594,8 +3594,9 @@ groundwork and small engine pieces first):
   supported), run by `AVAudioEngine` with a single `AVAudioSourceNode` whose
   real-time render callback mixes all layers' PCM rings: `out += ring.pull()
   × volume × pan`. Per-layer output pair selection (channels 1-2, 3-4, …) is
-  a project setting. Neither is built (B4, B76); their settings are designed
-  as the Outputs screen's Audio tab in §12.1 (2026-11-02).
+  a project setting. The device is built (B4, 2026-12-01: settings.json
+  `audio.device`, `audio.set`, the Outputs screen's Audio tab); the pairs are
+  not (B76). Both are designed as the Audio tab in §12.1 (2026-11-02).
 - Each layer's decoder fills its PCM ring (48 kHz float, 250 ms) from the
   movie's audio track, positioned by the layer clock. Audio plays only when
   `speed == 100 %` and direction is forward; otherwise the ring is muted
@@ -3619,7 +3620,8 @@ groundwork and small engine pieces first):
   speakers; 0 for a property a device does not have); a stamp without a
   host time reads the clock at the callback plus that latency (the open log
   names which of the two the callbacks used). The machine's A/V offset
-  (settings.json `audio.offsetMs`, read at start, §12.1) moves that read
+  (settings.json `audio.offsetMs`, read at start and set live by
+  `audio.set`, which lands every playing layer on the clock, §12.1) moves that read
   earlier by the offset. Each callback publishes how far ahead of now it
   read (its lead, about 28 ms on MacBook Pro speakers, negative for an
   offset above the latency), and the decoder reads its clock as far ahead,
@@ -4574,11 +4576,50 @@ under another uid.
   speakers. The status bar's audio item (§12) then reads it in yellow, and a
   readiness item "Audio device connected" fails while a layer has audio. Like
   the capture items, it blocks show mode until acknowledged.
+  Built 2026-12-01 (B4): the setting, `audio.set` (applied live: the mixer
+  builds a new `AVAudioEngine` and sets the device on its output unit before
+  the graph is connected; nil builds one that follows the system default),
+  `live.audio.outputs` (with a `default` flag, read with the input list when
+  CoreAudio says a device or the default output changed) and
+  `live.audio.output`, whose `state` is `default`, `connected` or `missing`
+  and whose `error` is why the last open failed. The Audio tab has Device and
+  Offset and the state line. Differences from the above: the readiness item
+  `audiodevice` fails whenever the chosen device is missing, whether a layer
+  has audio or not, and there is no status bar audio item yet; a missing
+  device is logged at start, and the mixer tries again at the next channel
+  start (a cue), or when CoreAudio's device list changes while a layer plays
+  or show mode holds the output, without logging the same error twice. An
+  offset change or a device rebuild moves the heard time, so every channel
+  lands on the clock at its next pull (`realign()`). An `audio.set` that
+  names a device always builds the output again, and an engine kept across an
+  idle stop is built again when the UID resolves to another CoreAudio id
+  than its output unit holds (a replugged device). The readiness item and
+  `live.audio.output.state` read the cached device list. An open output
+  whose `AVAudioEngine` stopped by itself (its device unplugged, the default
+  switched, another sample rate or channel count: B279), or that had render
+  callbacks since its start but none since the watchdog's last look at least
+  0.5 s before, is closed, built anew, realigned and opened again by the
+  mixer's 1 s watchdog, whatever the order of CoreAudio's notice and the
+  engine's own stop: on the chosen device when it is there, else on the
+  default; the log says `audio output restarted` with the reason (`stopped`
+  or `stalled`, once per reason a minute). A restart whose start fails is
+  tried again at every look, once a second, while a layer plays or show mode
+  holds the output (`audio output unavailable` once per distinct error); with
+  nothing to play the watchdog ends and the next activation, device change or
+  `audio.set` starts again. A start that never gets a callback is left open
+  and not judged (a slow first IO callback, Bluetooth or AirPlay waking up, is
+  no failure; its "audio output opened" line says "no callback yet"). The
+  device-list listener opens a closed output when a layer plays or show mode
+  holds it. Tested through seams (a stand-in for `isRunning`, looks at test
+  uptimes, the watchdog's own timer for the retry). The owner's check on
+  hardware: whether `AVAudioEngine.isRunning` goes false on a sample-rate
+  change, an unplug and a replug, and how late the first callback of a
+  Bluetooth or AirPlay output comes.
 - *Latency (B4):* the mixer schedules by the device's reported latency
   (device and stream latency, safety offset, buffer), so sound leaves with the
   picture (built, B406: the buffer's host time already holds the safety offset
   and the buffer, the device and stream latency are added; the offset is read
-  from settings.json at start, `audio.set` is not built). Offset (ms, −200…+200) covers the room: positive sends the sound
+  from settings.json at start and set live by `audio.set`). Offset (ms, −200…+200) covers the room: positive sends the sound
   later than the picture (a projector that processes the picture), negative
   earlier (a PA with its own delay line). The decoder reads its clock with
   the same lead as the callback, and its reseek test lets a segment started

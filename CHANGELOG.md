@@ -49,6 +49,9 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - sACN: a port held at start is bound again by itself within 5 s of coming free, no restart needed (B355) (PR #523)
 - Engine: an audio drift correction plays at most about 0.6 % faster or slower (about 10 cents) over seconds, not up to
   3 semitones for a tenth of a second (B445) (PR #518)
+- Engine + web: the audio output device is chosen on the Outputs screen's new Audio tab, with the A/V offset
+  (`audio.set`, settings.json `audio.device`); a chosen device that is not connected plays nothing and fails the
+  readiness item Audio device connected (B4) (PR #528)
 
 - Web: svelte-check 4.7.8 → 4.7.9; TypeScript 7 still outside its peer range (B247) (PR #507)
 - Web: a layer whose next selection did not open reads a yellow "Not answering" or "Open failed" and keeps describing the clip it plays, no longer a red "Decoder error" (B370) (PR #509)

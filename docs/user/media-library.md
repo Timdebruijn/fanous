@@ -271,13 +271,17 @@ then.
 
 ## Audio
 
-A movie's audio plays on the Mac's default output device in one stereo mix
-with every other layer: no device choice, no routing. The sound is timed to
+A movie's audio plays in one stereo mix with every other layer, on the Mac's
+default output device or the one chosen on the Outputs screen's
+[Audio tab](screens/outputs.md#audio-tab); there is no routing per layer. A
+chosen device that is not connected plays nothing, never the Mac's speakers
+instead: the tab says "Not connected: no sound plays" and the readiness item
+**Audio device connected** fails. The sound is timed to
 when it is heard: the latency the output device reports is taken off (the
 log's "audio output opened" line names it), so AirPlay and Bluetooth play
-too. A display or LED processor that delays the picture is covered by
-`audio.offsetMs` in `settings.json` (−200 to +200 ms, positive plays the
-sound later, read at engine start); set it after a clap check, and see the
+too. A display or LED processor that delays the picture is covered by the
+Audio tab's Offset (`audio.offsetMs` in `settings.json`, −200 to +200 ms,
+positive plays the sound later); set it after a clap check, and see the
 [known limitations](reference/known-limitations.md#media-and-inputs) for
 what a positive offset does to a retrigger. Per layer, the Audio
 volume channel (48, 0 by default, so a clip is silent until the console or a

@@ -365,8 +365,11 @@ public final class LTCInput: @unchecked Sendable {
     }
 
     /// The device's input channels over all its input streams; 0 for an output-only device.
-    static func inputChannels(_ id: AudioDeviceID) -> Int {
-        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreamConfiguration, mScope: kAudioDevicePropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+    static func inputChannels(_ id: AudioDeviceID) -> Int { channels(id, scope: kAudioDevicePropertyScopeInput) }
+
+    /// The device's channels in `scope` (input or output) over all its streams there.
+    static func channels(_ id: AudioDeviceID, scope: AudioObjectPropertyScope) -> Int {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreamConfiguration, mScope: scope, mElement: kAudioObjectPropertyElementMain)
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(id, &address, 0, nil, &size) == noErr, size > 0 else { return 0 }
         let list = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: 8)

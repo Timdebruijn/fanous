@@ -266,6 +266,8 @@ public final class LayerAudioChannel: @unchecked Sendable {
 
     // MARK: Inspection (any thread, approximate while the other side runs)
 
+    /// `realign()` was called and no pull has taken it yet (tests).
+    var realignPending: Bool { realignFlag.load(ordering: .relaxed) }
     /// Frames in the ring right now.
     public var bufferedFrames: Int { tail.load(ordering: .acquiring) - head.load(ordering: .acquiring) }
     /// Media time of the next frame the consumer would pull.
