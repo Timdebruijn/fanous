@@ -1710,13 +1710,13 @@ struct ShowControlTests {
     @Test func theProjectFolderItemFailsOnAFailedSaveOrALowVolume() {
         var context = ReadinessContext()
         context.freeSpace = { _ in 50 }
-        let home = { Readiness.check(context, acknowledged: []).first { $0.id == "home" }! }
-        #expect(home().state == .ok && home().detail == "writable, 50.0 GB free")
+        let home = { Readiness.check(context, acknowledged: []).first { $0.id == "home" }.map { "\($0.state): \($0.detail)" } }
+        #expect(home() == "ok: writable, 50.0 GB free")
         context.freeSpace = { _ in 0.4 }
-        #expect(home().state == .fail && home().detail == "0.4 GB free")
+        #expect(home() == "fail: 0.4 GB free")
         context.freeSpace = { _ in 50 }
         context.saveFailure = "project not saved: no room"
-        #expect(home().state == .fail && home().detail == "project not saved: no room")
+        #expect(home() == "fail: project not saved: no room")
     }
 
     /// B188: the engine reports a failed project save (its folder is missing: a full or unwritable folder fails the same
