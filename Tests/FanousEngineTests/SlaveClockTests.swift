@@ -183,6 +183,60 @@ struct SlaveClockTests {
         #expect(returned.jumped && clock.position == 40)
     }
 
+    /// B400: a 100-frame slave under a 120-frame master, both 50 fps on 50 Hz ticks. While the master is past frame 99 the
+    /// slave stands clamped at its last frame: held, offset 0 (on the old code the offset grew by 20 ms a tick, the
+    /// master running away from a clock that cannot follow), never a jump; back in the file after the master's wrap it
+    /// follows again without a jump.
+    @Test func aClampedSlaveReadsAsHeld() {
+        var clock = LayerClock()
+        clock.position = 90
+        var held: [Double] = []
+        for position in stride(from: 91.0, to: 130, by: 1) {
+            let master = position.truncatingRemainder(dividingBy: 120)
+            let follow = SlaveClock.follow(
+                &clock, entry: Self.entry(position: master), age: 0, dt: 0.02, interval: 0.02, fps: 50, frameCount: 100)
+            #expect(follow.state == .locked && !follow.jumped && follow.offsetMs == 0, "master \(master): \(follow)")
+            #expect(follow.held == (master > 99), "master \(master)")
+            #expect(clock.position == min(99, master))
+            if follow.held { held.append(master) }
+        }
+        #expect(held.count == 20)
+    }
+
+    /// B400: a slave of the same duration as its master is never held. A loop's position runs over [−11/24, 99 + 13/24)
+    /// on a 100-frame file (B372), so 99.2 and −0.4 are the master showing frames 99 and 0; on c97a5364 each counted as
+    /// held and cut the slave's audio for a tick at every wrap (24 to 30 ticks in 12 wraps at equal rates). The window is
+    /// in the master's frames: a 50p slave of a 25p master sees it as [−22/24, 199 + 26/24), a 25p slave of a 50p master
+    /// as [−11/48, 99 + 26/48); on ce73dcbe those were held at about every other wrap. 60 Hz ticks, 4 s files. Not here:
+    /// an entry old enough to extrapolate past the file's end before the master's wrap arrives (97 % at 8 ms) still reads
+    /// held for that tick; the master's range in the packet (B426) wraps it instead.
+    @Test(arguments: [
+        (25.0, 25.0, 100.0, 0.0), (25, 25, 100, 0.008), (25, 25, 97, 0), (25, 50, 100, 0), (25, 50, 97, 0), (50, 25, 100, 0),
+        (50, 25, 97, 0),
+    ])
+    func aSlaveOfTheSameDurationIsNeverHeld(masterFps: Double, slaveFps: Double, speed: Double, age: Double) {
+        let masterFrames = Int(masterFps) * 4, slaveFrames = Int(slaveFps) * 4
+        var master = LayerClock()
+        master.retrigger(mode: .loopForward, inFrame: 0, outFrame: masterFrames - 1, frameCount: masterFrames)
+        var slave = LayerClock()
+        var held = 0
+        for _ in 0..<3000 {
+            _ = master.advance(
+                dt: 1.0 / 60, fps: masterFps, speed: speed, mode: .loopForward, inFrame: 0, outFrame: masterFrames - 1, frameCount: masterFrames)
+            let entry = Self.entry(position: master.position, fps: Float(masterFps), rate: Float(masterFps * speed / 100))
+            let follow = SlaveClock.follow(&slave, entry: entry, age: age, dt: 1.0 / 60, interval: 1.0 / 60, fps: slaveFps, frameCount: slaveFrames)
+            if follow.held { held += 1 }
+        }
+        #expect(held == 0, "\(held) held ticks")
+    }
+
+    @Test func theFramesAtALoopsSeamAreNotHeld() {
+        for position in [99.2, 99.5, -0.4] {
+            var clock = LayerClock()
+            #expect(!SlaveClock.follow(&clock, entry: Self.entry(position: position), age: 0, dt: 0.02, interval: 0.02, fps: 50, frameCount: 100).held)
+        }
+    }
+
     @Test func offsetIsTheCorrectionALockedTickApplies() {
         var clock = LayerClock()
         clock.position = 10

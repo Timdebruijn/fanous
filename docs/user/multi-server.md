@@ -127,7 +127,9 @@ Layer 1 is a Sync master (green M1), Layer 2 a Sync slave locked to it
 badge, or open the layer's panel, for the state in words: a slave reads
 "locked to Layer 1 on 415FF791, −0.2 ms", with the master's layer, its Mac
 (the name for a master on the same Mac, the first 8 characters of its
-machine id otherwise) and the correction of the last frame.
+machine id otherwise) and the correction of the last frame. A slave whose
+file is shorter than its master's holds its last frame, silent, at 0 ms
+until the master's clock comes back inside the file.
 
 | Badge | Sync master | Sync slave |
 |---|---|---|
