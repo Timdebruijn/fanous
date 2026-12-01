@@ -497,14 +497,16 @@ Dithering to the drawable's 8-bit format uses a 64×64 blue-noise texture
     `makeCommandBuffer()`, 2 for the first
     `makeRenderCommandEncoder(descriptor:)` and 3 for each further one.
     Completion bookkeeping uses no completion handler (B105): the tick keeps
-    its committed buffer in a fixed ring of 8 and the next ticks poll the
+    its committed buffer in a fixed ring of 2 and the next ticks poll the
     status, then book GPU time, late flag, `completed` and `gpuErrors` on the
     compositor thread, 0 allocations. GPU numbers arrive a few ticks late; the
     last buffers before ticks stop stay unbooked. A handler with its capturing
-    closure cost 3 per tick. With the ring full (the GPU 8 ticks behind) the
-    compositor thread blocks in `waitUntilCompleted` on the oldest buffer,
-    counted as `completionWaits` in `/metrics`; only headless or offscreen
-    ticking can get there, the display paths cap at 3 drawables in flight.
+    closure cost 3 per tick. With the ring full (the GPU two buffers behind
+    the one just committed) the compositor thread blocks in
+    `waitUntilCompleted` on the oldest buffer, counted as `completionWaits` in
+    `/metrics`. Two, not more (B314): the layer, output and mapped uniforms
+    come in threes, so a tick rewrites the slot the buffer three ticks back
+    read; the display paths get the same bound from their 3 drawables.
   - `fanous-bench` reports the thread's count per step (`compositorMallocs`,
     B97). The minimum is 4.00 per tick (2 + 2), measured headless with one
     canvas, no output pass and no preview or thumbnails (M1 Pro, 4 ProRes
@@ -1988,8 +1990,7 @@ independent of the capture rate. AVFoundation's pool may then run short
 card. If it drops, the fallback is a blit of the taken frame into the
 source's own pool of three textures on the tick's command buffer: one more
 encoder and three allocations per live layer per tick, no retention.
-Headless ticking can be eight deep and can still sample a refilled buffer: a
-torn frame, never a crash. The capture queues allocate, the compositor
+Headless ticking is bounded the same way since B314 (two buffers behind). The capture queues allocate, the compositor
 thread does not. Latency, engine-side and before the card's own, is one
 capture frame plus one tick: about 33 ms from a 30 fps camera, 16 ms from a
 60 fps one, one or two frames for a display.

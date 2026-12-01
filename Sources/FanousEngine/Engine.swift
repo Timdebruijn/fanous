@@ -718,7 +718,7 @@ public final class Engine: @unchecked Sendable {
                 var refused: [String: JSONValue] = ["https": .number(Double(self.server?.refusedConnections ?? 0))]
                 if let citp = self.citp { refused["citp"] = .number(Double(citp.status.withLock { $0.refused })) }
                 m["refusedConnections"] = .object(refused)
-                // ticks that blocked on the GPU with the ring of 8 committed buffers full, since start (B105)
+                // ticks that blocked on the GPU two committed buffers behind, since start (B105, B314)
                 if let render = self.render {
                     m["completionWaits"] = .number(Double(render.compositor.completionWaits.load(ordering: .relaxed)))
                     m["gpuErrors"] = .number(Double(render.compositor.gpuErrors.load(ordering: .relaxed)))  // the compositor's tick buffers that ended in error, booked a few ticks late (B99)

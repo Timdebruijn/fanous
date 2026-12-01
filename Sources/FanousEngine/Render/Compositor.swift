@@ -182,9 +182,12 @@ public final class Compositor: @unchecked Sendable {
         var slot = 0
         var target = 0.0
     }
-    private var inFlight = [InFlight](repeating: InFlight(), count: 8)
+    /// Two (B314): a tick writes the layer, output and mapped uniforms of the slot the buffer three ticks back read (three
+    /// of each, as the clock-master display's three drawables bound the frames in flight), so that buffer must have run.
+    /// With 8 a headless or offscreen tick under GPU load rewrote uniforms the GPU had not read yet.
+    private var inFlight = [InFlight](repeating: InFlight(), count: 2)
     private var nextInFlight = 0
-    /// Ticks that found all 8 entries unfinished and waited for the oldest (the GPU 8 buffers behind).
+    /// Ticks that found both entries unfinished and waited for the oldest (the GPU two buffers behind the one just committed).
     public let completionWaits = Atomic<Int>(0)
 
     public init(
@@ -585,6 +588,7 @@ public final class Compositor: @unchecked Sendable {
         record.cpuMicros = Self.micros(CACurrentMediaTime() - cpuStart)
         let slot = metrics.write(record)
         commandBuffer.commit()
+        harvest(nextInFlight)  // finished since the tick began: no wait
         if let oldest = inFlight[nextInFlight].buffer {
             completionWaits.wrappingAdd(1, ordering: .relaxed)
             Signposts.begin("gpu wait")

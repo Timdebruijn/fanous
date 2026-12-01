@@ -165,3 +165,15 @@ and 0.05 ms from another client's WebSocket (its `execute` still takes
 Control, behind the welcomes' copies only). A WebSocket GO from a client whose
 own snapshot is being encoded waits for it, behind the welcomes queued ahead of
 it on the encoding queue: no longer than on Control before.
+
+## Amendment 2026-12-01 (B314): two command buffers behind, not eight
+
+The B105 ring of 8 let headless or offscreen ticking run up to 8 command
+buffers ahead of the GPU, but the layer, output and mapped uniforms are three
+shared buffers each, rotated per tick: under GPU load a tick rewrote the
+uniforms of the buffer three ticks back before the GPU had read them (measured:
+with the GPU held, the first tick's canvas came out at the fourth tick's
+intensity). The ring now holds 2, so a tick starts only when the buffer three
+ticks back has completed, the bound the clock-master display's three drawables
+already gave. A tick first books the oldest entry again if it finished meanwhile,
+so `completionWaits` counts only real waits.

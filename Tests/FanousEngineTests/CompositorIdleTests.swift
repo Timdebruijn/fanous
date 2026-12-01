@@ -7,6 +7,7 @@ import Foundation
 import Logging
 import Metal
 import QuartzCore
+import Synchronization
 import Testing
 
 @testable import FanousEngine
@@ -70,6 +71,53 @@ struct CompositorIdleTests {
             let image = compositor.readbackOutput()
             return Int(image.bgra[(image.height / 2 * image.width + image.width / 2) * 4 + 1])
         }
+    }
+
+    /// B314: headless ticking runs at most two command buffers ahead of the GPU, as the three layer-uniform buffers (and the
+    /// mapped ones, and a capture source's three frames) need. The GPU is held by a command buffer that waits for an event;
+    /// each tick copies its canvas on its own command buffer. Before, the ring of 8 let tick 3 rewrite tick 0's uniforms
+    /// before the GPU had read them: tick 0's canvas came out at tick 3's intensity.
+    @Test func headlessTicksNeverRewriteUniformsTheGPUHasNotRead() async throws {
+        let rig = try Rig(idleWork: false, offscreen: true)
+        let device = rig.context.device
+        let gate = try #require(device.makeSharedEvent())
+        let hold = try #require(rig.context.queue.makeCommandBuffer())
+        hold.encodeWaitForEvent(gate, value: 1)
+        hold.commit()
+        let bytesPerRow = Self.width * 8  // rgba16Float
+        let copies = try (0..<4).map { _ in try #require(device.makeBuffer(length: bytesPerRow * Self.height, options: .storageModeShared)) }
+        let ticked = Atomic<Int>(0)
+        rig.compositor.canvasPublished = { canvas, buffer in
+            guard let blit = buffer.makeBlitCommandEncoder() else { return }
+            blit.copy(
+                from: canvas, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: Self.width, height: Self.height, depth: 1),
+                to: copies[ticked.load(ordering: .relaxed)], destinationOffset: 0, destinationBytesPerRow: bytesPerRow, destinationBytesPerImage: bytesPerRow * Self.height)
+            blit.endEncoding()
+        }
+        let intensities: [Float] = [0.25, 0.5, 0.75, 1]
+        let (compositor, parameters) = (rig.compositor, rig.parameters)
+        Thread {
+            for (i, intensity) in intensities.enumerated() {
+                parameters.write { slot in
+                    slot.sequence = UInt64(100 + i)
+                    slot.layers[0].play(intensity: intensity)
+                }
+                compositor.tick(target: 3600 + Double(i) / 60, drawable: nil)
+                ticked.wrappingAdd(1, ordering: .relaxed)
+            }
+        }.start()
+        try await Task.sleep(for: .milliseconds(300))
+        let whileHeld = ticked.load(ordering: .relaxed)
+        gate.signaledValue = 1
+        await waitUntil { ticked.load(ordering: .relaxed) == 4 }
+        let done = try #require(rig.context.queue.makeCommandBuffer())
+        done.commit()
+        await done.completed()
+        // the centre's green, which the layer intensity scales (tick 3 at 100 % wrote its own uniforms last)
+        let greens = copies.map { Float($0.contents().assumingMemoryBound(to: Float16.self)[(Self.height / 2 * Self.width + Self.width / 2) * 4 + 1]) }
+        print("B314: ticks done while the GPU was held: \(whileHeld), canvas greens \(greens)")
+        #expect(whileHeld == 2, "the third tick waits for the first buffer")
+        for (green, intensity) in zip(greens, intensities) { #expect(abs(green - greens[3] * intensity) < 0.01, "\(greens)") }
     }
 
     /// A bottom-up frame (Syphon) is sampled with v0 and v1 swapped, and the crop sides swap with them.
