@@ -15,7 +15,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Docs: DESIGN §4.2 describes the decoder request, the frame selection and the ring depth as the code has them (B374) (PR #572)
 - Docs: the release checklist pins the readiness probes to the macOS release the notes name (B38) (PR #573)
 - Tests: the AVAssetReader frame reads of the ingest tests run off the cooperative pool (B157) (PR #583)
-- Engine: a render thread that did not stop within 1 s and the driver started after it no longer run the compositor tick at the same time: the new driver's ticks are skipped while the old thread is inside one (B276) (PR #582)
+- Engine: a render thread that did not stop within 1 s and the driver started after it no longer run the compositor tick at the same time: the new driver's ticks are skipped while the old thread is inside one, a late tick of a stopped display driver no longer steps every clock back about 1 s, and `/metrics` counts both as `overlappingTicks` and `staleTargets` (B276) (PR #582)
 - Engine: each command buffer in flight has its own uniform set, so a headless or offscreen tick under GPU load no longer draws with a later tick's uniforms (B314) (PR #537)
 - Tests: the B405 test in `StaleFrameTests` marks the closures its tick thread calls `@Sendable`, which removes three compiler warnings on Swift 6.4 (PR #569)
 - Tests: the slow-reader and quiet-client checks of `ConnectionLimitTests` drive the HTTPS server's deadlines with a virtual clock (`HTTPSServer.uptime`, test-only) instead of real sleeps, so a starved runner can no longer make them fail (PR #565)
