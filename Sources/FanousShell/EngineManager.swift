@@ -46,7 +46,8 @@ final class EngineManager {
         let agent = usesAgent
         let task = Self.probeSession.dataTask(with: Self.healthz) { data, _, _ in
             let version = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["version"] as? String
-            let engine = EngineJob.statusText(version: version, job: version == nil && agent ? Self.job() : .unknown)
+            let engine = version == nil && agent ? EngineJob.statusText(version: nil, job: Self.job(), lock: Self.engineLock())
+                : version.map { "Engine \($0) running" } ?? "Engine not running"
             DispatchQueue.main.async { MainActor.assumeIsolated { completion("\(engine) · \(service)") } }
         }
         task.resume()
@@ -112,10 +113,10 @@ final class EngineManager {
             Self.engineAnswers(within: 10) { answers in
                 guard !answers else { return }
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let job = Self.job()
+                    let (job, lock) = (Self.job(), Self.engineLock())
                     DispatchQueue.main.async {
                         MainActor.assumeIsolated {
-                            switch EngineJob.action(answers: answers, job: job, explicitStart: explicit) {
+                            switch EngineJob.action(answers: answers, job: job, explicitStart: explicit, lock: lock) {
                             case .none: break
                             case .registerAfresh:
                                 SMAppService.agent(plistName: Self.agentPlist).unregister { _ in
@@ -125,7 +126,7 @@ final class EngineManager {
                                 // ponytail: the sheet stays after the window loads late (a slow cold start); it has an OK button
                                 self.alert(
                                     "The engine runs but does not answer",
-                                    "The engine (pid \(pid)) runs but does not answer on port 8443, so this window stays empty. Another program may hold the port, or the engine hangs: Engine › Open Logs says which. The app leaves the engine running; Engine › Restart Engine restarts it.")
+                                    "The engine\(pid.map { " (pid \($0))" } ?? "") runs but does not answer on port 8443, so this window stays empty. Another program may hold the port, or the engine hangs: Engine › Open Logs says which. The app leaves the engine running; Engine › Restart Engine restarts it.")
                             case .tellUnknown:
                                 self.alert(
                                     "Fanous cannot tell whether the engine runs",
@@ -153,6 +154,9 @@ final class EngineManager {
         process.waitUntilExit()
         return EngineJob(launchctlStatus: process.terminationStatus, output: String(decoding: output, as: UTF8.self))
     }
+
+    /// The engine's single-instance lock (`fanousd/main.swift` holds it for the whole run), probed off the main thread.
+    nonisolated static func engineLock() -> EngineLock { EngineLock.probe(AppPaths.applicationSupport.appending(path: "engine.lock")) }
 
     /// One session for all probes: a session per request is never invalidated and leaks.
     private static let probeSession = URLSession(configuration: .ephemeral, delegate: TrustAnyLocalhost.shared, delegateQueue: nil)

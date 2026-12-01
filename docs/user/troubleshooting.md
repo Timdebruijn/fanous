@@ -65,9 +65,9 @@ shown are stale" after data had arrived; the red one goes off for a moment
 at each retry. The app window shows a blank page when the engine is down at
 launch and retries every second by itself. When the engine runs but has not
 answered for 10 seconds, the app says so instead ("The engine runs but does
-not answer", with its pid) and leaves it running; when it cannot tell
-whether the engine runs, it says "Fanous cannot tell whether the engine
-runs" and leaves it alone too.
+not answer", with its pid when known) and leaves it running; when it can
+read neither the engine's state nor find it running, it says "Fanous cannot
+tell whether the engine runs" and leaves it alone too.
 
 ```mermaid
 flowchart TD
@@ -76,8 +76,9 @@ flowchart TD
   line -- "running (pid n) but not answering on port 8443" --> log["Engine › Open Logs: the newest lines"]
   log -- "HTTPS listener failed; trying again" --> port["Another program holds port 8443: the engine runs without its UI.<br>lsof -nP -iTCP:8443 -sTCP:LISTEN names it; quit it: the UI is back within 5 s"]
   log -- "no new lines: the engine hangs" --> restart["Restart Engine (the outputs go black for a moment)"]
+  line -- "running but not answering on port 8443" --> log
   line -- "not running · service installed" --> startit["Start Engine; after a crash macOS restarts it by itself (10 s after a quick crash)"]
-  startit -- "the dialog: Fanous cannot tell whether the engine runs" --> again["Engine › Open Logs, then Start Engine again: it registers the service afresh"]
+  line -- "state unknown · service installed<br>(at launch: Fanous cannot tell whether the engine runs)" --> again["No engine runs (its lock is free): Engine › Open Logs, then Start Engine registers the service afresh"]
   line -- "service needs approval in Login Items" --> approve["System Settings › General › Login Items & Extensions › Allow in the Background: Fanous on, then Start Engine"]
   line -- "service not installed" --> install["Start Engine registers and starts it"]
   line -- "service plist missing" --> reinstall["The app is damaged: reinstall it"]
@@ -93,12 +94,15 @@ one-second timeout, and when the engine does not answer but its process
 lives (port 8443 held by another program, or a hung engine) it reads
 "Engine running (pid n) but not answering on port 8443".
 
-Opening the app and **Start Engine** never stop an engine whose process
-lives: one that does not answer within 10 seconds is left running, with
-the dialog "The engine runs but does not answer". When macOS shows no
-engine process the app registers the background service afresh and starts
-it. When the app cannot tell, opening it changes nothing and says "Fanous
-cannot tell whether the engine runs"; **Start Engine** then registers the
+Opening the app and **Start Engine** never stop an engine that lives: one
+whose process macOS shows, or that holds the engine's lock
+(`engine.lock`, held by `fanousd` for as long as it runs), and that does
+not answer within 10 seconds is left running, with the dialog "The engine
+runs but does not answer". When macOS shows no engine process and the lock
+is free, the app registers the background service afresh and starts it.
+When macOS's answer cannot be read and the lock is free, opening the app
+changes nothing and says "Fanous cannot tell whether the engine runs" (the
+menu reads "Engine state unknown"); **Start Engine** then registers the
 service afresh, as you asked for it. **Restart Engine** always restarts it,
 and the outputs go black for a moment: read the log first.
 

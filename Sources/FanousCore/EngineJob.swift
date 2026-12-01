@@ -13,7 +13,7 @@ public enum EngineJob: Equatable, Sendable {
     /// launchd does not know the job.
     case notLoaded
     /// Anything else (`launchctl` failed, a state such as `spawn scheduled` without exit 78, a format this code does not
-    /// know): treated as alive at launch.
+    /// know): treated as alive at launch. Only exit 78 counts as "will never start"; other spawn failures read here.
     case unknown
 
     /// From `launchctl print gui/<uid>/org.fanous.engine`: its exit status (113 = no such service) and output. Only the
@@ -24,7 +24,7 @@ public enum EngineJob: Equatable, Sendable {
         let lines = output.split(separator: "\n").filter { $0.hasPrefix("\t") && !$0.hasPrefix("\t\t") }
         if let pid = lines.lazy.compactMap({ $0.hasPrefix("\tpid = ") ? Int($0.dropFirst(7)) : nil }).first {
             self = .running(pid: pid)
-        } else if lines.contains("\tstate = not running") || lines.contains(where: { $0.hasPrefix("\tlast exit code = 78") }) {
+        } else if lines.contains("\tstate = not running") || lines.contains(where: { $0 == "\tlast exit code = 78" || $0.hasPrefix("\tlast exit code = 78:") }) {
             self = .notRunning
         } else {
             self = .unknown
@@ -36,27 +36,57 @@ public enum EngineJob: Equatable, Sendable {
         case none
         /// Unregister and register again, which starts the engine (and would restart a running one).
         case registerAfresh
-        /// Leave it, and say it runs but does not answer.
-        case tellRunning(pid: Int)
+        /// Leave it, and say it runs but does not answer (the pid when known).
+        case tellRunning(pid: Int?)
         /// Leave it, and say the app cannot tell whether it runs.
         case tellUnknown
     }
 
-    /// Never stops an engine it found running (port 8443 held by another program, a slow start, a hang). At launch an
-    /// `unknown` job is left alone too; an explicit Engine › Start Engine registers it afresh, as the user asked.
-    public static func action(answers: Bool, job: EngineJob, explicitStart: Bool) -> Action {
+    /// Never stops an engine it found alive: a process in launchd's job, or the engine's lock held (`fanousd` holds an
+    /// `flock` on `engine.lock` for its whole run), whatever keeps it from answering (port 8443 held by another program, a
+    /// slow start, a hang). A job it cannot read with the lock free is left alone at launch and registered afresh on an
+    /// explicit Engine › Start Engine, as the user asked.
+    public static func action(answers: Bool, job: EngineJob, explicitStart: Bool, lock: EngineLock) -> Action {
         guard !answers else { return .none }
-        switch job {
-        case .running(let pid): return .tellRunning(pid: pid)
-        case .notRunning, .notLoaded: return .registerAfresh
-        case .unknown: return explicitStart ? .registerAfresh : .tellUnknown
+        switch (job, lock) {
+        case (.running(let pid), _): return .tellRunning(pid: pid)
+        case (_, .held(let pid)): return .tellRunning(pid: pid)
+        case (.notRunning, .free), (.notLoaded, .free): return .registerAfresh
+        case (.unknown, .free): return explicitStart ? .registerAfresh : .tellUnknown
         }
     }
 
     /// The first half of the Engine menu's status line; `version` is what `/healthz` answered, nil when it did not.
-    public static func statusText(version: String?, job: EngineJob) -> String {
+    public static func statusText(version: String?, job: EngineJob, lock: EngineLock) -> String {
         if let version { return "Engine \(version) running" }
-        if case .running(let pid) = job { return "Engine running (pid \(pid)) but not answering on port 8443" }
-        return "Engine not running"
+        switch (job, lock) {
+        case (.running(let pid), _), (_, .held(let pid?)): return "Engine running (pid \(pid)) but not answering on port 8443"
+        case (_, .held(nil)): return "Engine running but not answering on port 8443"
+        case (.unknown, .free): return "Engine state unknown"
+        case (.notRunning, .free), (.notLoaded, .free): return "Engine not running"
+        }
+    }
+}
+
+/// The engine's single-instance lock (`Application Support/Fanous/engine.lock`), which `fanousd` holds with `flock` from
+/// its start to its exit and in which it writes its pid (B282).
+public enum EngineLock: Equatable, Sendable {
+    case free
+    case held(pid: Int?)
+
+    /// Tries the lock without waiting and lets go at once if it got it; never creates or truncates the file. A file that
+    /// does not exist is free (no engine ever ran here); one that cannot be opened otherwise counts as held. The lock is
+    /// taken for microseconds: an engine starting in exactly that moment exits "already running" and launchd starts it
+    /// again 10 s later.
+    public static func probe(_ url: URL) -> EngineLock {
+        let fd = open(url.path, O_RDONLY)
+        guard fd >= 0 else { return errno == ENOENT ? .free : .held(pid: nil) }
+        defer { close(fd) }
+        if flock(fd, LOCK_EX | LOCK_NB) == 0 {
+            flock(fd, LOCK_UN)
+            return .free
+        }
+        let pid = (try? String(contentsOf: url, encoding: .utf8)).flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        return .held(pid: pid)
     }
 }
