@@ -3,7 +3,7 @@
 <!-- Additional terms under GPLv3 §7 apply: see LICENSE-ADDITIONAL-TERMS.md -->
 <script lang="ts">
   import { app, cmd, programmerLock } from '../lib/state.svelte';
-  import { ARTNET_MERGE_LABELS, HOLD_LABELS, PROTOCOL_LABELS, interfaceOptions, parseUniverseName, universeName, type UniverseRow } from '../lib/patch-screen';
+  import { ARTNET_MERGE_HINT, ARTNET_MERGE_LABELS, HOLD_LABELS, PROTOCOL_LABELS, interfaceOptions, parseUniverseName, universeName, type UniverseRow } from '../lib/patch-screen';
 
   // The universes and their receive settings (B28, DESIGN §6.6). Settings belong to the universe, not to the fixtures on it.
   let { rows, open, onopen }: {
@@ -90,6 +90,9 @@
                   <option {value}>{label}</option>
                 {/each}
               </select>
+              {#if s.artnetMerge === 'htp' || s.artnetMerge === 'ltp'}
+                <span class="caption alert">{ARTNET_MERGE_HINT}</span>
+              {/if}
             </label>
           {/if}
           {#if s.protocol !== 'artnet'}

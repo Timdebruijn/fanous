@@ -221,6 +221,8 @@ export const HOLD_LABELS: Record<UniverseSettingsDoc['holdOnLoss'], string> = { 
 export const ARTNET_MERGE_LABELS: Record<NonNullable<UniverseSettingsDoc['artnetMerge']>, string> = {
   standby: 'First in control, second standby', htp: 'Merge, highest value (HTP)', ltp: 'Merge, latest change (LTP)',
 };
+/** Under the select while a merge is chosen: the operator must not pick one without a warning (B502). */
+export const ARTNET_MERGE_HINT = 'Two consoles are merged per channel, 16-bit values and clip numbers too: see the guide before a show';
 
 export interface Health {
   tone: 'green' | 'yellow' | 'red';
@@ -749,7 +751,7 @@ export function universeRows(
       PROTOCOL_LABELS[settings.protocol] ?? settings.protocol,
       settings.interface === 'any' ? 'All interfaces' : settings.interface,
       HOLD_LABELS[settings.holdOnLoss] ?? settings.holdOnLoss,
-      ...(settings.artnetMerge === 'htp' || settings.artnetMerge === 'ltp' ? [`Art-Net ${settings.artnetMerge.toUpperCase()} merge`] : []),
+      ...(settings.protocol !== 'sacn' && (settings.artnetMerge === 'htp' || settings.artnetMerge === 'ltp') ? [`Art-Net ${settings.artnetMerge.toUpperCase()} merge`] : []),
     ].join(' · ');
     const fed = feeds.get(id);
     const what: Pick<UniverseRow, 'text' | 'tone'> = on.length > 0 ? { text: fixturesText(on), tone: 'ok' }

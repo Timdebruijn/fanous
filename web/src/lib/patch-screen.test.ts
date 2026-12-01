@@ -550,6 +550,8 @@ describe('universes panel', () => {
   it('shows a patched universe with stored settings once, with those settings', () => {
     const merging = universeRows(buildFixtures(standard, 8, null), [], [stored('artnet:0.0.0', { artnetMerge: 'ltp' })]);
     expect(merging[0]!.line).toBe('Art-Net · All interfaces · Hold last values · Art-Net LTP merge');  // B502; standby says nothing
+    const sacnOnly = universeRows(buildFixtures(standard, 8, null), [], [stored('artnet:0.0.0', { artnetMerge: 'ltp', protocol: 'sacn', pair: 'sacn:1' })]);
+    expect(sacnOnly[0]!.line).not.toContain('merge');  // a universe fed by sACN only: the Art-Net setting does not apply
     const out = universeRows(buildFixtures(standard, 8, null), [], [stored('artnet:0.0.0', { holdOnLoss: 'internal', lossTimeout: 5 })]);
     expect(out.filter((u) => u.id === 'artnet:0.0.0').map((u) => [u.text, u.settings.holdOnLoss, u.settings.lossTimeout, u.line])).toEqual([
       ['Layers 1–8', 'internal', 5, 'Art-Net · All interfaces · UI and cues take over'],
