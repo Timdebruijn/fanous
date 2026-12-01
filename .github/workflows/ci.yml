@@ -35,7 +35,9 @@ jobs:
   tsan:
     # B361: the thread sanitizer over the hosted suites written for races (B273's reference swaps, the triple buffer);
     # a report or a failure marks this job red but never the run, so it blocks no merge. The sanitized build and the
-    # run took about 1.5 min plus a few seconds on an M1 Pro (2026-12-01); the timeout keeps a hang off the runner
+    # run took about 1.5 min plus a few seconds on an M1 Pro (2026-12-01); the timeout keeps a hang off the runner.
+    # Pushes to main only: pull-request runs stay short on the one macOS runner
+    if: github.event_name == 'push'
     runs-on: macos-26
     continue-on-error: true
     timeout-minutes: 15
