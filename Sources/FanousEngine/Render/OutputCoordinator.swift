@@ -274,7 +274,7 @@ public final class OutputCoordinator {
         for (displayID, ids) in binding.byDisplay {
             guard let display = displays.first(where: { $0.id == displayID }) else { continue }
             let window: OutputWindow
-            if let existing = bound[displayID], existing.display == display {
+            if let existing = bound[displayID], Self.keepsWindow(existing.display, display) {
                 window = existing.window
             } else {
                 // The window is replaced: drop everything tied to the old one (secondary driver, and the
@@ -349,6 +349,12 @@ public final class OutputCoordinator {
         // lines never lead the picture during a drag
         editOverlay.rebuild(outputs, at: CACurrentMediaTime())
         onStatus?(statuses.sorted { $0.id < $1.id })
+    }
+
+    /// B313: an output window is kept through a display change unless what it is sized and timed by changed: the id,
+    /// the pixel size, the scale or the refresh rate. A new name, main or built-in flag or mode list does not reopen it.
+    nonisolated static func keepsWindow(_ old: DisplayInfo, _ new: DisplayInfo) -> Bool {
+        old.id == new.id && old.mode == new.mode && old.scale == new.scale
     }
 
     /// false = the master's thread did not stop within 1 s, so a tick may still be in flight (B118).

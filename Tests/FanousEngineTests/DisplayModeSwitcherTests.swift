@@ -156,4 +156,21 @@ struct DisplayModeSwitcherTests {
         #expect(backend.state.withLock { $0.calls } == [[54]])
         #expect(!FileManager.default.fileExists(atPath: url.path))
     }
+
+    /// B313: a display change that leaves the window's display as it was (its id, pixel size, scale and rate) keeps the
+    /// output window; the main display moving (unplugged, asleep, a lid closed) recreated it, so the projector blinked.
+    @Test func onlyASizeScaleOrRateChangeReopensTheOutputWindow() {
+        let display = Self.display
+        var other = display
+        other.isMain = false
+        other.name = "Renamed"
+        other.modes = [DisplayModeConfig(width: 1920, height: 1080, hz: 60)]
+        #expect(OutputCoordinator.keepsWindow(display, other))
+        let changes: [(inout DisplayInfo) -> Void] = [{ $0.pixelWidth = 1920 }, { $0.pixelHeight = 1080 }, { $0.scale = 1 }, { $0.hz = 60 }, { $0.id = 2 }]
+        for change in changes {
+            var changed = display
+            change(&changed)
+            #expect(!OutputCoordinator.keepsWindow(display, changed), "\(changed)")
+        }
+    }
 }
