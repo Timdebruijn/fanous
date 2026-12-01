@@ -531,7 +531,7 @@ import Testing
     /// B301: streamers of either codec are capped at `PreviewSize.maxStreamers`, the canvas one counted. Before, every
     /// JPEG (target, size) had a streamer of its own, each a render pass, a readback and an encode: 10 outputs at 4 sizes
     /// made 41. Past the limit a JPEG viewer shares its target's nearest size, else its canvas's, else is refused.
-    @Test func streamersAreCappedAcrossCodecsAndTargets() throws {
+    @Test func streamersAreCappedAcrossCodecsAndTargets() async throws {
         let r = try LimitRig(), rig = r.rig
         func jpeg(_ target: String, _ width: Int, _ connection: StateServer.Connection? = nil) throws(PreviewHub.Refusal) -> (streamer: PreviewStreamer, canvas: Bool) {
             var got: (PreviewStreamer, Bool)?
@@ -556,11 +556,16 @@ import Testing
         #expect(throws: PreviewHub.Refusal.tooManyStreams) { try jpeg("canvas:3", 640) }
         #expect(throws: PreviewHub.Refusal.badTarget) { try jpeg("canvas:9", 640) }
         // H.264 with encoders free but no room: an encoding stream (the canvas one), never a new streamer
-        let h264 = try #require(rig.served("output:6", width: 640, rig.connection()))
+        let viewer = rig.connection()
+        let h264 = try #require(rig.served("output:6", width: 640, viewer))
         #expect(h264.streamer === rig.hub.canvas && !h264.jpeg)
         #expect(rig.hub.keys.count + 1 == PreviewSize.maxStreamers)
-        // a released streamer makes room again
+        // a released JPEG streamer makes room: the H.264 viewer on the fallback moves to its own stream (`rebalance`)
         rig.hub.remove(connection: first)
+        #expect(await waitUntil(.seconds(3)) { rig.hub.keys.contains(.init(target: "output:6", width: 640)) }, "the fallback viewer moved")
+        #expect(rig.hub.fallbackCount == 0)
+        // and once that viewer leaves, a JPEG viewer gets its own
+        rig.hub.remove(connection: viewer)
         _ = try jpeg("output:3", 640)
         #expect(rig.hub.keys.contains(.init(target: "output:3", width: 640)), "output:3 has its own streamer now")
     }

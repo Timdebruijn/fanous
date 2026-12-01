@@ -189,7 +189,13 @@ public final class PreviewHub: @unchecked Sendable {
                     guard orphan else { return false }
                     if choice?.jpeg == false, attempt == 0, shape(wanted.key.target) != nil { return true }
                     fallbacks.remove(at: index)
-                    Self.tellGone(sub, target: wanted.key.target)
+                    if choice == nil {
+                        // B301: its target exists, but no streamer is left to show it or its canvas
+                        let text = "at most \(PreviewSize.maxStreamers) preview streams, none of them of \(wanted.key.target) or its canvas"
+                        _ = sub.connection.send(text: #"{"t":"error","code":"tooManyStreams","message":"\#(text)","id":\#(sub.stream)}"#, droppable: false)
+                    } else {
+                        Self.tellGone(sub, target: wanted.key.target)
+                    }
                     return false
                 }
                 if !retry { break }
@@ -205,13 +211,14 @@ public final class PreviewHub: @unchecked Sendable {
     /// Drops `stream` of `connection`, or every stream of it when `stream` is nil (the connection closed).
     public func remove(connection: StateServer.Connection, stream: UInt32? = nil) {
         let freed = streamers.withLock { all in
-            let before = encoderCount(all)
+            let (before, count) = (encoderCount(all), all.count)
             canvas.remove(connection: connection, stream: stream)
             thumbnails?.remove(connection: connection, stream: stream)
             for streamer in all.values { streamer.remove(connection: connection, stream: stream) }
             fallbacks.removeAll { $0.subscriber.connection === connection && (stream == nil || $0.subscriber.stream == stream) }
             release(&all)
-            return encoderCount(all) < before && !fallbacks.isEmpty
+            // a released JPEG streamer frees room under `maxStreamers` (B301), an encoder under `maxEncoders`
+            return (encoderCount(all) < before || all.count < count) && !fallbacks.isEmpty
         }
         if freed { DispatchQueue.global(qos: .utility).async { [weak self] in self?.rebalance() } }
     }
