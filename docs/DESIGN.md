@@ -2292,7 +2292,24 @@ the one stored with its last completed canvas in one atomic with the ring
 index), so a frozen output follows later Grand Master moves; the ratio scales
 the canvas sample, before the blend map. Freeze engaged at Master 0 holds
 nothing (a black canvas carries no picture): the output stays live, black, and
-holds the first canvas drawn above 0. An edit while frozen recompiles the plans: the new
+holds the first canvas drawn above 0.
+
+The copies come from the compositor's `FreezePool` (B315), not from Metal on
+the render thread. There is one spare per canvas, made with the canvases (at
+start and at `reconfigure`), at the canvas size and format (rgba16Float: 16.6 MB
+at 1920 × 1080, 66.4 MB at 3840 × 2160). The thread that engages Freeze takes
+the spare and blits the canvas into it, and the media loader makes the next
+spare on its own thread (woken at once, at most 100 ms later). Plans that
+engage on the same command buffer share that copy. A freeze that finds no
+spare shares the canvas's newest hold, once the command buffer that copies it
+is committed. When the last plan holding the newest copy releases, the copy
+becomes the spare again. A canvas that gets nothing at all (no spare, no hold
+to share) draws its slices black, never live, and the hold is tried again each
+frame (`OutputPlan.missed`). Engaging Freeze no longer makes a texture on the
+render thread: 387 allocations on the engage tick before, the blit encoder's
+after (`mallocCounterFreezeEngageMakesNoTexture`). The pool's lock is taken by
+render threads only when Freeze engages or ends, and it only moves
+references. An edit while frozen recompiles the plans: the new
 `OutputSet` carries the last set that rendered (`previous`, behind a mutex; a set
 that never rendered drops out, so the chain is one set long), and the thread that
 renders it takes each frozen plan's hold from the replaced plan with its id, once,

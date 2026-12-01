@@ -261,7 +261,9 @@ The Media screen's ingest queue shows the reason under the job.
 
 Play mode 112 to 127 is Freeze on the layer; Master Control 64 to 127 is
 Freeze all; Output Control 128 to 191 is Freeze. A frozen output shows a
-test pattern live over the held frame. A still image, or a live input that
+test pattern live over the held frame. A frozen output that could not keep
+a frame (the Mac out of graphics memory) shows black, never the live
+picture, until it can. A still image, or a live input that
 lost its signal, holds its last frame by design.
 
 A movie whose frames do not decode holds the last good frame. A bad frame
