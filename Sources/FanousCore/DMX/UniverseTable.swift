@@ -112,46 +112,65 @@ public struct SACNUniverseMerger: Sendable {
     }
 }
 
+/// Art-Net 4 "Data Merging" (B306): ArtDmx for one port-address from two senders (two IP addresses, or one address
+/// with two Physical ports) is merged HTP, highest value per slot, the spec's default mode. A third sender is ignored
+/// while two are in the merge; a sender silent for `mergeTimeout` leaves it (checked when a packet arrives), and when
+/// both stop the last merge result holds. ArtAddress (LTP, AcCancelMerge) is not honoured: Fanous parses only ArtDmx
+/// and ArtPoll. Sequence numbers are checked per sender.
 public struct ArtNetUniverseState: Sendable, Equatable {
-    /// Senders whose sequence numbers are checked, per universe (B271): Art-Net has no source timeout, so the set is
-    /// capped instead; a universe has a console, a backup and a few nodes. A new sender past the cap replaces the one
-    /// seen longest ago. Its own constant: Art-Net merging is last-wins, so this cap only bounds memory.
-    public static let maxSenders = 16
+    public static let mergeTimeout: TimeInterval = 10
+    /// The spec merges two senders.
+    public static let maxSenders = 2
     private struct Sender: Equatable {
+        var host: String
+        var physical: UInt8
         var gate = SequenceGate()
         var lastSeen: TimeInterval = 0
+        var slots: [UInt8] = []
 
         /// Sequence 0 means "not used" (Art-Net 4): accepted without touching the gate.
-        mutating func take(_ sequence: UInt8, at time: TimeInterval) -> Bool {
+        mutating func take(_ packet: ArtDmx, at time: TimeInterval) -> Bool {
             lastSeen = time
-            return sequence == 0 || gate.accept(sequence)
+            guard packet.sequence == 0 || gate.accept(packet.sequence) else { return false }
+            slots = packet.data + [UInt8](repeating: 0, count: 512 - packet.data.count)
+            return true
         }
+
+        var name: String { physical == 0 ? host : "\(host) input \(physical)" }
     }
-    private var senders: [String: Sender] = [:]
-    /// Senders replaced by `maxSenders`; `UniverseTable` collects them.
-    var replaced = 0
+    private var senders: [Sender] = []
+    /// Packets of a third sender ignored while two merge; `UniverseTable` collects them.
+    var ignored = 0
     public private(set) var slots: [UInt8]?
     public private(set) var lastSeen: TimeInterval = 0
+    /// The sender, or both while two merge ("10.0.0.1 + 10.0.0.2").
     public private(set) var lastSource = ""
 
     public init() {}
 
     public mutating func apply(_ packet: ArtDmx, from source: String, at time: TimeInterval) -> Bool {
-        if senders.index(forKey: source) == nil, senders.count >= Self.maxSenders,
-            let oldest = senders.min(by: { $0.value.lastSeen < $1.value.lastSeen })?.key
-        {
-            senders[oldest] = nil
-            replaced += 1
+        let before = senders.count
+        senders.removeAll { time - $0.lastSeen > Self.mergeTimeout }
+        var changed = senders.count != before
+        var index = senders.firstIndex { $0.host == source && $0.physical == packet.physical }
+        if index == nil, senders.count < Self.maxSenders {
+            senders.append(Sender(host: source, physical: packet.physical))
+            index = senders.count - 1
+            changed = true
         }
-        guard senders[source, default: Sender()].take(packet.sequence, at: time) else { return false }
-        slots = packet.data + [UInt8](repeating: 0, count: 512 - packet.data.count)
+        if changed { lastSource = senders.map(\.name).joined(separator: " + ") }
+        guard let index else {
+            ignored += 1
+            return false
+        }
+        guard senders[index].take(packet, at: time) else { return false }
+        slots = senders.count == 1 ? senders[0].slots : zip(senders[0].slots, senders[1].slots).map { max($0, $1) }
         lastSeen = time
-        lastSource = source
         return true
     }
 
-    /// Whether `source` is one of the senders tracked.
-    public func tracks(_ source: String) -> Bool { senders.index(forKey: source) != nil }
+    /// Whether `source` (an address) is one of the senders in the merge.
+    public func tracks(_ source: String) -> Bool { senders.contains { $0.host == source } }
 }
 
 public struct UniverseStatus: Equatable, Sendable {
@@ -189,8 +208,8 @@ public struct UniverseTable: Sendable {
     /// What the caps did since the last `takeRefused()`.
     public struct Refusals: Equatable, Sendable {
         /// Packets of universes refused by `maxEntries`, of new sACN sources refused by `SACNUniverseMerger.maxSources`,
-        /// sACN sources replaced by a higher-priority newcomer, and Art-Net senders replaced past
-        /// `ArtNetUniverseState.maxSenders`.
+        /// sACN sources replaced by a higher-priority newcomer, and packets of a third Art-Net sender ignored while two
+        /// merge (`ArtNetUniverseState.maxSenders`).
         public var universes = 0, sources = 0, replaced = 0, senders = 0
         public init() {}
         public var isEmpty: Bool { self == Refusals() }
@@ -321,10 +340,10 @@ public struct UniverseTable: Sendable {
         for id in entries.keys {
             refused.sources += entries[id]?.sacn.refused ?? 0
             refused.replaced += entries[id]?.sacn.replaced ?? 0
-            refused.senders += entries[id]?.artnet.replaced ?? 0
+            refused.senders += entries[id]?.artnet.ignored ?? 0
             entries[id]?.sacn.refused = 0
             entries[id]?.sacn.replaced = 0
-            entries[id]?.artnet.replaced = 0
+            entries[id]?.artnet.ignored = 0
             if full, !isKept(id), let seen = entries[id]?.lastSeen, time - seen > settings(for: id).lossTimeout {
                 entries[id] = nil
                 continue

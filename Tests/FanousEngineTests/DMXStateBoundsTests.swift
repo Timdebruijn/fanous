@@ -181,7 +181,8 @@ struct DMXStateBoundsTests {
         #expect(lines.all.withLock { $0.contains { $0.contains("sacn:4000 from late") } })
     }
 
-    /// 17 Art-Net senders on the patched A 0.0.0, each sending every tick: every packet still reaches the universe.
+    /// 17 Art-Net senders on the patched A 0.0.0, each sending every tick: the first two merge and every packet of
+    /// theirs reaches the universe; the other 15 are ignored (B306), counted in the bounded limits warning.
     @Test func tenMinutesOfSeventeenArtNetSendersLogBounded() {
         let lines = HTTPSServerLogTests.Lines()
         let store = Self.store(.standard(layers: 1, outputs: 1), lines)
@@ -189,12 +190,13 @@ struct DMXStateBoundsTests {
         Self.tenMinutes(store) { tick, time in
             for n in 0..<17 {
                 store.receive(artnet: ArtDmx(sequence: UInt8(tick % 255 + 1), portAddress: 0, data: [UInt8(n), 0]), from: "10.0.0.\(n)", at: time)
-                packets += 1
             }
+            packets += 2
         }
         Self.expectBoundedLog(lines, "17 Art-Net senders")
-        #expect(store.snapshot(at: 60).universes.first { $0.id == "artnet:0.0.0" }?.packets == packets, "no packet dropped")
-        #expect(lines.all.withLock { $0.contains { $0.hasPrefix("DMX limits reached") && !$0.contains("; 0 Art-Net senders replaced") } })
+        let universe = store.snapshot(at: 60).universes.first { $0.id == "artnet:0.0.0" }
+        #expect(universe?.packets == packets && universe?.source == "10.0.0.0 + 10.0.0.1", "the two merged senders drop nothing")
+        #expect(lines.all.withLock { $0.contains { $0.hasPrefix("DMX limits reached") && $0.contains("packets of a third Art-Net sender ignored") && !$0.contains("; 0 packets of a third") } })
     }
 
     /// A burst over 300 sACN universes (past the 256 held) every second, the same sources each time.

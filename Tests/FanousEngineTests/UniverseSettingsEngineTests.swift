@@ -237,6 +237,26 @@ struct UniverseSettingsEngineTests {
         #expect(sacn.unjoined() == ["any": [3]])
     }
 
+    /// B306 over the wire: two Art-Net senders on A 0.0.0 from one address, two Physical ports (as two inputs of a node;
+    /// loopback has one address), alternating whole frames at 0x40 and 0x80. The layer used to follow the last packet;
+    /// it now holds the HTP merge, 0x80, also after the 0x40 sender sent last, and the universe names both.
+    @Test func twoArtNetSendersOverTheWireMerge() async throws {
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        let artnet = ArtNetReceiver(store: store, logger: testLogger, nodeName: "test", port: 0)
+        try artnet.start()
+        defer { artnet.stop() }
+        let port = try await listeningPort { artnet.boundPort }
+        #expect(await Self.listening(port))
+        let frames = (1...20).flatMap { n in
+            [ArtDmx(sequence: UInt8(n), physical: 1, portAddress: 0, data: [UInt8](repeating: 0x80, count: 512)).encoded(),
+             ArtDmx(sequence: UInt8(n), physical: 0, portAddress: 0, data: [UInt8](repeating: 0x40, count: 512)).encoded()]
+        }
+        sendUDP(frames, to: port)
+        #expect(await waitUntil { store.snapshot().universes.first { $0.id == "artnet:0.0.0" }?.packets == 40 })
+        #expect(Self.intensity(store)?.raw == 0x8080)
+        #expect(store.snapshot().universes.first { $0.id == "artnet:0.0.0" }?.source == "127.0.0.1 input 1 + 127.0.0.1")
+    }
+
     /// A port someone holds without SO_REUSEPORT (nc -u -l 5568) fails the bind: the engine catches it and runs on.
     @Test func sacnBindFailureThrowsAndReadinessWarns() throws {
         let (holder, port) = try holdUDP()

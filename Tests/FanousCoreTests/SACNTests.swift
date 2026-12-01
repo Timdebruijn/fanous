@@ -135,13 +135,13 @@ import Testing
         do { let outcome = table.apply(artnet: artnet, from: "10.0.0.5", at: 0) == [UniverseID(.artnet, 0)]; #expect(outcome) }
         do { let outcome = table.apply(artnet: artnet, from: "10.0.0.5", at: 0.1).isEmpty; #expect(outcome) }  // repeated sequence 1
         do { let outcome = table.apply(artnet: ArtDmx(sequence: 0, portAddress: 0, data: [3, 4]), from: "10.0.0.6", at: 0.2).count == 1; #expect(outcome) }
-        #expect(table.slots(for: UniverseID(.artnet, 0))?.prefix(2) == [3, 4])
+        #expect(table.slots(for: UniverseID(.artnet, 0))?.prefix(2) == [3, 4])  // merged HTP with 10.0.0.5's [1, 2]
         #expect(table.slots(for: UniverseID(.artnet, 0))?.count == 512)
         let sacn = SACNData(cid: Self.cidA, sourceName: "A", universe: 5, slots: [9])
         do { let outcome = table.apply(sacn: sacn, at: 0.3) == [UniverseID(.sacn, 5)]; #expect(outcome) }
         #expect(table.knownUniverses == [UniverseID(.artnet, 0), UniverseID(.sacn, 5)])
         let status = table.status(for: UniverseID(.artnet, 0), at: 1.0)
-        #expect(status.active && status.packets == 2 && status.source == "10.0.0.6")
+        #expect(status.active && status.packets == 2 && status.source == "10.0.0.5 + 10.0.0.6")
         #expect(!table.status(for: UniverseID(.artnet, 0), at: 4.0).active)
         #expect(table.status(for: UniverseID(.sacn, 5), at: 1.0).source == "A (p100)")
         table.expire(at: 10)
@@ -230,30 +230,42 @@ import Testing
         #expect(merger.winner?.cid == Self.cid(16))
     }
 
-    /// Art-Net: a 17th sender replaces the gate of the sender seen longest ago, not every gate, so the live senders'
-    /// sequence numbers are still checked.
-    @Test func artNetSendersPastTheCapReplaceTheOldest() {
+    /// B306: a console and a backup (or two consoles) on one Art-Net universe, sending alternately. Each packet used
+    /// to replace the whole frame, so the universe flipped between the two looks on every packet; the spec's merge
+    /// (Art-Net 4, Data Merging, HTP) gives the highest value per slot on every packet, and names both senders.
+    @Test func twoArtNetSendersMergeHTPOnEveryPacket() {
         var state = ArtNetUniverseState()
-        for n in 0..<16 { _ = state.apply(ArtDmx(sequence: 10, portAddress: 0, data: [1]), from: "10.0.0.\(n)", at: Double(n)) }
-        _ = state.apply(ArtDmx(sequence: 10, portAddress: 0, data: [1]), from: "10.0.0.99", at: 20)
-        #expect(!state.tracks("10.0.0.0") && state.tracks("10.0.0.1") && state.tracks("10.0.0.99"))
-        do { let outcome = !state.apply(ArtDmx(sequence: 9, portAddress: 0, data: [2]), from: "10.0.0.5", at: 21); #expect(outcome, "a live sender's old sequence is still refused") }
-        do { let outcome = state.apply(ArtDmx(sequence: 9, portAddress: 0, data: [2]), from: "10.0.0.0", at: 21); #expect(outcome, "the replaced one starts over") }
+        var seen: Set<[UInt8]> = []
+        for n in 1...20 {
+            do { let outcome = state.apply(ArtDmx(sequence: UInt8(n), portAddress: 0, data: [255, 0, 10]), from: "10.0.0.1", at: Double(n) / 10); #expect(outcome) }
+            if n > 1 { seen.insert(Array(state.slots!.prefix(3))) }
+            do { let outcome = state.apply(ArtDmx(sequence: UInt8(n), portAddress: 0, data: [0, 255, 20]), from: "10.0.0.2", at: Double(n) / 10 + 0.05); #expect(outcome) }
+            seen.insert(Array(state.slots!.prefix(3)))
+        }
+        #expect(seen == [[255, 255, 20]])
+        #expect(state.lastSource == "10.0.0.1 + 10.0.0.2")
+        // the same address with another Physical port is a second sender too (two inputs of one node)
+        var inputs = ArtNetUniverseState()
+        _ = inputs.apply(ArtDmx(physical: 0, portAddress: 0, data: [9, 0]), from: "10.0.0.1", at: 0)
+        _ = inputs.apply(ArtDmx(physical: 1, portAddress: 0, data: [0, 9]), from: "10.0.0.1", at: 0.1)
+        #expect(inputs.slots?.prefix(2) == [9, 9] && inputs.lastSource == "10.0.0.1 + 10.0.0.1 input 1")
     }
 
-    /// 17 live Art-Net senders in rotation: every packet replaces the oldest gate, so each sender re-enters with a fresh
-    /// one; no packet is dropped (the sequence check is in effect off for them), and the state stays at 16 senders.
-    @Test func seventeenLiveArtNetSendersDropNothingAndStayBounded() {
+    /// A third sender is ignored (counted) while two merge; a sender silent for 10 s leaves the merge, then the third
+    /// gets in; when both stop, the last merge result holds. Sequence numbers are still checked per sender.
+    @Test func aThirdArtNetSenderIsIgnoredUntilOneIsSilentTenSeconds() {
         var state = ArtNetUniverseState()
-        var accepted = 0
-        for round in 0..<100 {
-            for n in 0..<17 where state.apply(ArtDmx(sequence: UInt8(round % 255 + 1), portAddress: 0, data: [1]), from: "10.0.0.\(n)", at: Double(round * 17 + n)) {
-                accepted += 1
-            }
-        }
-        #expect(accepted == 1700)
-        #expect((0..<17).filter { state.tracks("10.0.0.\($0)") }.count == ArtNetUniverseState.maxSenders)
-        #expect(state.replaced == 1700 - 16)
+        _ = state.apply(ArtDmx(sequence: 5, portAddress: 0, data: [100]), from: "10.0.0.1", at: 0)
+        _ = state.apply(ArtDmx(sequence: 5, portAddress: 0, data: [50]), from: "10.0.0.2", at: 0)
+        do { let outcome = !state.apply(ArtDmx(portAddress: 0, data: [200]), from: "10.0.0.3", at: 1); #expect(outcome) }
+        #expect(state.slots?[0] == 100 && state.ignored == 1 && !state.tracks("10.0.0.3"))
+        do { let outcome = !state.apply(ArtDmx(sequence: 4, portAddress: 0, data: [255]), from: "10.0.0.2", at: 2); #expect(outcome, "an old sequence is refused") }
+        #expect(state.slots?[0] == 100, "both stopped: the last merge result holds")
+        // 10.0.0.1 silent since 0: it is gone at 10.1; 10.0.0.2 sends on, so the third takes the free place
+        _ = state.apply(ArtDmx(sequence: 6, portAddress: 0, data: [50]), from: "10.0.0.2", at: 10.1)
+        #expect(state.slots?[0] == 50 && state.lastSource == "10.0.0.2")
+        do { let outcome = state.apply(ArtDmx(portAddress: 0, data: [200]), from: "10.0.0.3", at: 10.2); #expect(outcome) }
+        #expect(state.slots?[0] == 200 && state.lastSource == "10.0.0.2 + 10.0.0.3" && !state.tracks("10.0.0.1"))
     }
 
     /// A wire universe that feeds a configured one (its pair) is held while the table is full.
