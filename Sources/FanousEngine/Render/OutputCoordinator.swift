@@ -209,7 +209,7 @@ public final class OutputCoordinator {
         var stale: Set<CGDirectDisplayID> = []  // displays whose driver did not stop (B118)
         let master = masterDisplay
         if !stopMaster(), let master { stale.insert(master) }
-        var stopped = (headless?.stop() ?? true) && stale.isEmpty
+        var stopped = stopTicking(headless?.stop) && stale.isEmpty
         headless = nil
         for id in bound.keys {
             if bound[id]?.secondary?.stop() == false { stale.insert(id); stopped = false }
@@ -228,9 +228,9 @@ public final class OutputCoordinator {
 
     /// Joins every driver it owns (≤ 1 s each), so nothing ticks the compositor after this returns unless it logs (B113).
     public func stop() {
-        var joined = masterDriver?.stop() ?? true
+        var joined = stopTicking(masterDriver?.stop)
         masterDriver = nil
-        joined = (headless?.stop() ?? true) && joined
+        joined = stopTicking(headless?.stop) && joined
         headless = nil
         for (_, b) in bound {
             joined = (b.secondary?.stop() ?? true) && joined
@@ -348,7 +348,7 @@ public final class OutputCoordinator {
 
     /// false = the master's thread did not stop within 1 s, so a tick may still be in flight (B118).
     @discardableResult private func stopMaster() -> Bool {
-        let joined = masterDriver?.stop() ?? true
+        let joined = stopTicking(masterDriver?.stop)
         masterDriver = nil
         masterDisplay = nil
         compositor.outputSet = nil
@@ -361,20 +361,39 @@ public final class OutputCoordinator {
     func stopHeadless(display: String) {
         guard let driver = headless else { return }
         headless = nil
-        if driver.stop() {
+        if stopTicking(driver.stop) {
             forgetDrawnSet()
         } else {
             logger.warning("the headless render thread did not stop within 1 s while a master took over; its last tick may read the new set", metadata: ["display": "\(display)"])
         }
     }
 
-    /// Calls of `forgetDrawnSet` (tests).
+    /// Calls of `forgetDrawnSet` that forgot (tests).
     private(set) var drawnSetForgets = 0
+    /// Drivers that ticked the compositor and did not join within their stop's 1 s (B118): each entry joins again (at once
+    /// once its thread has exited). While any is still running, the compositor's last set is not forgotten.
+    private var strays: [() -> Bool] = []
+
+    /// Stops a driver that ticks the compositor; one that does not join is kept as a stray. True when it joined (or none).
+    private func stopTicking(_ stop: (() -> Bool)?) -> Bool {
+        guard let stop else { return true }
+        if stop() { return true }
+        strays.append(stop)
+        return false
+    }
+
+    /// A stray driver (tests: one whose join is `join`).
+    func addStray(_ join: @escaping () -> Bool) { strays.append(join) }
 
     /// The compositor forgets the set it drew last (B309), so the next driver's first tick cannot draw it on a busy lock.
-    /// Only while no driver ticks the compositor: the forget writes what the tick reads without a lock.
+    /// Only after every join succeeded: the forget writes what the tick reads without a lock. Otherwise it logs and
+    /// leaves the set (a trap mid-show would be worse than the stale set it guards against).
     private func forgetDrawnSet() {
-        precondition(masterDriver == nil && headless == nil, "forgetDrawnSet while a driver ticks the compositor")
+        strays.removeAll { $0() }
+        guard masterDriver == nil, headless == nil, strays.isEmpty else {
+            logger.error("the compositor's last output set is kept: a render thread may still tick", metadata: ["strays": "\(strays.count)"])
+            return
+        }
         drawnSetForgets += 1
         compositor.forgetTickOutputSet()
     }

@@ -7,6 +7,7 @@ import Foundation
 import Logging
 import Metal
 import QuartzCore
+import Synchronization
 import Testing
 
 @testable import FanousEngine
@@ -235,6 +236,23 @@ struct CompositorIdleTests {
         #expect(coordinator.drawnSetForgets == before + 1, "the headless driver joined: forgotten once")
         coordinator.stopHeadless(display: "test")  // a rebind with the master unchanged: no headless driver
         #expect(coordinator.drawnSetForgets == before + 1, "no headless driver: nothing forgotten")
+    }
+
+    /// B309 review: a driver whose stop did not join (a tick over 1 s) is a stray; while it may still tick, a later forget
+    /// must not run, even though no driver reference is left. Once the stray has exited, the next forget runs.
+    @MainActor @Test func aStrayDriverKeepsTheCompositorsSet() throws {
+        let rig = try Rig(idleWork: false, offscreen: false)
+        let coordinator = OutputCoordinator(compositor: rig.compositor, context: rig.context, fps: 60, displays: [], logger: testLogger)
+        coordinator.apply(outputs: [], clockMaster: nil)  // the headless driver ticks
+        defer { coordinator.stop() }
+        let exited = Atomic<Bool>(false)
+        coordinator.addStray { exited.load(ordering: .relaxed) }  // an earlier driver whose join failed
+        let before = coordinator.drawnSetForgets
+        coordinator.stopHeadless(display: "test")
+        #expect(coordinator.drawnSetForgets == before, "a stray may still tick: nothing forgotten")
+        exited.store(true, ordering: .relaxed)
+        try coordinator.setCanvases(.init(fps: 60, canvases: [.init(id: 1, width: Self.width, height: Self.height)]))
+        #expect(coordinator.drawnSetForgets > before, "the stray joined: the reconfigure forgets")
     }
 
     /// B31: the headless loop of an output coordinator without displays keeps running through a canvas change, at the
