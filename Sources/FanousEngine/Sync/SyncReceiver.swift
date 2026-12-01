@@ -136,35 +136,10 @@ final class SyncReceiver: @unchecked Sendable {
         var control = [UInt8](repeating: 0, count: 64)
         for _ in 0..<256 {  // a flood cannot hold the queue: the source fires again
             var stamp: UInt64 = 0
-            let count = Self.receive(fd, into: &buffer, control: &control, stamp: &stamp)
+            let count = UDPSend.receive(fd, into: &buffer, control: &control, stamp: &stamp)
             guard count > 0 else { return }  // EAGAIN: drained
             // the kernel's time, not this handler's: the queue's delay is not the master's (B317)
             receive(Array(buffer[0..<count]), at: stamp > 0 ? Double(stamp) / PacedThread.ticksPerSecond : CACurrentMediaTime())
-        }
-    }
-
-    /// `recvmsg` with the datagram's SCM_TIMESTAMP_MONOTONIC (mach absolute time, CACurrentMediaTime's clock) in
-    /// `stamp`, left 0 when the kernel gave none.
-    private static func receive(_ fd: Int32, into buffer: inout [UInt8], control: inout [UInt8], stamp: inout UInt64) -> Int {
-        buffer.withUnsafeMutableBytes { data in
-            control.withUnsafeMutableBytes { control in
-                var iov = iovec(iov_base: data.baseAddress, iov_len: data.count)
-                return withUnsafeMutablePointer(to: &iov) { iov in
-                    var message = msghdr(
-                        msg_name: nil, msg_namelen: 0, msg_iov: iov, msg_iovlen: 1, msg_control: control.baseAddress,
-                        msg_controllen: socklen_t(control.count), msg_flags: 0)
-                    let count = recvmsg(fd, &message, 0)
-                    let header = MemoryLayout<cmsghdr>.size  // 12: CMSG_DATA's offset (4-byte alignment on Darwin)
-                    // the only control message: no other option asks for one
-                    if count > 0, Int(message.msg_controllen) >= header + 8 {
-                        let h = control.loadUnaligned(as: cmsghdr.self)
-                        if h.cmsg_level == SOL_SOCKET, h.cmsg_type == SCM_TIMESTAMP_MONOTONIC, Int(h.cmsg_len) >= header + 8 {
-                            stamp = control.loadUnaligned(fromByteOffset: header, as: UInt64.self)
-                        }
-                    }
-                    return count
-                }
-            }
         }
     }
 

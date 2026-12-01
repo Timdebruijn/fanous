@@ -299,6 +299,28 @@ struct UniverseSettingsEngineTests {
         #expect(artnet.failure == nil)
     }
 
+    /// B311: `receivedAt`, where dmxToPhoton starts, is the time an sACN packet reached the socket
+    /// (SO_TIMESTAMP_MONOTONIC), so a busy DMX queue shows in the metric. A changed frame sent while the queue is held for
+    /// 100 ms is published with a `receivedAt` within 80 ms of the send (0.3–1.3 ms measured; the slack is for a
+    /// descheduled sender on a loaded Mac); before, it was the time the queue ran the packet, about 100 ms after it.
+    @Test func sacnReceivedAtIsTheSocketsTime() async throws {
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        var settings = UniverseSettings(for: Self.a0)
+        settings.protocols = .sacn
+        store.setUniverseSettings([Self.a0: settings])
+        let sacn = SACNReceiver(store: store, logger: testLogger, port: 0)
+        let port = try #require(sacn.start(groups: UniverseSettings.wire([Self.a0], over: .sacn, settings: [Self.a0: settings])))
+        defer { sacn.stop() }
+        sendUDP(try Self.sacn(64, sequence: 1), to: port)
+        #expect(await waitUntil { Self.intensity(store)?.raw == 0x4040 }, "port \(port)")
+        store.queue.async { usleep(100_000) }
+        let sent = DMXStore.now
+        sendUDP(try Self.sacn(128, sequence: 2), to: port)
+        #expect(await waitUntil { Self.intensity(store)?.raw == 0x8080 })
+        let delay = store.snapshots.withLatest { $0.receivedAt } - sent
+        #expect(delay >= -0.001 && delay < 0.08, "received \(delay * 1000) ms after the send")
+    }
+
     @Test func protocolSwitchesLiveToSACNOnThePair() async throws {
         let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
         let artnet = ArtNetReceiver(store: store, logger: testLogger, nodeName: "test", port: 0)

@@ -176,6 +176,8 @@ public final class SACNReceiver: @unchecked Sendable {
         }
         attempts = 0
         problem.withLock { $0 = nil }
+        var on: Int32 = 1  // each datagram carries the mach time the kernel queued it at (B311, as sync does since B317)
+        setsockopt(fd, SOL_SOCKET, SO_TIMESTAMP_MONOTONIC, &on, socklen_t(MemoryLayout<Int32>.size))
         let reader = DispatchSource.makeReadSource(fileDescriptor: fd, queue: store.queue)
         reader.setEventHandler { [weak self] in self?.read() }
         reader.setCancelHandler { close(fd) }
@@ -286,17 +288,17 @@ public final class SACNReceiver: @unchecked Sendable {
 
     private func read() {
         var buffer = [UInt8](repeating: 0, count: 1500)
+        var control = [UInt8](repeating: 0, count: 64)
         var host = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
         var sender = sockaddr_in()
         for _ in 0..<Self.drainLimit {
-            var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-            let count = withUnsafeMutablePointer(to: &sender) { p in
-                p.withMemoryRebound(to: sockaddr.self, capacity: 1) { recvfrom(fd, &buffer, buffer.count, 0, $0, &length) }
-            }
+            var stamp: UInt64 = 0
+            let count = UDPSend.receive(fd, into: &buffer, control: &control, stamp: &stamp, sender: &sender)
             guard count > 0 else { return }  // EAGAIN: drained
             guard case .data(let packet)? = try? SACN.parse(Array(buffer[0..<count])) else { continue }
             let from = inet_ntop(AF_INET, &sender.sin_addr, &host, socklen_t(host.count)) != nil ? String(decoding: host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) : ""
-            store.receive(sacn: packet, from: from)
+            // the kernel's time, where dmxToPhoton starts (B311): the wait for the DMX queue counts
+            store.receive(sacn: packet, from: from, receivedAt: stamp > 0 ? Double(stamp) / PacedThread.ticksPerSecond : nil)
         }
     }
 
