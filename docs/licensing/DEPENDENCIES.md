@@ -36,7 +36,7 @@ platform; the GPL's system-library exception covers linking against them.
 
 | Package | Version | License | GPLv3-compatible | Use |
 |---|---|---|---|---|
-| svelte | 5.59.1 (2026-11-20) | MIT | yes | UI framework (runtime ships) |
+| svelte | 5.59.2 (2026-11-25) | MIT | yes | UI framework (runtime ships) |
 | @sveltejs/vite-plugin-svelte | 7.3.2 (2026-11-23) | MIT | yes | build |
 | vite | 8.3.8 (2026-11-11) | MIT | yes | build/dev server |
 | vitest | 5.1.2 (2026-11-25) | MIT | yes | tests |
