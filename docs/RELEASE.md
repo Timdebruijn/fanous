@@ -150,6 +150,12 @@ On a fresh macOS user account (or a fresh Mac) with the notarized dmg:
 - [ ] the Local Network prompt appears on first Art-Net/sACN receive and the
       microphone prompt when an LTC input is chosen; both attributed to Fanous
 - [ ] `kill -9` of the engine: outputs back within 3 s (`scripts/soak.sh 0.1`)
+- [ ] the readiness probes read on the macOS release the notes name (B38): on the clean account, Show Mode's checks
+      (`docs/user/reference/readiness.md`) answer for Spotlight (`mdutil -s`), Time Machine (`tmutil status`), display
+      sleep (`pmset -g`), none "unknown" (an "unknown" from one of these three tools is a failure: the output format changed);
+      automatic updates (a preference read, no tool) may read "unknown" when the key `AutomaticallyInstallMacOSUpdates` was
+      never set on the fresh account: note it; the build's output format is pinned to that release, and a newer macOS is
+      rechecked here before the notes claim it
 - [ ] an iPad on the same network reaches `https://<mac>.local:8443`, accepts
       the certificate once (fingerprint under System › Network), WebCodecs
       preview plays (B46: done once on 2026-10-26, repeat per release)
