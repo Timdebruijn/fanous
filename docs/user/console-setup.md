@@ -268,6 +268,20 @@ They apply at once and are part of the project and of undo.
 > pair. For a main and a backup, keep "First in control, second standby",
 > or use sACN with priorities. The mode is set here only: a console's
 > ArtAddress merge commands are ignored.
+>
+> How a merge behaves (Fanous's rules where the Art-Net standard leaves it
+> open):
+> - LTP: a console that joins changes nothing until it moves a channel, so a
+>   console that starts up with all channels at zero does not black the
+>   universe.
+> - When one console stops, its levels stay in the merge for 10 s; then the
+>   universe jumps to the other console's levels (both modes).
+> - AcCancelMerge from one of the two consoles makes it the only source at
+>   its next packet; every other console is ignored until that one has been
+>   silent for 10 s.
+> - Changing this setting keeps what is shown: the two consoles carry over,
+>   HTP shows the higher of the two at once, and back to standby the console
+>   that came first is in control.
 
 Two timeouts exist. **Signal lost after** is this universe's: when it counts
 as lost and Hold on signal loss applies. The sACN **source timeout** is

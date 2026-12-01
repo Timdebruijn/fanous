@@ -60,7 +60,8 @@ Fanous, highest value wins**) and a line that explains the current one
 ([How Fanous works](../how-it-works.md#who-wins-the-four-who-controls-settings)).
 Latest change wins is LTP per channel between the console and Fanous's own
 sources; highest value wins is HTP for continuous channels. Neither has to do
-with sACN priority, which merges consoles.
+with merging consoles: that is the universe's sACN priority and its Two
+Art-Net senders setting.
 
 ## Fixture groups
 
@@ -119,7 +120,7 @@ switches to it.
 |---|---|
 | Name and fixtures | `A 0.0.0 · Layers 1–8, Master`; or "heard, nothing patched" (yellow), "feeds A 0.0.0" (the other protocol's universe of a patched one), "not used" (settings without a fixture) |
 | Health pill | Green `N packets · sender`: receiving. Yellow **never seen**: nothing has arrived since the engine started (the status bar says "silent" for the same state). Yellow **1.2 s**: the time since the last packet, less than the universe's Signal lost after. Yellow **quiet**: an unpatched universe that went quiet. Red **lost**: a patched universe quiet for longer than Signal lost after |
-| Summary line | Protocol · interface · hold, for example "Art-Net · All interfaces · Hold last values" |
+| Summary line | Protocol · interface · hold, for example "Art-Net · All interfaces · Hold last values"; "· Art-Net HTP merge" or "· Art-Net LTP merge" when the universe merges two Art-Net consoles |
 
 <img src="../images/universe-settings.png" width="712" alt="The Universes panel with A 0.0.0 opened: Protocol, Interface, Hold on signal loss and Signal lost after">
 
@@ -129,6 +130,7 @@ switches to it.
 | **Interface** | All interfaces, an interface with its addresses (`en0 (10.0.1.20)`), or one marked "(not present)" |
 | **Hold on signal loss** | Hold last values, Go to zero, UI and cues take over |
 | **Signal lost after (s)** | 1–60, steps of 0.5; 2.5 to start |
+| **Two Art-Net senders** | First in control, second standby; Merge, highest value (HTP); Merge, latest change (LTP); shown for Art-Net and Art-Net + sACN. A merge shows a red line under it: "Two consoles are merged per channel, 16-bit values and clip numbers too: see the guide before a show" ([Universe settings](../console-setup.md#universe-settings)) |
 | **sACN priority** | Highest wins, Merge equal (HTP); shown for sACN and Art-Net + sACN |
 
 A red line says "Interface X is not on this Mac: the universe receives
