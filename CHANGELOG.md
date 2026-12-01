@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- CI (B361): a non-blocking job on pushes to main runs the race suites (`ReferenceSwapTests`, `TripleBufferTests`) under the thread sanitizer (PR #527)
+- CI (B361): a job on pushes to main runs the race suites (`ReferenceSwapTests`, `TripleBufferTests`) under the thread sanitizer (PR #527)
 - Web: svelte-check 4.7.8 → 4.7.9; TypeScript 7 still outside its peer range (B247) (PR #507)
 - Web: svelte 5.59.1 → 5.59.2, runtime fixes (stale derived after a disconnect, effect flushing) (PR #506)
 
