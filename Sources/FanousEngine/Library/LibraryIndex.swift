@@ -135,6 +135,8 @@ public final class LibraryIndex: @unchecked Sendable {
     /// its date is this old (every write moves it), so a copy is read once, whole, not at every scan while it grows.
     /// Shortened by a test only.
     var settleTime: TimeInterval = 2
+    /// B430: the uptime clock the settle rule reads, around each file's stat; replaced by a test only.
+    var uptime: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     /// Cache writes and the bytes they wrote, for the tests (B328).
     let cacheWrites = Atomic<Int>(0), cacheBytes = Atomic<Int>(0)
     /// Show mode (DESIGN.md §14), set by the engine from `showMode.onChange`: cache writes and pruning wait (B328) and
@@ -181,6 +183,9 @@ public final class LibraryIndex: @unchecked Sendable {
         var pendingProbes: [(path: String, key: String)] = []
         /// B430: the files the last scan found still being written.
         var waiting: Set<String> = []
+        /// B430: per waiting file, the listing it is compared with (system uptime, size, date), replaced only when the file
+        /// changed: it settles at a scan that finds it as that listing at least `settleTime` later, never at a scan sooner.
+        var settling: [String: (since: TimeInterval, size: Int, modified: Double)] = [:]
         /// B267: the cache key that was in work when the engine stopped before this start, and how often that happened.
         var stoppedIn: (key: String, stops: Int)?
         /// B328: cache changes since the last write, and when that was (system uptime).
@@ -417,7 +422,8 @@ public final class LibraryIndex: @unchecked Sendable {
         let inShow = paused
         let now = Date().timeIntervalSince1970
         var waiting: Set<String> = []  // B430: written to now, not probed yet
-        let (cache, deferred, last) = state.withLock { ($0.cache, $0.deferred, $0.snapshot) }
+        var settling: [String: (since: TimeInterval, size: Int, modified: Double)] = [:]
+        let (cache, deferred, last, lastSettling) = state.withLock { ($0.cache, $0.deferred, $0.snapshot, $0.settling) }
         // B430: size and date of each file in the last scan; one that differs is being written, whatever its date says (a
         // server clock that is off, a date set only at close, a 2 s date resolution). A file the last scan did not list is
         // judged by its date alone: on such a volume a partial new file is probed at its first scan, and waits from the
@@ -444,16 +450,20 @@ public final class LibraryIndex: @unchecked Sendable {
             // a late movie (B161, a regular file) claims its number after everything else: one that shares a number with an
             // entry listed before B161 is the duplicate, so a show's folder/file numbers stay what they were
             let entries = list(folderURL)
-                .compactMap { name -> (name: String, values: URLResourceValues, late: Bool)? in
+                .compactMap { name -> (name: String, values: URLResourceValues, late: Bool, seen: ClosedRange<TimeInterval>)? in
                     let url = folderURL.appending(path: name)
+                    // B430: the uptime just before and just after the stat: a settle age is judged from before (never more
+                    // than it was), a new listing is dated after (never earlier); on a slow volume a scan reaches a file
+                    // seconds after it started
+                    let before = uptime()
                     guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey, .fileSizeKey]) else {
                         complete = false
                         return nil
                     }
-                    return (name, values, values.isDirectory != true && Self.lateMovieExtensions.contains(url.pathExtension.lowercased()))
+                    return (name, values, values.isDirectory != true && Self.lateMovieExtensions.contains(url.pathExtension.lowercased()), before...max(before, uptime()))
                 }
                 .sorted { ($0.late ? 1 : 0, $0.name) < ($1.late ? 1 : 0, $1.name) }
-            for (name, values, late) in entries {
+            for (name, values, late, seen) in entries {
                 let url = folderURL.appending(path: name)
                 let isDirectory = values.isDirectory == true
                 let ext = url.pathExtension.lowercased()
@@ -486,11 +496,12 @@ public final class LibraryIndex: @unchecked Sendable {
                     item.status = cached.status
                     item.reason = cached.reason
                     if !inShow, cache[Self.cacheKey(item)] == nil { probes.append((url.path, Self.cacheKey(item))) }  // playable while its thumbnail waits
-                } else if (-settleTime..<settleTime).contains(now - modified) || lastSeen[url.path].map({ $0 != (size, modified) }) == true {
-                    // "probing" until a scan finds it settled (scheduled below): its date settleTime old and its size and date
-                    // those of the scan before. A date up to that much ahead is a write since `now` was taken, one further
-                    // ahead (another machine's clock) is not waited for
+                } else if let wait = settleWait(
+                    size: size, modified: modified, now: now, seen: seen, compared: lastSettling[url.path], last: lastSeen[url.path])
+                {
+                    // "probing" until a scan finds it settled (scheduled below)
                     waiting.insert(url.path)
+                    settling[url.path] = wait
                 } else {
                     probes.append((url.path, Self.cacheKey(item)))
                 }
@@ -512,6 +523,7 @@ public final class LibraryIndex: @unchecked Sendable {
             if same { snapshot = unchanged }
             s.snapshot = snapshot
             s.waiting = waiting
+            s.settling = settling
             s.byKey = byKey
             s.pendingProbes = probes
             s.scanComplete = complete
@@ -526,6 +538,24 @@ public final class LibraryIndex: @unchecked Sendable {
             changed()
         }
         probeWake.signal()  // also with nothing to probe: the drain prunes what this scan no longer lists (B328)
+    }
+
+    /// B430: the listing a file still being written is compared with from now on, nil when it has settled. It waits while
+    /// its date is less than `settleTime` old (or up to that much ahead: a write since `now` was taken; one further ahead,
+    /// another machine's clock, is not waited for), while its size or date differs from the listing it was compared with
+    /// (or, waiting for the first time, from the last scan's), and until that listing is `settleTime` old on the uptime
+    /// clock, stat to stat: a scan brought forward (an event, a Rescan) right after another settles nothing. `seen`: the
+    /// uptime around this stat; a new listing is dated at its end, the age judged at its start. A file the last scan did
+    /// not list, with an old date, settles at once.
+    private func settleWait(
+        size: Int, modified: Double, now: Double, seen: ClosedRange<TimeInterval>, compared: (since: TimeInterval, size: Int, modified: Double)?,
+        last: (Int, Double)?
+    ) -> (since: TimeInterval, size: Int, modified: Double)? {
+        let fresh = (-settleTime..<settleTime).contains(now - modified)
+        if let compared, compared.size == size, compared.modified == modified {
+            return fresh || seen.lowerBound - compared.since < settleTime ? compared : nil
+        }
+        return fresh || compared != nil || last.map({ $0 != (size, modified) }) == true ? (seen.upperBound, size, modified) : nil
     }
 
     /// B430: `snapshot` with the size and date of the files in `waiting` that it lists as probing left out, so a file that
