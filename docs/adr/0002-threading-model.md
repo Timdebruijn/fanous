@@ -169,8 +169,8 @@ it on the encoding queue: no longer than on Control before.
 ## Amendment 2026-12-01 (B315): Freeze's copies come from a pool
 
 Engaging Freeze made a canvas-sized texture on the render thread that drew the
-output (387 allocations on that tick) and, when Metal refused it, played the
-output live while the console showed Freeze. The copies now come from
+output and, when Metal refused it, played the output live while the console
+showed Freeze. The copies now come from
 `FreezePool`: one spare per canvas made with the canvases, taken by the render
 thread at engage and made again by the media loader. Its `Mutex` is a
 blocking lock that render threads take only when Freeze engages or ends,

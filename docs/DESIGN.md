@@ -2306,8 +2306,10 @@ is committed. When the last plan holding the newest copy releases, the copy
 becomes the spare again. A canvas that gets nothing at all (no spare, no hold
 to share) draws its slices black, never live, and the hold is tried again each
 frame (`OutputPlan.missed`). Engaging Freeze no longer makes a texture on the
-render thread: 387 allocations on the engage tick before, the blit encoder's
-after (`mallocCounterFreezeEngageMakesNoTexture`). The pool's lock is taken by
+render thread (18 to 88 µs at 1080p measured, and the call that could fail):
+a repeated engage allocates 28 on the ticking thread instead of 37; the first
+engage in a process is dominated by Metal's own first use either way
+(`mallocCounterFreezeEngage`). The pool's lock is taken by
 render threads only when Freeze engages or ends, and it only moves
 references. An edit while frozen recompiles the plans: the new
 `OutputSet` carries the last set that rendered (`previous`, behind a mutex; a set

@@ -1213,11 +1213,11 @@ struct OutputPassTests {
         print("secondary display copy × 100: \(mallocs) allocations")
     }
 
-    /// B315: the tick on which Freeze engages allocates nothing for the hold on the ticking thread beyond Metal's blit
-    /// encoder (before: a texture descriptor, the copy texture, its label and the held dictionary per canvas). Release only,
-    /// like the other `mallocCounter` checks (`scripts/check-mallocs.sh`).
+    /// B315: allocations on the tick Freeze engages, printed (no limit: Metal's own first use dominates the first engage in a
+    /// process, 387 before B315 and 38 to 372 after; a repeated engage was 37 before and 28 after). That no texture is made
+    /// at engage is checked by identity in `freezesOnOneTickShareOneCopyFromThePool`. Release only (`scripts/check-mallocs.sh`).
     @Test(.mallocCounter)
-    func mallocCounterFreezeEngageMakesNoTexture() throws {
+    func mallocCounterFreezeEngage() throws {
         try requireMallocCounter()
         let rig = try Rig(OutputConfig(id: 1), value: 200)
         var target = 3600.0
@@ -1233,10 +1233,6 @@ struct OutputPassTests {
         for _ in 0..<3 { _ = tick(.normal) }  // released: the copy is the spare again
         let again = tick(.freeze)
         print("freeze engage: \(engage - normal) allocations on the ticking thread above a normal tick (\(normal)), \(again - normal) the second time")
-        #if !DEBUG
-            // the first engage in a process varies with Metal's own first use (38 to 372 measured); a repeated one does not
-            #expect(again - normal < 100, "a texture made on the render thread costs several hundred (B315)")
-        #endif
     }
 
     /// Presets from a hand-edited or foreign file never fail the output: number 0 and 256 are not presets (ch 6 = 0 is the
