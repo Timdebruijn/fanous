@@ -194,15 +194,15 @@ The fixtures hold their last values meanwhile, unless the universe's
    you patched 0, `A 0.0.1` says that while `A 0.0.0` stays silent.
 4. Network: Mac and console on the same subnet, one active interface, the
    firewall allowing UDP 6454 (Art-Net) and 5568 (sACN).
-5. Two sources on one universe: on Art-Net the first sender owns the
-   universe and a second is its standby, whose levels do not apply until
-   the first has been silent for Signal lost after (at least 4.5 s); the
-   universe's source on
-   the Patch screen reads "10.0.0.1 (10.0.0.2 standby)". A console that
-   moves nothing may be the standby: stop the other one, or send each
-   universe from one console. A third Art-Net sender shows only in the log
-   ("packets of a third Art-Net sender ignored"). sACN takes the highest
-   priority.
+5. Two sources on one universe: Art-Net has no priority, so the first
+   Art-Net sender is in control and a second is standby, whose levels do
+   not apply until the first has been silent for Signal lost after (at
+   least 4.5 s), or until it sends AcCancelMerge. The universe's source on
+   the Patch screen reads "10.0.0.1 (10.0.0.2 standby)" and the log says
+   "two Art-Net senders on one universe". A console that moves nothing may
+   be the standby: stop the other one, or send each universe from one
+   console. A third Art-Net sender shows only in the log ("packets of a
+   third Art-Net sender ignored"). sACN takes the highest priority.
 6. The console lost the engine after the network dropped (a cable pulled,
    a switch restarted, the Mac woke from sleep): the [log](#logs) says
    "Art-Net listener failed; trying again" (or "OSC UDP failed; trying

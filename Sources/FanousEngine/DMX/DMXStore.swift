@@ -25,6 +25,8 @@ public struct UniverseInfo: Encodable, Sendable {
     public var packets: Int
     public var source: String
     public var ageSeconds: Double
+    /// Two Art-Net senders: the first in control, the other standby (B306); Art-Net cannot rank them.
+    public var conflict: Bool
 }
 
 public struct InternalValueInfo: Encodable, Sendable {
@@ -159,6 +161,28 @@ public final class DMXStore: @unchecked Sendable {
         for universe in table.apply(artnet: packet, from: source, at: now) {
             announce(universe, source: source)
             resolve(universe: universe, at: now)
+        }
+        for notice in table.takeNotices() { tell(notice, at: now) }
+    }
+
+    /// ArtAddress AcCancelMerge from `source` (B306): on every universe with two senders the next ArtDmx decides.
+    func cancelMerge(from source: String, at now: TimeInterval = DMXStore.now) {
+        table.cancelMerge(from: source, at: now)
+    }
+
+    /// When a universe last warned of a second Art-Net sender: once a minute per universe at most.
+    private var conflictWarned: [UniverseID: TimeInterval] = [:]
+
+    private func tell(_ notice: UniverseTable.Notice, at now: TimeInterval) {
+        switch notice.kind {
+        case .secondSender:
+            if let last = conflictWarned[notice.universe], now - last < 60 { return }
+            conflictWarned[notice.universe] = now
+            logger.warning(
+                "two Art-Net senders on one universe; Art-Net has no priority: the first is in control, the other standby",
+                metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)"])
+        case .takenByCancel:
+            logger.info("Art-Net control of a universe taken (AcCancelMerge)", metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)"])
         }
     }
 
@@ -666,7 +690,7 @@ public final class DMXStore: @unchecked Sendable {
         let universes = statuses.map { status in
             UniverseInfo(
                 id: status.universe.description, active: status.active, packets: status.packets, source: status.source,
-                ageSeconds: status.lastSeen > 0 ? ((now - status.lastSeen) * 1000).rounded() / 1000 : -1)
+                ageSeconds: status.lastSeen > 0 ? ((now - status.lastSeen) * 1000).rounded() / 1000 : -1, conflict: status.conflict)
         }
         var fixtures: [String: [ResolvedParameterInfo]] = [:]
         var policies: [String: String] = [:]

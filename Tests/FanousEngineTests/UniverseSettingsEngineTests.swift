@@ -300,6 +300,33 @@ struct UniverseSettingsEngineTests {
 
     static func frame(_ level: UInt8) -> ArtDmx { ArtDmx(portAddress: 0, data: [UInt8](repeating: level, count: 512)) }
 
+    /// B306 over the wire: ArtAddress is answered with an ArtPollReply; AcLedNormal changes nothing; AcCancelMerge from
+    /// the senders' address (loopback: both senders share it, told apart by Physical) lets the standby's next packet
+    /// take control while the owner keeps sending. The live document flags the universe and the log warns once.
+    @Test func artAddressCancelMergeOverTheWire() async throws {
+        let lines = HTTPSServerLogTests.Lines()
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
+        let artnet = ArtNetReceiver(store: store, logger: testLogger, nodeName: "test", port: 0)
+        try artnet.start()
+        defer { artnet.stop() }
+        let port = try await listeningPort { artnet.boundPort }
+        #expect(await Self.listening(port))
+        let owner = ArtDmx(physical: 1, portAddress: 0, data: [0x10, 0x10]).encoded(), standby = ArtDmx(physical: 0, portAddress: 0, data: [0x20, 0x20]).encoded()
+        sendUDP([owner, standby, owner, standby], to: port)
+        #expect(await waitUntil { store.snapshot().universes.first { $0.id == "artnet:0.0.0" }?.packets == 4 })
+        #expect(Self.intensity(store)?.raw == 0x1010 && store.snapshot().universes.first { $0.id == "artnet:0.0.0" }?.conflict == true)
+        #expect(sendUDP([ArtAddress(command: 0x02).encoded()], to: port, reply: 1).replied, "ArtAddress is answered")
+        sendUDP([standby, owner], to: port)
+        #expect(await waitUntil { store.snapshot().universes.first { $0.id == "artnet:0.0.0" }?.packets == 6 })
+        #expect(Self.intensity(store)?.raw == 0x1010, "AcLedNormal changes nothing")
+        #expect(sendUDP([ArtAddress(command: ArtAddress.cancelMerge).encoded()], to: port, reply: 1).replied)
+        sendUDP([standby, owner, owner], to: port)
+        #expect(await waitUntil { store.snapshot().universes.first { $0.id == "artnet:0.0.0" }?.packets == 9 })
+        #expect(Self.intensity(store)?.raw == 0x2020, "the cancel's next packet took control; the old owner's are standby")
+        #expect(lines.all.withLock { $0.filter { $0.hasPrefix("two Art-Net senders on one universe") }.count } == 1)
+        #expect(lines.all.withLock { $0.contains { $0.hasPrefix("Art-Net control of a universe taken (AcCancelMerge)") } })
+    }
+
     /// A port someone holds without SO_REUSEPORT (nc -u -l 5568) fails the bind: the engine catches it and runs on.
     @Test func sacnBindFailureThrowsAndReadinessWarns() throws {
         let (holder, port) = try holdUDP()

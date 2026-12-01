@@ -283,6 +283,62 @@ import Testing
         #expect(state.slots?[0] == 2 && state.lastSource == "10.0.0.3 (10.0.0.2 standby)")
     }
 
+    /// B306: AcCancelMerge. From the standby: its next packet takes control while the owner still sends; the old owner is
+    /// the standby, and gets control back only by its own cancel (or the timeout). From an address that is neither sender:
+    /// the next packet of either takes control (the specification's "next ArtDmx"). With one sender: nothing. Unused
+    /// for `cancelLapse` (3 s): it lapses.
+    @Test func cancelMergeHandsControlToTheNextPacket() {
+        func two() -> ArtNetUniverseState {
+            var state = ArtNetUniverseState()
+            _ = state.apply(ArtDmx(portAddress: 0, data: [100]), from: "10.0.0.1", at: 0)
+            _ = state.apply(ArtDmx(portAddress: 0, data: [50]), from: "10.0.0.2", at: 0.1)
+            return state
+        }
+        var state = two()
+        state.cancelMerge(from: "10.0.0.2", at: 0.2)
+        _ = state.apply(ArtDmx(portAddress: 0, data: [100]), from: "10.0.0.1", at: 0.3)
+        #expect(state.slots?[0] == 100, "the owner's packet does not decide a cancel the standby asked for")
+        _ = state.apply(ArtDmx(portAddress: 0, data: [50]), from: "10.0.0.2", at: 0.4)
+        #expect(state.slots?[0] == 50 && state.lastSource == "10.0.0.2 (10.0.0.1 standby)" && state.notice == .takenByCancel)
+        _ = state.apply(ArtDmx(portAddress: 0, data: [100]), from: "10.0.0.1", at: 0.5)
+        #expect(state.slots?[0] == 50, "the old owner is the standby now")
+        state.cancelMerge(from: "10.0.0.1", at: 0.6)
+        _ = state.apply(ArtDmx(portAddress: 0, data: [101]), from: "10.0.0.1", at: 0.7)
+        #expect(state.slots?[0] == 101, "and takes control back by its own cancel")
+
+        var third = two()
+        third.cancelMerge(from: "10.0.0.9", at: 0.2)
+        _ = third.apply(ArtDmx(portAddress: 0, data: [50]), from: "10.0.0.2", at: 0.3)
+        #expect(third.slots?[0] == 50, "a cancel from neither: the next packet's sender")
+
+        var one = ArtNetUniverseState()
+        _ = one.apply(ArtDmx(portAddress: 0, data: [100]), from: "10.0.0.1", at: 0)
+        one.cancelMerge(from: "10.0.0.2", at: 0.1)
+        _ = one.apply(ArtDmx(portAddress: 0, data: [50]), from: "10.0.0.2", at: 0.2)
+        #expect(one.slots?[0] == 100, "one sender at the cancel: nothing pending, the newcomer is the standby")
+
+        var lapsed = two()
+        lapsed.cancelMerge(from: "10.0.0.2", at: 0.2)
+        _ = lapsed.apply(ArtDmx(portAddress: 0, data: [100]), from: "10.0.0.1", at: 3.0)
+        _ = lapsed.apply(ArtDmx(portAddress: 0, data: [50]), from: "10.0.0.2", at: 3.3)
+        #expect(lapsed.slots?[0] == 100, "3.1 s after the cancel it has lapsed")
+    }
+
+    /// The second sender's arrival is a notice once; the universe reports the conflict while both are there.
+    @Test func aSecondSenderIsANoticeAndAConflict() {
+        var table = UniverseTable()
+        let a0 = UniverseID(.artnet, 0)
+        _ = table.apply(artnet: ArtDmx(portAddress: 0, data: [100]), from: "10.0.0.1", at: 0)
+        #expect(table.takeNotices().isEmpty && !table.status(for: a0, at: 0).conflict)
+        _ = table.apply(artnet: ArtDmx(portAddress: 0, data: [50]), from: "10.0.0.2", at: 0.1)
+        #expect(table.takeNotices() == [UniverseTable.Notice(universe: a0, kind: .secondSender, source: "10.0.0.1 (10.0.0.2 standby)")])
+        _ = table.apply(artnet: ArtDmx(portAddress: 0, data: [50]), from: "10.0.0.2", at: 0.2)
+        #expect(table.takeNotices().isEmpty && table.status(for: a0, at: 0.2).conflict)
+        table.cancelMerge(from: "10.0.0.2", at: 0.3)
+        _ = table.apply(artnet: ArtDmx(portAddress: 0, data: [50]), from: "10.0.0.2", at: 0.4)
+        #expect(table.takeNotices().map(\.kind) == [.takenByCancel] && table.slots(for: a0)?[0] == 50)
+    }
+
     /// The table hands each universe's own loss timeout to the takeover: at 8 s the standby waits 8 s, not the 4.5 s floor
     /// (a default parameter of 2.5 s would hide a call that passes none).
     @Test func theTakeoverUsesTheUniversesOwnLossTimeout() {

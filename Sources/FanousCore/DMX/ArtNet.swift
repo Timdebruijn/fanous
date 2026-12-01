@@ -15,18 +15,20 @@ public enum ArtNet {
         case poll = 0x2000
         case pollReply = 0x2100
         case dmx = 0x5000
+        case address = 0x6000
         case timeCode = 0x9700
     }
 
     public enum Packet: Equatable, Sendable {
         case poll(ArtPoll)
         case dmx(ArtDmx)
+        case address(ArtAddress)
         case timeCode(ArtTimeCode)
     }
 
     public enum ParseError: Error, Equatable { case tooShort, badHeader, badVersion, badLength, badField }
 
-    /// nil for every OpCode but ArtPoll, ArtDmx and ArtTimeCode: the engine acts on nothing else.
+    /// nil for every OpCode but ArtPoll, ArtDmx, ArtAddress and ArtTimeCode: the engine acts on nothing else.
     public static func parse(_ bytes: [UInt8]) throws -> Packet? {
         guard bytes.count >= 10 else { throw ParseError.tooShort }
         guard Array(bytes[0..<8]) == header else { throw ParseError.badHeader }
@@ -39,6 +41,10 @@ public enum ArtNet {
             guard length >= 2, length <= 512, bytes.count >= 18 + length else { throw ParseError.badLength }
             let portAddress = UInt16(bytes[15] & 0x7F) << 8 | UInt16(bytes[14])
             return .dmx(ArtDmx(sequence: bytes[12], physical: bytes[13], portAddress: portAddress, data: Array(bytes[18..<18 + length])))
+        case .address:
+            guard bytes.count >= ArtAddress.size else { throw ParseError.tooShort }
+            try checkVersion(bytes)
+            return .address(ArtAddress(command: bytes[ArtAddress.commandOffset]))
         case .poll:
             guard bytes.count >= 14 else { throw ParseError.tooShort }
             try checkVersion(bytes)
@@ -61,6 +67,30 @@ public enum ArtNet {
     }
 
     static func opCodeBytes(_ op: OpCode) -> [UInt8] { [UInt8(op.rawValue & 0xFF), UInt8(op.rawValue >> 8)] }
+}
+
+/// ArtAddress (OpAddress 0x6000; Art-Net 4, Protocol Release V1.4, Document Revision 1.4dp, printed pages 38–41): a
+/// controller's remote programming of a node. Fanous is not programmed over Art-Net: only the Command field is read, and
+/// of its commands only AcCancelMerge acts (B306); names, port-address switches, the sACN priority and every other
+/// command are ignored. Layout: header, OpCode, protocol version, NetSwitch, BindIndex, Port Name [18], Long Name [64],
+/// SwIn [4], SwOut [4], SubSwitch, AcnPriority, Command: the Command byte is at offset 106 of 107.
+public struct ArtAddress: Equatable, Sendable {
+    public static let size = 107
+    public static let commandOffset = 106
+    /// AcCancelMerge: the next ArtDmx ends a merge (here: decides who controls a universe with two senders).
+    public static let cancelMerge: UInt8 = 0x01
+    public var command: UInt8
+
+    public init(command: UInt8) { self.command = command }
+
+    /// A packet with every programming field at "no change" (zero, AcnPriority 255) and `command` (tests).
+    public func encoded() -> [UInt8] {
+        var bytes = ArtNet.header + ArtNet.opCodeBytes(.address) + [0, UInt8(ArtNet.protocolVersion)]
+        bytes += [UInt8](repeating: 0, count: Self.size - bytes.count)
+        bytes[Self.commandOffset - 1] = 255
+        bytes[Self.commandOffset] = command
+        return bytes
+    }
 }
 
 public struct ArtPoll: Equatable, Sendable {

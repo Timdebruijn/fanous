@@ -64,6 +64,10 @@ public final class ArtNetReceiver: @unchecked Sendable {
                 switch packet {
                 case .dmx(let dmx): store.receive(artnet: dmx, from: source)
                 case .poll: reply(to: connection)
+                case .address(let address):
+                    // a node answers ArtAddress with an ArtPollReply (Art-Net 4); only AcCancelMerge acts (B306)
+                    reply(to: connection)
+                    if address.command == ArtAddress.cancelMerge { store.cancelMerge(from: source) }
                 case .timeCode: break  // the Art-Net timecode source (docs/timecode-out.md §4) reads it; nothing yet
                 }
             }

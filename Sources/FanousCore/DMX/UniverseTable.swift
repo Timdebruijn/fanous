@@ -158,6 +158,19 @@ public struct ArtNetUniverseState: Sendable, Equatable {
     private var senders: [Sender] = []
     /// Index of the owner in `senders`; nil before the first sender.
     private var ownerIndex: Int?
+    /// AcCancelMerge from `host` (B306), pending until the next ArtDmx decides who controls the universe.
+    private struct Cancel: Equatable {
+        var host: String
+        var at: TimeInterval
+    }
+    private var cancel: Cancel?
+    /// A cancel that sees no ArtDmx of the two senders within this long lapses.
+    public static let cancelLapse: TimeInterval = 3
+    /// What happened that the operator is told (`UniverseTable.takeNotices`): a second sender joined, a cancel moved
+    /// control. Cleared by the table after each packet.
+    var notice: UniverseTable.Notice.Kind?
+    /// Two senders: an owner and a standby, which Art-Net cannot rank (the live document's `conflict`).
+    public var conflict: Bool { senders.count == 2 }
     /// Packets of a third sender ignored; `UniverseTable` collects them.
     var ignored = 0
     /// Whether the owner has delivered a frame.
@@ -198,6 +211,20 @@ public struct ArtNetUniverseState: Sendable, Equatable {
             return false
         }
         let accepted = senders[found].take(packet, at: time)
+        if changed, senders.count == 2 { notice = .secondSender }
+        if let pending = cancel {
+            // our reading of AcCancelMerge: the asking console's next packet takes control; one from an address that is
+            // neither sender lets the next packet of either take it (the specification's "next ArtDmx")
+            if time - pending.at > Self.cancelLapse || senders.count < 2 {
+                cancel = nil
+            } else if accepted, senders[found].host == pending.host || !senders.contains(where: { $0.host == pending.host }) {
+                cancel = nil
+                if ownerIndex != found {
+                    ownerIndex = found
+                    notice = .takenByCancel
+                }
+            }
+        }
         ownerIndex = Self.owner(of: senders, current: ownerIndex, at: time, takeover: takeover)
         if dropSilentStandby(at: time, takeover: takeover) { changed = true }  // the old owner after a takeover
         if changed || ownerIndex != owner, let owner = ownerIndex {
@@ -219,6 +246,12 @@ public struct ArtNetUniverseState: Sendable, Equatable {
         return true
     }
 
+    /// ArtAddress AcCancelMerge from `host`: with two senders, the next ArtDmx decides who controls the universe.
+    public mutating func cancelMerge(from host: String, at time: TimeInterval) {
+        guard senders.count == 2 else { return }
+        cancel = Cancel(host: host, at: time)
+    }
+
     /// Whether `source` (an address) is the owner or the standby.
     public func tracks(_ source: String) -> Bool { senders.contains { $0.host == source } }
 }
@@ -229,6 +262,8 @@ public struct UniverseStatus: Equatable, Sendable {
     public var lastSeen: TimeInterval
     public var packets: Int
     public var source: String
+    /// Two Art-Net senders: one in control, one standby (B306).
+    public var conflict = false
 }
 
 /// All received universes, both transports, routed by the per-universe settings (B28): a wire packet feeds its own
@@ -324,7 +359,35 @@ public struct UniverseTable: Sendable {
 
     /// The universes the packet fed (empty: wrong interface, out of sequence, or nobody listens).
     public mutating func apply(artnet packet: ArtDmx, from source: String, at time: TimeInterval) -> [UniverseID] {
-        feed(packet.universeID, from: source, at: time) { $0.artnet.apply(packet, from: source, at: time, timeout: $1) }
+        let fed = feed(packet.universeID, from: source, at: time) { $0.artnet.apply(packet, from: source, at: time, timeout: $1) }
+        for id in targets(of: packet.universeID) {
+            guard let kind = entries[id]?.artnet.notice else { continue }
+            entries[id]?.artnet.notice = nil
+            notices.append(Notice(universe: id, kind: kind, source: entries[id]?.artnet.lastSource ?? ""))
+        }
+        return fed
+    }
+
+    /// What the operator is told about Art-Net senders (B306), for the store to log.
+    public struct Notice: Equatable, Sendable {
+        public enum Kind: Sendable { case secondSender, takenByCancel }
+        public var universe: UniverseID
+        public var kind: Kind
+        /// The universe's source text after it: "10.0.0.1 (10.0.0.2 standby)".
+        public var source: String
+    }
+    private var notices: [Notice] = []
+
+    /// The notices since the last call; empty (no allocation) when nothing happened.
+    public mutating func takeNotices() -> [Notice] {
+        guard !notices.isEmpty else { return [] }
+        defer { notices = [] }
+        return notices
+    }
+
+    /// ArtAddress AcCancelMerge from `host`: every universe with two Art-Net senders lets its next ArtDmx decide.
+    public mutating func cancelMerge(from host: String, at time: TimeInterval) {
+        for id in entries.keys { entries[id]?.artnet.cancelMerge(from: host, at: time) }
     }
 
     public mutating func apply(sacn packet: SACNData, from sender: String = "", at time: TimeInterval) -> [UniverseID] {
@@ -419,7 +482,7 @@ public struct UniverseTable: Sendable {
         let seen = entry?.lastSeen ?? 0
         return UniverseStatus(
             universe: id, active: seen > 0 && time - seen <= settings(for: id).lossTimeout, lastSeen: seen, packets: entry?.packets ?? 0,
-            source: entry?.source ?? "")
+            source: entry?.source ?? "", conflict: entry?.artnet.conflict ?? false)
     }
 
     public var knownUniverses: [UniverseID] { entries.filter { $0.value.packets > 0 }.keys.sorted() }

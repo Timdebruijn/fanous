@@ -122,4 +122,17 @@ import Testing
         #expect(replies[2].net == 1 && replies[2].ports.map(\.universe) == [0] && replies[2].bindIndex == 3)
         #expect(ArtPollReply.replies(universes: [], ipAddress: [10, 0, 0, 1], shortName: "L", longName: "L", nodeReport: "").count == 1)
     }
+
+    /// B306: ArtAddress as the specification lays it out (Art-Net 4, Document Revision 1.4dp, printed pages 38–41): 107
+    /// bytes, OpCode 0x6000 low byte first, the Command byte last. Only the command is read; a short packet is refused.
+    @Test func parsesTheArtAddressCommand() throws {
+        var bytes = Array("Art-Net\0".utf8) + [0x00, 0x60, 0, 14]
+        bytes += [0x81, 1] + [UInt8](repeating: 0x41, count: 18) + [UInt8](repeating: 0x42, count: 64)  // switches and names
+        bytes += [0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x83, 255, 0x01]  // SwIn, SwOut, SubSwitch, AcnPriority, Command
+        #expect(bytes.count == 107)
+        #expect(try ArtNet.parse(bytes) == .address(ArtAddress(command: ArtAddress.cancelMerge)))
+        #expect(try ArtNet.parse(ArtAddress(command: 0x02).encoded()) == .address(ArtAddress(command: 0x02)))  // AcLedNormal: read, not acted on
+        #expect(throws: ArtNet.ParseError.tooShort) { try ArtNet.parse(Array(bytes.prefix(106))) }
+        #expect(ArtAddress(command: 0x01).encoded() == Array(bytes.prefix(12)) + [UInt8](repeating: 0, count: 93) + [255, 0x01])
+    }
 }
