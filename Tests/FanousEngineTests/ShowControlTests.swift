@@ -1685,7 +1685,7 @@ struct ShowControlTests {
         context.libraryRoot = NSHomeDirectory()
         let items = Readiness.check(context, acknowledged: ["dmx"])
         let ids = items.map(\.id)
-        #expect(ids == ["project", "power", "thermal", "disk", "memory", "dmx", "interfaces", "artnetport", "sacnport", "oscport", "outputs", "modes", "syncmaster", "syncpackets", "camera", "screen", "microphone", "audiodevice", "decoders", "maskimages", "library", "spotlight", "updates", "timemachine", "focus", "displaysleep", "hardware"])
+        #expect(ids == ["project", "power", "thermal", "disk", "home", "memory", "dmx", "interfaces", "artnetport", "sacnport", "oscport", "outputs", "modes", "syncmaster", "syncpackets", "camera", "screen", "microphone", "audiodevice", "decoders", "maskimages", "library", "spotlight", "updates", "timemachine", "focus", "displaysleep", "hardware"])
         let dmx = items.first { $0.id == "dmx" }!
         #expect(dmx.state == .fail && dmx.acknowledged && !dmx.blocks)
         let outputs = items.first { $0.id == "outputs" }!
@@ -1703,6 +1703,42 @@ struct ShowControlTests {
         // B182: an exclusion under Spotlight Privacy is not readable without root, so the hint must not offer it
         #expect(items.first { $0.id == "spotlight" }!.fix == "sudo mdutil -i off <volume>")
         #expect(items.allSatisfy { !$0.fix.isEmpty && !$0.detail.isEmpty })
+    }
+
+    /// B188: readiness item `home` fails when the last project save or show-mode state write failed, or when the project
+    /// folder's volume has less than 1 GB free; the free space is the test's.
+    @Test func theProjectFolderItemFailsOnAFailedSaveOrALowVolume() {
+        var context = ReadinessContext()
+        context.freeSpace = { _ in 50 }
+        let home = { Readiness.check(context, acknowledged: []).first { $0.id == "home" }! }
+        #expect(home().state == .ok && home().detail == "writable, 50.0 GB free")
+        context.freeSpace = { _ in 0.4 }
+        #expect(home().state == .fail && home().detail == "0.4 GB free")
+        context.freeSpace = { _ in 50 }
+        context.saveFailure = "project not saved: no room"
+        #expect(home().state == .fail && home().detail == "project not saved: no room")
+    }
+
+    /// B188: the engine reports a failed project save (its folder is missing: a full or unwritable folder fails the same
+    /// way) and a failed show-mode state write to readiness, and clears each once a write works.
+    @Test func aFailedSaveReachesTheReadinessContext() throws {
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        let folder = tempFile("b188-project")
+        engine.projectFile = folder.appending(path: "project.json")
+        defer { engine.autosave?.cancel() }
+        #expect(engine.readinessContext().saveFailure == nil)
+        engine.projectChanged(["name": "first", "showLock": false])  // the first save is at once (B240's test), and fails
+        engine.feedQueue.sync {}
+        #expect(engine.readinessContext().saveFailure?.hasPrefix("project not saved: ") == true)
+        #expect(engine.readinessContext().saveFolder == folder.path)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        engine.projectChanged(["name": "locked", "showLock": true])  // a lock change: saved at once, and it works
+        engine.feedQueue.sync {}
+        #expect(engine.readinessContext().saveFailure == nil, "a save that worked left the failure")
+        engine.showMode.persist(to: tempFile("b188-missing").appending(path: "show-state.json"))
+        engine.showMode.enter()
+        defer { engine.showMode.leave() }
+        #expect(engine.readinessContext().saveFailure?.hasPrefix("show mode state not saved: ") == true)
     }
 
     /// B180: show mode's PreventUserIdleDisplaySleep assertion keeps the display awake whatever `pmset` displaysleep says,

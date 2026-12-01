@@ -141,6 +141,9 @@ public final class ShowModeController: @unchecked Sendable {
     private let logger: Logger
     /// The file is written inside this lock, so it never lags `isOn` out of order.
     private let state: Mutex<State>
+    /// B188: why the last state write failed; nil once one works (readiness item `home`).
+    private let writeFailure = Mutex<String?>(nil)
+    var stateWriteFailure: String? { writeFailure.withLock { $0 } }
     /// Side effects owned by the engine (ingest pause, display modes, log level), run on enter/leave.
     nonisolated(unsafe) public var onChange: (@Sendable (Bool) -> Void)?
 
@@ -250,8 +253,10 @@ public final class ShowModeController: @unchecked Sendable {
             } else if FileManager.default.fileExists(atPath: stateURL.path) {
                 try FileManager.default.removeItem(at: stateURL)
             }
+            writeFailure.withLock { $0 = nil }
         } catch {
             logger.error("show mode state not saved", metadata: ["error": "\(error)"])
+            writeFailure.withLock { $0 = error.localizedDescription }
         }
     }
 }
@@ -367,6 +372,11 @@ public struct ReadinessContext: Sendable {
     public var sacnError: String?
     /// B281: the project did not come from `project.json` at start, and what runs instead.
     public var projectProblem: String?
+    /// B188: why the last project save or show-mode state write failed (nil: the last of each worked), and the folder they
+    /// go to ("": the home folder); its free space is read with `freeSpace` (GB), which a test replaces.
+    public var saveFailure: String?
+    public var saveFolder = ""
+    var freeSpace: @Sendable (String) -> Double = { Readiness.freeDisk(at: $0).freeGB }
     public var outputsLost: [Int] = []
     public var outputsUnassigned: [Int] = []
     public var outputsBound = 0
@@ -426,6 +436,11 @@ public enum Readiness {
             "disk", "Free disk > 10 %", volume.map { $0.disk.fraction > 0.10 } ?? false,
             volume.map { String(format: "%.0f %% free (%.1f GB)", $0.disk.fraction * 100, $0.disk.freeGB) } ?? notAnswering,
             volume == nil ? "Reconnect the library volume, or copy the library to the internal disk" : "Free space on the library volume")
+        let homeFree = context.freeSpace(context.saveFolder)
+        add(
+            "home", "Project folder writable", context.saveFailure == nil && homeFree >= homeFloorGB,
+            context.saveFailure ?? String(format: homeFree >= homeFloorGB ? "writable, %.1f GB free" : "%.1f GB free", homeFree),
+            "Free space on the volume of your home folder, or make ~/Library/Application Support/Fanous writable; the item passes after the next save that works")
         let memory = memoryHeadroom()
         add("memory", "Memory headroom", memory > 0.15, String(format: "%.0f %% free", memory * 100), "Quit other applications")
         add("dmx", "All patched universes receiving", context.universesSilent.isEmpty, context.universesSilent.isEmpty ? "all receiving" : "silent: \(context.universesSilent.joined(separator: ", "))", "Check the console's output and the network")
@@ -574,6 +589,9 @@ public enum Readiness {
     }
 
     static let notAnswering = "library volume not answering"
+    /// B188: below this the project folder's volume fails readiness: the project, its versions, the cache and the log
+    /// are written there.
+    static let homeFloorGB = 1.0
 
     /// Every filesystem call the checks make on the library path; on a network mount that stopped answering each one
     /// can block in the kernel for minutes.

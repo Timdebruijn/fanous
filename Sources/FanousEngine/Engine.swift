@@ -135,6 +135,8 @@ public final class Engine: @unchecked Sendable {
     private var lastUniverseIssues: [String] = []
     /// B281: why the project did not come from `project.json` at start (readiness item `project`); nil when it did.
     let projectProblem = Mutex<String?>(nil)
+    /// B188: why the last project save failed; nil once one works (readiness item `home`).
+    private let projectSaveFailure = Mutex<String?>(nil)
     /// B281: the problem the operator acknowledged as seen, for Take back.
     private let projectSeen = Mutex<String?>(nil)
     /// The project's library root as last seen by `projectChanged` (B51).
@@ -1342,7 +1344,7 @@ public final class Engine: @unchecked Sendable {
         }
     }
 
-    private func readinessContext() -> ReadinessContext {
+    func readinessContext() -> ReadinessContext {  // internal: a test reads it (B188)
         var context = ReadinessContext()
         context.hardwareSupported = SystemInfo.hasProResEngine
         if let dmx {
@@ -1362,6 +1364,9 @@ public final class Engine: @unchecked Sendable {
         context.oscError = osc?.failure
         context.sacnError = sacn?.failure
         context.projectProblem = projectProblem.withLock { $0 }
+        context.saveFailure = projectSaveFailure.withLock { $0 }.map { "project not saved: \($0)" }
+            ?? showMode.stateWriteFailure.map { "show mode state not saved: \($0)" }
+        context.saveFolder = projectFile?.deletingLastPathComponent().path ?? ""
         let statuses = outputStatus.withLock { $0 }
         context.outputsLost = statuses.filter { $0.state == .lost }.map(\.id)
         context.outputsUnassigned = statuses.filter { $0.state == .unassigned }.map(\.id)
@@ -1829,9 +1834,20 @@ public final class Engine: @unchecked Sendable {
             return unsaved
         }) else { return }
         do {
-            try ProjectDocument.save(document, to: file)
+            try saveProject(document, to: file)
             savedShowLock.withLock { $0 = showLock }
         } catch { logger.error("autosave failed", metadata: ["error": "\(error)"]) }
+    }
+
+    /// The project save, its failure kept for readiness item `home` until a save works (B188).
+    private func saveProject(_ document: JSONValue, to file: URL) throws {
+        do {
+            try ProjectDocument.save(document, to: file)
+            projectSaveFailure.withLock { $0 = nil }
+        } catch {
+            projectSaveFailure.withLock { $0 = error.localizedDescription }
+            throw error
+        }
     }
 
     /// B243: writes the change the 2 s autosave has not written yet now, after any save in flight; the debounced save
