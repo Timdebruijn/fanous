@@ -1548,6 +1548,56 @@ struct ShowControlTests {
         #expect(savedName() == "newer", "an older document landed after the flush")
     }
 
+    /// B244: after `stop()` no project change commits, so none can land after its last flush and be lost at the exit
+    /// that follows. The four ways in, each on its own stopped engine and started after the stop here (in the field each
+    /// needs a command in the same few milliseconds as the stop): a command on a WebSocket or REST connection still open
+    /// (`store.execute`), an OSC/MIDI command already past the `commandsStopped` gate (`runCommand`), an OSC project load
+    /// on the versions queue, and the MIDI map id correction `projectChanged` sends to a global queue. Before, each
+    /// committed (the revision rose with the 2 s save still pending).
+    @Test func noProjectChangeCommitsAfterTheStop() async throws {
+        let lines = HTTPSServerLogTests.Lines()
+        func stopped() throws -> (Engine, StateStore) {
+            let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+            let store = StateStore(project: testProject(layers: 2, outputs: 0), logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
+            engine.store = store
+            store.onProjectChanged = { [engine] in engine.projectChanged($0) }
+            engine.projectFile = tempFile("b244-project", ext: "json")
+            let versions = ProjectVersions(directory: try tempDir("b244-versions"), logger: testLogger)
+            versions.registerCommands(on: store)
+            engine.versions = versions
+            var other = store.project
+            try other.set("other", at: "/name")
+            _ = try versions.save(other, name: "other", automatic: false)
+            engine.stop()
+            return (engine, store)
+        }
+
+        let (websocket, store1) = try stopped()
+        defer { websocket.autosave?.cancel() }
+        if case .success = store1.execute("show.lock", role: .programmer) { Issue.record("a WebSocket command ran after the stop") }
+        #expect(store1.rev == 0, "a WebSocket command committed after the stop")
+
+        let (osc, store2) = try stopped()
+        defer { osc.autosave?.cancel() }
+        osc.runCommand(.showLock(true), on: store2)
+        #expect(store2.rev == 0, "an OSC command already running committed after the stop")
+
+        let (load, store3) = try stopped()
+        defer { load.autosave?.cancel() }
+        load.runCommand(.projectLoad("other"), on: store3)
+        load.versionsQueue.sync {}
+        #expect(store3.rev == 0, "an OSC project load committed after the stop")
+
+        let (midi, store4) = try stopped()
+        defer { midi.autosave?.cancel() }
+        var withMap = store4.project
+        try withMap.set(["map": [["kind": "note", "channel": 1, "number": 60]]], at: "/midi")
+        midi.projectChanged(withMap)  // sends the id correction to a global queue
+        let refused = { @Sendable in lines.all.withLock { $0 }.contains { $0.hasPrefix("project change refused: the engine stopped") && $0.contains("/midi/map") } }
+        #expect(await waitUntil { refused() || store4.rev != 0 }, "the MIDI id correction never ran")
+        #expect(store4.rev == 0, "the MIDI id correction committed after the stop")
+    }
+
     /// B198: `1, 0, 1` ends on, also when it arrives while an entry runs; a `1` during that entry is dropped (it answers
     /// for it). The store's `show.mode` only records here, so show mode is not really entered.
     @Test func showModeOnOffOnDuringARunningEntryEndsOn() async throws {
