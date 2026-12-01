@@ -74,8 +74,8 @@ import Testing
         }
 
         func tick(_ n: Int) {
-            for i in 0..<n {
-                compositor.tick(target: 100 + Double(i) / 60, drawable: nil)
+            for _ in 0..<n {  // targets go on from the last call's: one behind the last tick's is skipped (B276)
+                compositor.tick(target: 100 + Double(compositor.ticks.load(ordering: .relaxed)) / 60, drawable: nil)
                 PreviewHubTests.drain(hub)
             }
         }

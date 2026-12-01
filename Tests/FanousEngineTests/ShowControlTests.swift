@@ -557,6 +557,27 @@ struct ShowControlTests {
         #expect(clock.current(at: 10.07 + 0.4).frameCount == locate.frameCount + 2 + 10, "runs on from the quarter-frame time")
     }
 
+    /// B409: a clock held by a locate had no update to age from, so it read Locked at that position after its source
+    /// was unplugged. Unplugging another source keeps it; unplugging the feeding one ages it from the unplug, to
+    /// Freewheel and Lost, and it keeps the position, also after the Lost time.
+    @Test func anMTCLocateWhoseSourceIsUnpluggedGoesLost() {
+        let clock = TimecodeClock()
+        clock.freewheelSeconds = 2
+        let input = MTCInput(clock: clock, logger: testLogger)
+        input.now = { 100 }
+        input.queue.sync { input.listener.setSources([1: "Pad", 2: "Console"]) }
+        let locate = Timecode(hours: 1, minutes: 0, seconds: 10, frames: 0, rate: .fps25)
+        Self.feed(input, Self.fullFrame(locate), at: 0)
+        input.queue.sync { input.listener.setSources([1: "Pad"]) }  // not the feeding source
+        #expect(clock.current(at: 99).state == .locked)
+        input.queue.sync { input.listener.setSources([:]) }  // the pad is unplugged at 100
+        for (t, state) in [(100.0, TimecodeClock.State.locked), (100.5, .freewheel), (102.5, .lost), (500, .lost)] {
+            let sample = clock.current(at: t)
+            #expect(sample.state == state && sample.frameCount == locate.frameCount, "at \(t): \(sample.state) \(sample.timecode)")
+        }
+        #expect(clock.frames(at: 100.5) == Double(locate.frameCount), "the chase stands at the locate")
+    }
+
     /// B292: SysEx longer than a full frame is dropped as it grows, so a long message never grows the buffer, and the next
     /// full frame still decodes.
     @Test func mtcOversizedSysExIsDropped() {
