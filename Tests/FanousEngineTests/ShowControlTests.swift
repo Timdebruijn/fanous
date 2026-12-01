@@ -1217,6 +1217,62 @@ struct ShowControlTests {
         #expect(Readiness.check(context, acknowledged: []).first { $0.id == "disk" }?.detail != "library volume not answering")
     }
 
+    /// B231: a library volume that answers, but later than the deadline at every read (an SMB mount whose statfs takes
+    /// 4 s), fails the first check only: a later check whose own read is late takes the last answer, saying how old it is
+    /// and how long its read took, also at the check after (no fail/ok flap); the show-mode entry does not take it, and no
+    /// check takes an answer older than `lateAnswerLife` on the volume clock, which runs through sleep (an answer from
+    /// before a night's sleep). The old check threw the late answer away and failed every time. The reads are held by the
+    /// test and the volume clock is the test's; the deadline only has to pass while a read is held, never to be met.
+    @Test(.offPool) func aSlowLibraryVolumeIsReadLate() async throws {
+        let first = Hold(), second = Hold()
+        defer {
+            first.done()
+            second.done()
+        }
+        let reads = Atomic<Int>(0)
+        let clock = Mutex<Double>(1000)
+        var context = ReadinessContext()
+        let path = "/b231-\(UUID().uuidString)"
+        context.libraryRoot = path
+        context.volumeTimeout = 0.2
+        context.volumeClock = { clock.withLock { $0 } }
+        context.readVolume = { _ in
+            if reads.add(1, ordering: .relaxed).newValue == 1 { first.wait() } else { second.wait() }
+            clock.withLock { $0 += 4 }  // the read took 4 s
+            return Readiness.libraryVolume(NSHomeDirectory())
+        }
+        let detail = { (context: ReadinessContext, id: String) in Readiness.check(context, acknowledged: []).first { $0.id == id }?.detail ?? "" }
+        #expect(detail(context, "disk") == "library volume not answering", "the first read was held past the deadline")
+        first.signal()  // the first read answers after its check gave up
+        #expect(await waitUntil { Readiness.volumeReads.withLock { $0[path] == nil } })
+        // the second read is held from here: each check below takes the first read's answer
+        clock.withLock { $0 = 1031 }
+        for _ in 0..<2 {
+            #expect(detail(context, "library") == "local, answered 27 s ago in 4.0 s", "the late answer was not taken")
+        }
+        var entering = context
+        entering.takesLateVolumeAnswer = false
+        #expect(detail(entering, "disk") == "library volume not answering", "the show-mode entry took an earlier answer")
+        #expect(reads.load(ordering: .relaxed) == 2, "a check started a read beside the held one")
+        // a night's sleep (the volume clock runs on, uptime does not): the answer is past its life and not taken
+        clock.withLock { $0 = 1004 + Readiness.lateAnswerLife + 8 * 3600 }
+        #expect(detail(context, "disk") == "library volume not answering", "an answer from before the sleep was taken")
+    }
+
+    /// B231: the engine's show-mode entry runs the checks without the library volume's late answers; a regular run takes
+    /// them (the context's default).
+    @Test func theShowModeEntryTakesNoLateVolumeAnswer() {
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        let seen = Mutex<[Bool]>([])
+        engine.readinessCheck = { context, _ in
+            seen.withLock { $0.append(context.takesLateVolumeAnswer) }
+            return [ReadinessItem(id: "disk", title: "", state: .hard, detail: "", fix: "")]  // refuses: show mode stays off
+        }
+        #expect(engine.setShowMode(true) == ["disk"])
+        #expect(seen.withLock { $0 } == [false])
+        #expect(ReadinessContext().takesLateVolumeAnswer)
+    }
+
     /// B197: readiness requests behind a hung run (the 30 s timer, Run checks) coalesce into one waiting run, and a
     /// request while that run is running still leads to one more run after it.
     @Test func readinessRequestsBehindAHungRunCoalesce() async throws {
