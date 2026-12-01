@@ -29,6 +29,8 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Engine: a layer whose library file failed to open opens it again once the library reads it changed (replaced, re-saved, copy done), not in a loop on an unchanged file; a missing number is no longer opened twice when the library changes during its open (B299) (PR #530)
 - Engine: a sync slave held at its last frame under a longer master reads held (offset 0) and is silent instead of
   repeating 100 ms of its audio (B400) (PR #533)
+- Engine: a sync master's packet carries its positions for the time it leaves, not the tick's, so a remote slave no
+  longer lags by the tick's CPU work and the sender's wake (B425) (PR #555)
 - Web: vite 8.3.8 → 8.4.0 (rolldown 1.3.4); same bundle size, smaller source map (PR #505)
 - Engine: a layer's file stays marked until its first frames decode, and while one decode call runs past a second, so a file that stops the engine there twice is listed as unreadable (B440) (PR #522)
 - Engine: at most 8 preview streamers of either codec (the canvas one counted); past it a new target and size shares the nearest stream of its target or its canvas, else is refused with `tooManyStreams` (B301) (PR #520)
