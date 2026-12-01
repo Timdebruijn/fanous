@@ -609,6 +609,28 @@ struct LibraryIndexTests {
         #expect(items[1].reason == "current text")
     }
 
+    /// B216: a file whose probe failed once (no read permission) and that is fine later with the same size and date is
+    /// read again at an explicit Rescan (`POST /api/library/rescan`), not at another scan (a change in Finder). The old
+    /// Rescan took the cached unreadable entry, so the file stayed unreadable until it changed.
+    @Test func anExplicitRescanReadsAnUnreadableFileAgain() async throws {
+        let root = try tempDir("b216-library")
+        let still = root.appending(path: "001_Show/001_still.png")
+        try Self.png(still)
+        // settled long ago (B430) and unreadable: the probe cannot open it
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600), .posixPermissions: 0o000], ofItemAtPath: still.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: still.path) }
+        let index = LibraryIndex(root: root, cacheDirectory: root.appending(path: ".cache"), logger: testLogger)
+        let status = { index.snapshot.folders.first?.items.first?.status }
+        index.start()
+        defer { index.stop() }
+        #expect(await waitUntil(every: .milliseconds(50)) { status() == .unreadable }, "the probe of the unreadable file did not fail")
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: still.path)  // size and date stay
+        index.rescan()
+        #expect(status() == .unreadable, "a scan that is no Rescan read the unreadable file again")
+        index.scheduleRescan(reprobingUnreadable: true)
+        #expect(await waitUntil(every: .milliseconds(50)) { status() == .playable }, "the Rescan did not read the file again")
+    }
+
     /// B220: the cache file of an older build, without the version field, still decodes.
     @Test func cacheEntriesWithoutAVersionDecode() throws {
         let old = #"{"k":{"status":"unreadable","reason":"Cannot Open"},"p":{"status":"playable"}}"#

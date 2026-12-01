@@ -169,6 +169,9 @@ public final class LibraryIndex: @unchecked Sendable {
     private let eventQueue = DispatchQueue(label: "org.fanous.library.fsevents", qos: .utility)
     /// When the pending rescan runs (eventQueue only); nil: none pending.
     private var rescanDue: DispatchTime?
+    /// B216: set by an explicit Rescan; the next scan probes the files cached as unreadable again (a permission fixed
+    /// since, a volume that was slow), not every scan: a folder of files macOS cannot open would be read at every change.
+    private let reprobeUnreadable = Atomic<Bool>(false)
     /// Probes queued by the last scan and not taken yet, for the tests (B430).
     var pendingProbeCount: Int { state.withLock { $0.pendingProbes.count } }
     public var onChange: (@Sendable () -> Void)?
@@ -424,6 +427,7 @@ public final class LibraryIndex: @unchecked Sendable {
         var waiting: Set<String> = []  // B430: written to now, not probed yet
         var settling: [String: (since: TimeInterval, size: Int, modified: Double)] = [:]
         let (cache, deferred, last, lastSettling) = state.withLock { ($0.cache, $0.deferred, $0.snapshot, $0.settling) }
+        let reprobe = reprobeUnreadable.exchange(false, ordering: .relaxed)
         // B430: size and date of each file in the last scan; one that differs is being written, whatever its date says (a
         // server clock that is off, a date set only at close, a 2 s date resolution). A file the last scan did not list is
         // judged by its date alone: on such a volume a partial new file is probed at its first scan, and waits from the
@@ -490,7 +494,9 @@ public final class LibraryIndex: @unchecked Sendable {
                 }
                 if item.status == .invalid {
                     invalidCount += 1
-                } else if let cached = cache[Self.cacheKey(item)] ?? deferred[Self.cacheKey(item)], cached.reason == nil || cached.reasonsVersion == Self.reasonsVersion || cached.reason == Self.stoppedTwice {
+                } else if let cached = cache[Self.cacheKey(item)] ?? deferred[Self.cacheKey(item)], cached.reason == nil || cached.reasonsVersion == Self.reasonsVersion || cached.reason == Self.stoppedTwice,
+                    !reprobe || cached.status != .unreadable || cached.reason == Self.stoppedTwice
+                {
                     item.metadata = cached.metadata
                     item.thumbnail = cached.thumbnail
                     item.status = cached.status
@@ -949,8 +955,10 @@ public final class LibraryIndex: @unchecked Sendable {
 
     /// Debounced: one rescan 500 ms after the first event or `POST /api/library/rescan` of a burst (DESIGN.md §8.1);
     /// `after` a file settles (B430). One pending at a time, the earliest asked for: an event brings a pending settle
-    /// rescan forward, a scan that still finds a file waiting schedules the next.
-    func scheduleRescan(after delay: TimeInterval = 0.5) {
+    /// rescan forward, a scan that still finds a file waiting schedules the next. `reprobingUnreadable`: the Rescan
+    /// button (B216).
+    func scheduleRescan(after delay: TimeInterval = 0.5, reprobingUnreadable: Bool = false) {
+        if reprobingUnreadable { reprobeUnreadable.store(true, ordering: .relaxed) }
         eventQueue.async { [self] in
             let due = DispatchTime.now() + delay
             if let pending = rescanDue, pending <= due { return }
