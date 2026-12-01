@@ -10,6 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- The project is saved at least every 10 seconds while changes keep coming (a held fader, a mapping drag), and a save that fails (a full disk, an unwritable folder) is kept and tried again every 10 seconds, so the newest change is written once there is room (B322) (PR #N)
 - Docs: backlog rows B231, B247, B89 and B108 keep the five-cell table layout (a sixth cell, bare or escaped pipes in cells), and the finished rows B19 and B62 are struck (PR #570)
 - Docs: backlog rows B274 and B359 struck as done by PR #560 and PR #532, B276 narrowed to what is still open (PR #571)
 - Docs: DESIGN §4.2 describes the decoder request, the frame selection and the ring depth as the code has them (B374) (PR #572)
