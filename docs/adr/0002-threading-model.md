@@ -176,6 +176,8 @@ the media loader. Its `Mutex` is an exception to the B309 amendment's list of
 blocking locks on the render path and to "the preview path takes no blocking
 lock on a tick". Render threads take it when Freeze engages or ends, every
 frame while a frozen plan has no copy yet (`missed` or `pending`, retried),
-and in the output preview's tap. The critical sections move references and
-read a command buffer's status; released copies are parked for the loader, and
-the loader allocates and frees outside the lock.
+and in the output preview's tap on those same occasions. The critical
+sections move references and read a command buffer's status. A released
+newest copy is parked for the loader, and the loader allocates and frees its
+textures and the finished copying buffers outside the lock; older copies and a
+newest stranded by a plan dropped while frozen are released by their holders.
