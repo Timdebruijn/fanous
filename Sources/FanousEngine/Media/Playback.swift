@@ -484,8 +484,9 @@ public final class MediaLoader: @unchecked Sendable {
     /// kill or a power cut counts. A normal quit sweeps the marker: a hung decode thread does not hold up the engine's stop.
     var hangAfter: Duration = .seconds(1)
     /// Loader thread (B440): the movies whose file the library marks, until their decoder has stopped and left its last call.
-    /// `tried`: a marker was asked for the long call in work (none comes after the library's stop or a root switch: asked once).
-    private var watches: [(decoder: LayerDecoder, marker: LibraryIndex.DecodeMarker, since: ContinuousClock.Instant, held: Bool, tried: Bool, hang: LibraryIndex.DecodeMarker?)] = []
+    /// `tried`: a marker was asked for the long call in work (none comes after the library's stop or a root switch: asked once);
+    /// `long`: the playback had a long call.
+    private var watches: [(decoder: LayerDecoder, marker: LibraryIndex.DecodeMarker, since: ContinuousClock.Instant, held: Bool, tried: Bool, long: Bool, hang: LibraryIndex.DecodeMarker?)] = []
     /// Loader thread: the open each layer waits for; nil when none, or given up.
     private var opening: [(id: Int, key: MediaKey, url: URL, deadline: ContinuousClock.Instant)?]
     /// Loader thread: the id of each layer's newest open (file or not). An answer is played only when its id is the
@@ -860,9 +861,10 @@ public final class MediaLoader: @unchecked Sendable {
 
     /// Loader thread (B440): the open's marker of each movie goes once its decoder has decoded `markedFrames` frames (the
     /// file came through: its stop count is used up), was stopped (retired, replaced) or `markedFor` passed (the count stays
-    /// for the file's next decode); then a decode call running past `hangAfter` marks the file again, with the open's count,
-    /// until it returns. A watch ends when its decoder is stopped and out of its last call. Nothing here touches the
-    /// decode thread beyond reading its two atomics.
+    /// for the file's next decode); then a decode call running past `hangAfter` marks the file again until it returns, with
+    /// the file's hang count (a kind of its own: an open stop and a hang stop are not two of one failure). A watch ends when
+    /// its decoder is stopped and out of its last call; a playback that decoded its first frames and had no long call uses
+    /// up the hang count then. Nothing here touches the decode thread beyond reading its two atomics.
     private func watchDecodes() {
         guard !watches.isEmpty else { return }
         let now = DispatchTime.now().uptimeNanoseconds
@@ -878,6 +880,7 @@ public final class MediaLoader: @unchecked Sendable {
             }
             let started = decoder.decodeStarted.load(ordering: .relaxed)
             let overrun = started != 0 && now > started && now - started >= hangNanos
+            if overrun { watches[i].long = true }
             if overrun, !watches[i].held, !watches[i].tried {
                 watches[i].tried = true
                 watches[i].hang = watches[i].marker.again()
@@ -888,7 +891,10 @@ public final class MediaLoader: @unchecked Sendable {
                 watches[i].hang?.end(clean: false)  // the call returned: a hang is no proof the file decodes
                 (watches[i].hang, watches[i].tried) = (nil, false)
             }
-            if !decoder.isRunning, started == 0 { watches.remove(at: i) }
+            if !decoder.isRunning, started == 0 {
+                if !watches[i].long, decoder.decoded.load(ordering: .relaxed) >= markedFrames { watches[i].marker.playedWithoutLongCall() }
+                watches.remove(at: i)
+            }
         }
     }
 
@@ -1035,7 +1041,7 @@ public final class MediaLoader: @unchecked Sendable {
                 renderLayer.mediaStatus.withLock { if $0.folder == key.folder, $0.file == key.file, $0.error != error { $0.error = error } }
             }
             decoder.start(name: "org.fanous.decode.\(layer + 1)")  // decodes from the compositor's first request (B294)
-            if let marker = try? opened.get().marker { watches.append((decoder, marker, .now, true, false, nil)) }
+            if let marker = try? opened.get().marker { watches.append((decoder, marker, .now, true, false, false, nil)) }
             logger.info("layer \(layer + 1) media \(key)", metadata: ["file": "\(url.lastPathComponent)", "codec": "\(source.info.codecName)", "size": "\(source.info.width)x\(source.info.height)@\(source.info.frameRate)"])
             if source.softwareDecoder { logger.warning("software ProRes decoder: the hardware one refused this frame size (B5)", metadata: ["layer": "\(layer + 1)", "file": "\(url.lastPathComponent)", "size": "\(source.info.width)x\(source.info.height)"]) }
             status.kind = "movie"

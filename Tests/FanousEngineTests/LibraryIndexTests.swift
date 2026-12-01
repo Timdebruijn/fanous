@@ -926,8 +926,8 @@ struct LibraryIndexTests {
     }
 
     /// B440, in the loader's order: the open's marker of a retry ends without its first frames (capped, retired), which
-    /// keeps the stop count; a long decode call after it is marked with the same count, and its end keeps it too; only a
-    /// decode that came through uses it up. A second `end()` does nothing.
+    /// keeps the stop count; a long decode call after it is marked with the hang count, which an open stop does not raise;
+    /// only a decode that came through uses the open count up. A second `end()` does nothing.
     @Test func aDecodeMarkerKeepsTheStopCountUntilADecodeComesThrough() throws {
         let (root, cache, first, key) = try twoStills()
         var index = LibraryIndex(root: root, cacheDirectory: cache, logger: testLogger)
@@ -939,8 +939,8 @@ struct LibraryIndexTests {
         open.end(clean: false)
         #expect(decodeMarkers(index).isEmpty)
         let hang = try #require(open.again())
-        #expect(decodeMarkers(index).map(\.stops) == [1], "a long decode call of the retry carries its count")
-        hang.end(clean: false)
+        #expect(decodeMarkers(index).map { [$0.stops] + ($0.hang == true ? [1] : []) } == [[0, 1]], "a long call: the hang kind, its own count")
+        hang.end()
         let next = try #require(index.beginDecoding(first))
         #expect(decodeMarkers(index).map(\.stops) == [1], "the count was used up without a decode that came through")
         next.end()
@@ -950,6 +950,33 @@ struct LibraryIndexTests {
         #expect(decodeMarkers(index).map(\.stops) == [0], "came through: the count is used")
         after.end()
         #expect(index.beginDecoding(try tempDir("fanous-outside").appending(path: "scene.png")) == nil)
+    }
+
+    /// B440: a stop in a long decode call counts in the hang kind: once, the next long call carries 1 while an open
+    /// carries 0; twice, the file is unreadable. A marker file without the field (engines before B440) is an open's.
+    @Test func aStopInALongDecodeCallCountsApart() throws {
+        let (root, cache, first, key) = try twoStills()
+        var index = LibraryIndex(root: root, cacheDirectory: cache, logger: testLogger)
+        try FileManager.default.createDirectory(at: index.decodingDirectory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(LibraryIndex.ProbeMarker(path: first.path, key: key, stops: 0, hang: true))
+            .write(to: index.decodingDirectory.appending(path: "hang.json"))
+        index = LibraryIndex(root: root, cacheDirectory: cache, logger: testLogger)
+        index.rescan()
+        let open = try #require(index.beginDecoding(first))
+        #expect(decodeMarkers(index).map(\.stops) == [0], "a hang stop does not raise the open count")
+        open.end()
+        let hang = try #require(open.again())
+        #expect(decodeMarkers(index).map(\.stops) == [1])
+        hang.end()
+        let later = try #require(open.again())
+        #expect(decodeMarkers(index).map(\.stops) == [1], "a long call that returned does not use the count up")
+        later.end()
+        try FileManager.default.createDirectory(at: index.decodingDirectory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(LibraryIndex.ProbeMarker(path: first.path, key: key, stops: 1, hang: true))
+            .write(to: index.decodingDirectory.appending(path: "hang2.json"))
+        index = LibraryIndex(root: root, cacheDirectory: cache, logger: testLogger)
+        index.rescan()
+        #expect(index.item(MediaKey(folder: 1, file: 1))?.status == .unreadable)
     }
 
     /// Review of B348: a decode that starts after `stop()` (the loader runs on until the process exits) writes no marker,
