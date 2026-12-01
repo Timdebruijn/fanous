@@ -5031,7 +5031,11 @@ interface selectable. Address space generated from `ParameterSpec`:
 /fanous/project/load s (programmer; refused while show-locked)
 ```
 
-Bundles with timetags are honoured (scheduled on the DMX queue). Parameter
+Bundles with timetags are honoured (scheduled on the DMX queue) up to 1 s
+ahead of the Mac's clock, at most 256 waiting at once; a timetag further ahead
+or over that count runs at once, counted and logged at most once a minute, and
+one held more than 0.1 s is counted and logged the same way (B312: a sender whose clock ran 40 s ahead delayed its GO by 40 s, and a flood
+of future bundles held one closure each for up to an hour). Parameter
 messages are applied on the DMX queue, and one that leaves the resolved value
 as it was publishes nothing (B285: a 64 KiB bundle of one message cost about
 4000 publishes of 0.12 ms each at the limits); cue, show and timecode commands

@@ -62,6 +62,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
   (`audio.set`, settings.json `audio.device`); a chosen device that is not connected plays nothing and fails the
   readiness item Audio device connected (B4) (PR #528)
 - Engine: the render threads no longer wait on the output set, test pattern or edit overlay locks Control holds; they draw what they read last (B309) (PR #532)
+- OSC bundles: a timetag more than 1 s ahead runs at once, and at most 256 bundles wait for their time (B312) (PR #519)
 - Web: svelte-check 4.7.8 → 4.7.9; TypeScript 7 still outside its peer range (B247) (PR #507)
 - Web: a layer whose next selection did not open reads a yellow "Not answering" or "Open failed" and keeps describing the clip it plays, no longer a red "Decoder error" (B370) (PR #509)
 - Web + engine: System › Live metrics has a "stale frames" tile and the status bar adds "· N stale" to dropped while a movie layer showed a frame other than its play position; the live document's `metrics` gains `staleFrames` (B384) (PR #511)
