@@ -28,7 +28,7 @@ public struct LayerClock: Sendable, Equatable {
     /// on a half frame every other tick. 11/24 stays 1/24 frame clear of every position a trigger leads to at the rate
     /// ratios with a denominator dividing 8 or 12 (1, 1/2, 1/3, 1/4, 1/8, 5/6 for 50p on 60 Hz, 5/12 for 25p on 60 Hz)
     /// and 0.058 frame clear at 2/5 (24p on 60 Hz); 0.018 at 12/25 (24p on 50 Hz) and none at 5/24 (B382).
-    static let lead = 11.0 / 24
+    public static let lead = 11.0 / 24
 
     /// The frame shown at `position` in `lo…hi`; from `hi` + 13/24 on (a slave's wrap within its file) it is `lo`
     /// again. A NaN or infinite position shows `lo`.

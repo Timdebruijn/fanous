@@ -203,6 +203,32 @@ struct SlaveClockTests {
         #expect(held.count == 20)
     }
 
+    /// B400: a slave of the same length as its master is never held. A loop's position runs over [−11/24, 99 + 13/24)
+    /// on a 100-frame file (B372), so 99.2 and −0.4 are the master showing frames 99 and 0; on c97a5364 each counted as
+    /// held and cut the slave's audio for a tick at every wrap (2 to 5 ticks per wrap counted over these cases). 25p on
+    /// 60 Hz. Not here: an entry old enough to extrapolate past the file's end before the master's wrap arrives (97 % at
+    /// 8 ms: 5 ticks in 24 wraps) still reads held for that tick; the master's range in the packet (B426) wraps it instead.
+    @Test func aSlaveOfTheSameLengthIsNeverHeld() {
+        for (speed, age) in [(100.0, 0.0), (100, 0.008), (97, 0)] {
+            var master = LayerClock()
+            master.retrigger(mode: .loopForward, inFrame: 0, outFrame: 99, frameCount: 100)
+            var slave = LayerClock()
+            var held = 0
+            for _ in 0..<3000 {
+                _ = master.advance(dt: 1.0 / 60, fps: 25, speed: speed, mode: .loopForward, inFrame: 0, outFrame: 99, frameCount: 100)
+                let follow = SlaveClock.follow(
+                    &slave, entry: Self.entry(position: master.position, fps: 25, rate: Float(25 * speed / 100)), age: age, dt: 1.0 / 60,
+                    interval: 1.0 / 60, fps: 25, frameCount: 100)
+                if follow.held { held += 1 }
+            }
+            #expect(held == 0, "\(speed) % age \(age): \(held) held ticks")
+        }
+        for position in [99.2, 99.5, -0.4] {
+            var clock = LayerClock()
+            #expect(!SlaveClock.follow(&clock, entry: Self.entry(position: position), age: 0, dt: 0.02, interval: 0.02, fps: 50, frameCount: 100).held)
+        }
+    }
+
     @Test func offsetIsTheCorrectionALockedTickApplies() {
         var clock = LayerClock()
         clock.position = 10

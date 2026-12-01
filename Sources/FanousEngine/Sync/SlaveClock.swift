@@ -33,9 +33,9 @@ enum SlaveClock {
     /// entry is extrapolated in host time, so a slave tick that starts late is no step there) and in target time
     /// (`dt`; a local master's entry steps with the target, so the same late tick is no step there, while it is one in
     /// host time): the master was retriggered, or the slave locked on (first, or again after freewheeling or a freeze);
-    /// its audio then reseeks to the new clock instead of nudging towards it (B395). A locked tick that clamps the clock
-    /// to the file (the master's file is longer) is `held`: the clock stands at the last frame (or the first), no jump,
-    /// `offsetMs` 0, and the compositor keeps its audio silent (B400). At the master's loop wrap
+    /// its audio then reseeks to the new clock instead of nudging towards it (B395). A locked tick whose master frame lies
+    /// beyond the file (the master's file is longer) is `held`: the clock stands at the last frame (or the first), no
+    /// jump, `offsetMs` 0, and the compositor keeps its audio silent (B400). At the master's loop wrap
     /// the fold leaves the clamped last frame's remainder, under one frame: past 20 ms only below 50 fps, where the
     /// producer reseeks at the wrap anyway (a slave reads no loop range).
     static func follow(
@@ -51,8 +51,11 @@ enum SlaveClock {
         clock.position = state == .locked ? min(span - 1, max(0, implied)) : wrap(predicted, span)
         clock.direction = entry.direction < 0 ? -1 : 1
         clock.finished = entry.finished
-        let held = state == .locked && !(0...span - 1).contains(implied)
-        return (state, held ? 0 : fold(implied - predicted, span) * 1000 / fps, !held && state == .locked && jump > jumpMillis, held)
+        // held: the master's frame is not in this file (a loop's position runs over [lo − 11/24, hi + 13/24), B372: a
+        // master of the same length is never held, only clamped within its first or last frame)
+        let held = state == .locked && (implied < -LayerClock.lead || implied >= span - LayerClock.lead)
+        let jumped = state == .locked && implied >= 0 && implied <= span - 1 && jump > jumpMillis
+        return (state, held ? 0 : fold(implied - predicted, span) * 1000 / fps, jumped, held)
     }
 
     /// A distance in frames folded within half the file: a whole-file jump (the master looping) is none.
