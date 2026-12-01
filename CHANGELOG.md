@@ -10,6 +10,8 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- Engine: a HAP frame encoded larger than its track (HAP, HAP Alpha-only) is refused with the decoder error instead of
+  drawn sheared or cropped (PR #N)
 - Engine: each command buffer in flight has its own uniform set, so a headless or offscreen tick under GPU load no longer draws with a later tick's uniforms (B314) (PR #537)
 - Engine: two closures in the audio mixer no longer use `$0` inside a `defer`, which Swift 6.3 on the CI runner does not
   compile (main's CI could not build since PR #528; Swift 6.4 accepts it) (PR #561)
