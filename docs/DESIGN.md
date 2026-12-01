@@ -3619,7 +3619,11 @@ groundwork and small engine pieces first):
   drop or repeat of 96 frames at one point) until the audio is on the clock or the
   drift changes sign, not only back inside the window (B394: a correction
   that stopped at the window's edge left 18 to 20 ms for the rest of the
-  clip); an underrun starts the same correction for the frames it missed. A
+  clip). A step nothing of which is heard lands on the clock at the next
+  pull instead of being corrected (B445 review): after an underrun (the
+  frames it missed), when the heard time does not follow on from the last
+  pull by more than 5 ms (IO cycles missed under load, a rebuilt device),
+  and after `realign()`; the slow correction is for real drift only. A
   layer's own retrigger reaches the decoder as a
   signal from the compositor, so it reseeks whatever the size of the jump
   (also within 100 ms of a start), a new segment, rather than repeating frames

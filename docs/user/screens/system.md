@@ -82,7 +82,7 @@ badge appears when a poll fails.
 | texture misses | How often a visible layer had no decoded frame ready, summed over every frame of the second (60 on one layer is one second of a stuck layer); the previous frame is shown again; yellow above 0 |
 | clients | Connected browsers and windows, and how many lag |
 | preview frames | in / out / skipped since the engine started, or "no encoder running" |
-| audio | underruns / corrections / max drift since the engine started, or "no mixer running"; yellow once an underrun happened, until the engine restarts |
+| audio | underruns / corrections / max drift since the engine started, or "no mixer running"; yellow once an underrun happened, until the engine restarts. Corrections counts the callbacks that played the sound slightly faster or slower to follow the picture: one drift of 20 ms is about 320 of them |
 | Graph | GPU p99 per poll over the last 60 polls (two minutes) against the dashed frame budget of Canvas 1 |
 
 ## Machine
