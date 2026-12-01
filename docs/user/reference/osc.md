@@ -88,7 +88,14 @@ from; over TCP, on that connection. A port argument sends them to that
 port on the sender's host instead, but only once that host:port has a
 confirmed subscription. A subscriber that listens on the port it sends
 from (TouchOSC, or a TCP client naming its own port) is answered on that
-flow, from port 8000; any other port gets a UDP connection of its own.
+flow, from port 8000; any other port gets a UDP connection of its own,
+from a port macOS picks. After the OSC listener was made again (a network
+that went away), such a subscriber and the fixed target get feedback from
+a port macOS picks until they send something again, then from 8000 again.
+A fixed target given by a name in `settings.json` instead of an address is
+always answered on a connection of its own from a port macOS picks: it is not
+matched to the port it sends from (`localhost` is the exception, matched like
+`127.0.0.1`).
 Answers and changes are OSC bundles with the timetag "immediately", at
 most 1200 bytes each; a snapshot is at most 25 ms old.
 

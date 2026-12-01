@@ -5096,10 +5096,12 @@ Every cue go invalidates `/fanous/cue` so it is re-sent unchanged. Output is OSC
 bundles with timetag 1 (a real timestamp would be delayed by a receiver whose
 clock runs behind) packed under 1 200 bytes. A subscriber whose port is its
 source port, and the fixed target once it sends from that port, are answered on
-their inbound flow (from port 8000): an outbound `NWConnection` to a host:port
-that has a flow into the listener fails with EADDRINUSE. Others get one
+their inbound flow (from port 8000). Others get one
 outbound UDP `NWConnection` each (a confirm to another port: one connection,
-cancelled after the send). Source hosts keep their IPv6 scope for these
+cancelled after the send), bound to a port the kernel picks: left to itself,
+Network.framework took the OSC listener's port as the local one for a host:port
+that had sent to it, also after that flow and its listener were gone, and the
+connection stayed in `waiting(EADDRINUSE)` (B352). Source hosts keep their IPv6 scope for these
 connections; named hosts are compared without it. The fixed target is
 `oscFeedback {host, port, prefix?}` in `settings.json` (`MachineSettings`, decoded
 field by field so a bad value never drops the role passwords; problems are

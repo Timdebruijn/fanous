@@ -222,11 +222,10 @@ The fixtures hold their last values meanwhile, unless the universe's
    reads "not listening: …" on **Art-Net port 6454 available** or **OSC
    port 8000 available**. "… waiting for a usable network" means macOS
    holds the listener until a network is up; it goes on by itself.
-   OSC feedback: a subscribed controller gets feedback again once it sends
-   anything (at the latest its renewal within 60 s); the fixed feedback
-   target (`oscFeedback` in `settings.json`) gets it again only when it sends something itself,
-   so a target that only listens may need Engine › Restart Engine until
-   that is fixed (B352).
+   OSC feedback goes on by itself too: a subscribed controller and the fixed
+   feedback target (`oscFeedback` in `settings.json`) get it from another
+   port until they send something again, then from port 8000 as before (a
+   target given by a name always gets it from another port).
 
 Done when the pill turns green.
 

@@ -248,6 +248,29 @@ import Testing
         #expect(client.messages(for: 0.3) == [OSCMessage("/fanous/show/mode", [.int32(1)])])
     }
 
+    /// B352: a controller that sent from its feedback port before it subscribed from another one. Network.framework
+    /// gave the connection of our own to that host:port the OSC listener's port as its local port, which the bind
+    /// refused (EADDRINUSE, `waiting`): the cookie never came (20 of 20 runs). It now comes, and so do the values.
+    @Test(.offPool) func aPortThatSentBeforeItWasNamedGetsTheConfirmAndTheValues() async throws {
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        let (receiver, feedback, port) = try await Self.start(store: store) { ["/fanous/cue/current": [.float32(1)]] }
+        defer {
+            receiver.stop()
+            feedback.stop()
+        }
+        let sender = try Client()
+        let listener = try Client()
+        defer {
+            sender.close()
+            listener.close()
+        }
+        listener.send(OSCMessage("/fanous/ping"), to: port)  // a flow from the feedback port, never subscribed
+        #expect(listener.messages(for: 0.2).map(\.address) == ["/fanous/pong"])
+        let cookie = try Self.subscribe(sender, listener: listener, prefix: "/fanous/cue", to: port)
+        sender.send(OSCMessage("/fanous/subscribe/ack", [.string(cookie)]), to: port)
+        #expect(listener.messages(for: 0.3) == [OSCMessage("/fanous/cue/current", [.float32(1)])])
+    }
+
     /// Companion style: commands from one port, feedback to another. The cookie goes to the feedback port; the ack
     /// comes from the same host; only then does that port get values, and a `get` naming it is answered there.
     @Test(.offPool) func subscriptionToAnotherPortNeedsTheAck() async throws {
