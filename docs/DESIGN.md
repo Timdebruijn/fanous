@@ -4990,7 +4990,10 @@ grandMA3 onPC, Eos Nomad and MagicQ during Phase 7.
   states; `frames(at:)` extrapolates for the chase and returns nil once lost.
   `LTCInput` runs an `AVAudioEngine` input graph with an `AVAudioSinkNode`
   (device picked by name through CoreAudio, microphone permission requested
-  once) and feeds the Core `LTCDecoder`; `MTCInput` opens a CoreMIDI UMP
+  once) and feeds the Core `LTCDecoder` in place on the callback's buffer;
+  decoded frames go through a 16-frame lock-free ring to a serial delivery
+  queue, which updates the clock and the cue triggers, so the real-time
+  callback allocates nothing and takes no lock (B308); `MTCInput` opens a CoreMIDI UMP
   (MIDI 1.0 protocol) input port, assembles quarter frames (+2 frames) and
   reads full-frame SysEx (hot-plug since B64, §15.1). The compositor chases in the `timecode` play mode:
   `(tc − projectOffset − layerOffset) / rate × fileFps`, looped inside

@@ -323,6 +323,45 @@ struct ShowControlTests {
         #expect(LTCInput(clock: TimecodeClock(), logger: testLogger).level == nil)
     }
 
+    /// B308: the LTC input's real-time callback (`LTCInput.receive`, what the sink node calls per buffer) allocates
+    /// nothing in steady state, with a cue runner on the clock as the engine wires it. Generated LTC at 48 kHz in
+    /// 512-sample buffers, 2 s of warm-up, then 4 s (100 frames) counted on the calling thread; the decoded time still
+    /// reaches the clock, every frame of it. Before: 775 in release (an `Array` of each buffer, 2 per frame in the
+    /// decoder, 2 per frame for the hop to the cue runner). Runs in scripts/check-mallocs.sh (name prefix); the count is asserted in release only.
+    @Test(.mallocCounter)
+    func mallocCounterLTCCallbackAllocatesNothing() async throws {
+        try requireMallocCounter()
+        let sampleRate = 48_000.0
+        let clock = TimecodeClock()
+        let runner = CueRunner(dmx: DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger))
+        defer { runner.stop() }
+        clock.onFrame = { timecode, _, running in runner.timecode(timecode, running: running) }
+        let input = LTCInput(clock: clock, logger: testLogger)
+        input.prepare(sampleRate: sampleRate)
+        let frames = (0..<150).map { Timecode(frameCount: 90_000 + $0, rate: .fps25) }
+        let samples = LTCEncoder.samples(frames: frames, sampleRate: sampleRate)
+        let ticksPerSample = PacedThread.ticksPerSecond / sampleRate
+        func feed(from start: Int, to end: Int) {
+            samples.withUnsafeBufferPointer { all in
+                var index = start
+                while index < end {
+                    let buffer = UnsafeBufferPointer(rebasing: all[index..<min(end, index + 512)])
+                    input.receive(buffer, hostTime: UInt64(Double(index) * ticksPerSample))
+                    while input.undelivered > 0 {}  // paced as the device paces it: the ring holds half a second
+                    index += 512
+                }
+            }
+        }
+        let warmUp = 96_000 / 512 * 512
+        feed(from: 0, to: warmUp)
+        let allocations = MallocCounter.count { feed(from: warmUp, to: samples.count / 512 * 512) }
+        print("LTC callback, 4 s of 25 fps LTC in 512-sample buffers: \(allocations) allocations on the audio thread")
+        if MaskTests.release { #expect(allocations == 0, "\(allocations) allocations") }
+        #expect(await waitUntil { clock.framesSeen.load(ordering: .relaxed) >= 145 }, "\(clock.framesSeen.load(ordering: .relaxed)) frames reached the clock")
+        let end = Double(samples.count / 512 * 512) / sampleRate
+        #expect(clock.current(at: end).state == .locked && abs(Double(clock.current(at: end).frameCount) - (90_000 + end * 25)) <= 1)
+    }
+
     /// Acceptance: the chase against a generated LTC file (the decoder → clock path of `LTCInput`) is on the frame being
     /// transmitted, to a hundredth of a frame (B290: it ran one frame late and the old ±1 tolerance passed either way).
     /// The host time is the sample index, so the only error left is the threshold crossing within one sample.

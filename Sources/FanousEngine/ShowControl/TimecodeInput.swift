@@ -142,6 +142,18 @@ public final class LTCInput: @unchecked Sendable {
     nonisolated(unsafe) private var decoder: LTCDecoder?
     nonisolated(unsafe) private var sampleBase: Int64 = 0
     nonisolated(unsafe) private var peakWindow: PeakWindow?
+    /// B308: frames decoded on the audio thread wait here (a single-producer, single-consumer ring) for `delivery`, a
+    /// serial queue that hands them to the clock: the audio thread takes no lock and allocates nothing. Half a second at
+    /// 30 fps; a frame that finds the ring full (the queue stalled that long) is dropped.
+    static let decodedCapacity = 16
+    private let decoded = UnsafeMutablePointer<(timecode: Timecode, hostTime: Double, running: Bool)>.allocate(capacity: decodedCapacity)
+    private let written = Atomic<Int>(0)  // audio thread
+    private let delivered = Atomic<Int>(0)  // delivery queue
+    private let delivering = Atomic<Bool>(true)  // false from `stop`
+    /// Frames decoded and not yet handed to the clock (tests).
+    var undelivered: Int { written.load(ordering: .acquiring) - delivered.load(ordering: .acquiring) }
+    private let deliveryQueue = DispatchQueue(label: "org.fanous.ltc", qos: .userInteractive)
+    private let delivery: DispatchSourceUserDataAdd
     /// The last tenth of a second's peak as `Float` bits, `UInt32.max` until the first window, and the host time of
     /// the buffer that completed it (B137).
     private let peakBits = Atomic<UInt32>(.max)
@@ -182,6 +194,10 @@ public final class LTCInput: @unchecked Sendable {
         self.channel = channel
         self.logger = logger
         self.onConfigurationChange = onConfigurationChange
+        decoded.initialize(repeating: (Timecode(frameCount: 0, rate: .fps25), 0, false), count: Self.decodedCapacity)
+        delivery = DispatchSource.makeUserDataAddSource(queue: deliveryQueue)
+        delivery.setEventHandler { [weak self] in self?.deliver() }
+        delivery.activate()
         configurationObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
             guard let self, let opened = lifecycle.withLock({ $0.stopped ? nil : $0.opened }) else { return }
             let device = Self.currentDevice(of: engine.inputNode.audioUnit)
@@ -208,6 +224,8 @@ public final class LTCInput: @unchecked Sendable {
 
     deinit {
         if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
+        delivery.cancel()  // a handler in flight holds `self` (so this runs after it); a later one finds it gone
+        decoded.deallocate()
     }
 
     /// Starts on the named input device (nil = the system default). Asks for the microphone permission once.
@@ -239,30 +257,11 @@ public final class LTCInput: @unchecked Sendable {
         deviceName = openedDevice.flatMap(Self.name(of:)) ?? name ?? "default input"
         let sampleRate = format.sampleRate
         let channel = max(0, min(self.channel, Int(format.channelCount) - 1))
-        decoder = LTCDecoder(sampleRate: sampleRate, nominalFrameRate: 25)
-        peakWindow = PeakWindow(sampleRate: sampleRate)
-        let clock = self.clock
-        let secondsPerTick = 1 / PacedThread.ticksPerSecond
+        prepare(sampleRate: sampleRate)
         let sink = AVAudioSinkNode { [self] timestamp, frameCount, audioBufferList in
             let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: audioBufferList))
             guard channel < buffers.count, let data = buffers[channel].mData else { return noErr }
-            let input = UnsafeBufferPointer(start: data.assumingMemoryBound(to: Float.self), count: Int(frameCount))
-            if let peak = self.peakWindow?.feed(input) {
-                self.peakBits.store(peak.bitPattern, ordering: .relaxed)
-                self.peakAt.store(timestamp.pointee.mHostTime, ordering: .relaxed)
-            }
-            let samples = Array(input)
-            let bufferStart = sampleBase
-            sampleBase += Int64(frameCount)
-            let bufferHostTime = Double(timestamp.pointee.mHostTime) * secondsPerTick
-            guard var decoder = self.decoder else { return noErr }
-            let frames = decoder.process(samples)
-            self.decoder = decoder
-            for frame in frames {
-                // sub-frame phase: the host time at which the frame's last bit ended
-                let offset = Double(frame.endSampleIndex - bufferStart) / sampleRate
-                clock.update(Self.timeAtEnd(of: frame), at: bufferHostTime + offset, source: "LTC", running: frame.running)
-            }
+            receive(UnsafeBufferPointer(start: data.assumingMemoryBound(to: Float.self), count: Int(frameCount)), hostTime: timestamp.pointee.mHostTime)
             return noErr
         }
         let started: Result<Bool, any Error> = lifecycle.withLock { state in
@@ -290,6 +289,49 @@ public final class LTCInput: @unchecked Sendable {
         return true
     }
 
+    /// The decoder and level window for a device at `sampleRate`, before the sink runs (internal for the B308 test).
+    func prepare(sampleRate: Double) {
+        decoder = LTCDecoder(sampleRate: sampleRate, nominalFrameRate: 25)
+        peakWindow = PeakWindow(sampleRate: sampleRate)
+    }
+
+    /// The real-time callback: one buffer of the LTC channel and the host time of its first sample (internal for the
+    /// B308 test). No allocation and no lock: the decoder runs in place on the buffer, and each frame goes into
+    /// `decoded` for the delivery queue.
+    func receive(_ input: UnsafeBufferPointer<Float>, hostTime: UInt64) {
+        let sampleRate = decoder?.sampleRate ?? 1
+        if let peak = peakWindow?.feed(input) {
+            peakBits.store(peak.bitPattern, ordering: .relaxed)
+            peakAt.store(hostTime, ordering: .relaxed)
+        }
+        let bufferStart = sampleBase
+        sampleBase += Int64(input.count)
+        let bufferHostTime = Double(hostTime) * (1 / PacedThread.ticksPerSecond)
+        var any = false
+        decoder?.process(input) { frame in
+            // sub-frame phase: the host time at which the frame's last bit ended
+            let offset = Double(frame.endSampleIndex - bufferStart) / sampleRate
+            let written = written.load(ordering: .relaxed)
+            guard written - delivered.load(ordering: .acquiring) < Self.decodedCapacity else { return }
+            decoded[written % Self.decodedCapacity] = (Self.timeAtEnd(of: frame), bufferHostTime + offset, frame.running)
+            self.written.store(written + 1, ordering: .releasing)
+            any = true
+        }
+        if any { delivery.add(data: 1) }
+    }
+
+    /// Delivery queue: hands the decoded frames to the clock in order (its lock, and `onFrame`'s hop to the cue runner,
+    /// happen here, not on the audio thread). Nothing after `stop`.
+    private func deliver() {
+        var next = delivered.load(ordering: .relaxed)
+        while delivering.load(ordering: .acquiring), next < written.load(ordering: .acquiring) {
+            let frame = decoded[next % Self.decodedCapacity]
+            next += 1
+            delivered.store(next, ordering: .releasing)
+            clock.update(frame.timecode, at: frame.hostTime, source: "LTC", running: frame.running)
+        }
+    }
+
     /// The time when a decoded frame's last bit has ended: the frame after it (B290). A frame's 80 bits carry its own
     /// address and end with the sync word, so the decoder has the address only as the next frame starts. A still frame
     /// (B291) is followed by itself: it keeps its own address.
@@ -304,6 +346,9 @@ public final class LTCInput: @unchecked Sendable {
             if let sink = state.sink { engine.detach(sink) }
             state.sink = nil
         }
+        // the frames still on their way are dropped, so none lands on the clock after its stop
+        delivering.store(false, ordering: .releasing)
+        deliveryQueue.sync {}
         clock.stop()
     }
 
