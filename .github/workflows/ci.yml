@@ -32,6 +32,17 @@ jobs:
       - run: scripts/core-purity.sh
       - run: scripts/check-generated.sh
 
+  tsan:
+    # B361: the thread sanitizer over the hosted suites written for races (B273's reference swaps, the triple buffer);
+    # a report or a failure marks this job red but never the run, so it blocks no merge. The sanitized build and the
+    # run took about 1.5 min plus a few seconds on an M1 Pro (2026-12-01); the timeout keeps a hang off the runner
+    runs-on: macos-26
+    continue-on-error: true
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/test.sh --sanitize=thread --no-parallel --filter 'FanousEngineTests\.(ReferenceSwapTests|TripleBufferTests)/'
+
   web:
     runs-on: ubuntu-latest
     defaults:
