@@ -189,7 +189,8 @@ The universe pill is green but the layer does not follow the desk.
 | Red | A patched universe silent for longer than its Signal lost after time and 2.5 s |
 | Yellow "refused" (Universes panel: "sACN source refused") | More than 16 sACN sources on the universe in the last minute: a console at a priority no higher than the weakest of them is turned away, so it looks silent while another source keeps the universe green. The tooltip has the counts; the log says "DMX limits reached". Stop the extra senders, or give the console a higher priority ([Console setup](console-setup.md#two-consoles)) |
 | Yellow "replaced" (Universes panel: "sACN source replaced") | With 16 sACN sources on the universe, a newcomer at a higher priority took the place of the weakest one that is not in control in the last minute: that one is no longer heard, so a backup console can be gone. Stop the extra senders |
-| Yellow "17+ senders" (Universes panel: "over 16 Art-Net senders") | 17 or more Art-Net senders on the universe: every packet still arrives, the order of their packets is no longer checked |
+| Yellow "2 senders" (Universes panel: "two Art-Net senders: 10.0.0.1 in control, 10.0.0.2 standby") | Two Art-Net consoles send the universe. Art-Net has no priority: the first is in control, the second's levels do not apply. Stop one console, send AcCancelMerge from the one that should be in control, or use sACN with priorities (step 5 below) |
+| Yellow "3rd sender" (Universes panel: "packets of a third Art-Net sender ignored") | A third Art-Net sender next to the one in control and the standby in the last minute: its packets are ignored. Stop the extra sender |
 
 A line starting "256-universe limit:" under the Universes panel's heading
 means Fanous holds 256 universes and turned unpatched ones away in the last
@@ -217,8 +218,8 @@ The fixtures hold their last values meanwhile, unless the universe's
    the Patch screen reads "10.0.0.1 (10.0.0.2 standby)" and the log says
    "two Art-Net senders on one universe". A console that moves nothing may
    be the standby: stop the other one, or send each universe from one
-   console. A third Art-Net sender shows only in the log ("packets of a
-   third Art-Net sender ignored"). sACN takes the highest priority.
+   console. The pill reads "2 senders" meanwhile, and "3rd sender" when a
+   third Art-Net sender is ignored. sACN takes the highest priority.
 6. The console lost the engine after the network dropped (a cable pulled,
    a switch restarted, the Mac woke from sleep): the [log](#logs) says
    "Art-Net listener failed; trying again" (or "OSC UDP failed; trying
