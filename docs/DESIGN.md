@@ -4154,7 +4154,12 @@ server → client   binary frames: [u8 kind][u32 streamId][payload]   kind 1 = H
   queue (the streamer is made outside the lock, like `attach`'s), in one
   step under the lock: off the fallback, onto the new streamer, whose
   `stream` description and first key frame come with its first frame (as
-  after a rebuild). Measured: description 53 ms after the close, longest gap
+  after a rebuild). Oldest first is checked at that step (B253): a viewer
+  does not move while an older waiting one could, and the walk repeats after
+  a move, so room that appears in the middle of a walk (another release, its
+  own move) goes to the oldest; an older viewer whose streamer cannot be made
+  holds no one back. A new `sub` can still take a free encoder before the
+  walk runs. Measured: description 53 ms after the close, longest gap
   between frames 63 ms. The browser keeps a refused subscription (no JPEG
   re-subscribe while its frames come) and switches to its H.264 decoder when
   that description comes (B86), or re-subscribes as JPEG after 5 s without
