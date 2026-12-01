@@ -622,7 +622,8 @@ recovered`, "decode call returned" after "decode call not returning",
 after "display has no screen", "capture …: <format>" after "capture … could
 not start" or "capture … failed", "media open answered after it was given
 up; the file plays" and "media open answered after a newer selection,
-dropped" after "media open not answering", "audio output opened" after
+dropped" after "media open not answering", "audio output opened" (with the
+device it opened, which can be another one than before) after
 "audio output unavailable", "audio output restarted" or "audio output device
 not connected", "autosave works again", "preview encoder ready" after "not
 ready after 5 s", "CITP PLoc beacon every 5 s" after "CITP PLoc beacon
