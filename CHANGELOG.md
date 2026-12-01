@@ -17,6 +17,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Web + engine: System › Live metrics has a "stale frames" tile and the status bar adds "· N stale" to dropped while a movie layer showed a frame other than its play position; the live document's `metrics` gains `staleFrames` (B384) (PR #511)
 - Engine: a movie whose audio track the engine does not read plays its picture without sound, with a yellow Warning and the reason on its layer, instead of failing to open (B471) (PR #513)
 - Engine: `/api/library/rescan` takes POST and the operator role and is debounced with the library's file events (one rescan 0.5 s after a burst); the Media screen greys out Rescan below operator (B305) (PR #508)
+- Engine: a CITP session holds at most 256 KiB of unsent data plus the answer to one request: above it layer status and stream frames are dropped and the console's next requests wait until it reads (B303) (PR #515)
 
 - Web: svelte 5.59.1 → 5.59.2, runtime fixes (stale derived after a disconnect, effect flushing) (PR #506)
 
