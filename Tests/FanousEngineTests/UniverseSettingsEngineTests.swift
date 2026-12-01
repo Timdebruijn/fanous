@@ -203,8 +203,7 @@ struct UniverseSettingsEngineTests {
         sacn.pathUpdated()
         #expect(sacn.unjoined() == ["en42": [8]])
         #expect(sacn.isMember(7, on: "127.0.0.1"))
-        sacn.dropMembershipsBehindItsBack()
-        #expect(!sacn.isMember(7, on: "127.0.0.1"))
+        #expect(sacn.dropMembershipsBehindItsBack(), "the kernel still holds a membership after the drop")
         sacn.pathUpdated()
         #expect(sacn.isMember(7, on: "127.0.0.1"))
         sacn.update(groups: ["127.0.0.1": [7, 9]])  // by address; universe 7 stays joined throughout
