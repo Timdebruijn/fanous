@@ -4333,9 +4333,11 @@ arrows (±1 fine, ±10 coarse with Shift, ±0.1 with Alt).
   configuration travels as a `stream` text message (base64 avcC) whenever the
   parameter sets change.
 - Documents: `project` (schema, name, showLock, layerCount, patch, policy,
-  library.root, ui) autosaved to `project.json` 2 s after the last command,
-  and a change not yet saved is written at the start and again at the end of a
-  clean stop (B243; a crash or a kill still loses up to 2 s);
+  library.root, ui) autosaved to `project.json` 2 s after the last command
+  but at most 10 s after the first unsaved one, a failed save kept and tried
+  again 10 s later (B322), and a change not yet saved is written at the start
+  and again at the end of a clean stop (B243; a crash or a kill still loses up
+  to 10 s);
   `live` (engine, metrics, dmx, layers, ingest, library, clients, security)
   rebuilt at 10 Hz and diffed, so one patch per 100 ms carries only changes.
   Commands are diffed into forward/inverse patches (`StateStore`), which gives

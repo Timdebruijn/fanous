@@ -171,8 +171,16 @@ public final class Engine: @unchecked Sendable {
     /// never started (a test) removes no marker (B242).
     var restartPendingFile: URL?
     /// B243: the last project document no save has written yet, with its lock state and file. A save takes it out on the
-    /// feed queue, so each document is written at most once and never after a newer one.
-    private let unsavedProject = Mutex<(document: JSONValue, showLock: Bool, file: URL)?>(nil)
+    /// feed queue, so each document is written at most once and never after a newer one. `since`: the uptime of the
+    /// first change it holds (B322).
+    private let unsavedProject = Mutex<(document: JSONValue, showLock: Bool, file: URL, since: TimeInterval)?>(nil)
+    /// B322: the longest a change waits for its save while changes keep coming (each one restarts the 2 s debounce), and
+    /// the wait before a failed save is tried again. Shortened by a test only.
+    var autosaveLimit: TimeInterval = 10
+    /// B322: the uptime clock that limit reads; replaced by a test only.
+    var uptime: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    /// B322: a retry of a failed save is queued; feed queue only, so a disk that keeps failing has one retry at a time.
+    private var saveRetryQueued = false
     /// B23: project versions; their file work (start, show mode, 10-minute timer, OSC load) runs on `versionsQueue`.
     private var versions: ProjectVersions?
     private var versionTimer: DispatchSourceTimer?
@@ -1712,7 +1720,8 @@ public final class Engine: @unchecked Sendable {
         return true
     }
 
-    /// Control queue: re-applies the patch when it changed and schedules the autosave (2 s after the last change).
+    /// Control queue: re-applies the patch when it changed and schedules the autosave (2 s after the last change, at most
+    /// `autosaveLimit` after the first unsaved one).
     /// Internal: a test starts a library root switch with it (B200).
     func projectChanged(_ document: JSONValue) {
         oscFacts(from: document)
@@ -1810,28 +1819,53 @@ public final class Engine: @unchecked Sendable {
         autosave?.cancel()
         guard let projectFile else { return }  // never started: no file to write (B240)
         let showLock = document["showLock"]?.bool ?? false
-        unsavedProject.withLock { $0 = (document, showLock, projectFile) }
+        let now = uptime()
+        let since = unsavedProject.withLock { unsaved in
+            let since = unsaved?.since ?? now
+            unsaved = (document, showLock, projectFile, since)
+            return since
+        }
         let work = DispatchWorkItem { [weak self] in self?.saveUnsavedProject() }
         autosave = work
+        // 2 s after the last change, but no later than `autosaveLimit` after the first unsaved one, so a stream of changes
+        // (a held fader, a mapping drag) is saved too (B322)
+        let delay = min(2, since + autosaveLimit - now)
         // a crash must not unlock a locked show: a lock change is written now, on the same serial queue as the
         // debounced saves, so an older document cannot land after it
-        if showLock != savedShowLock.withLock({ $0 }) {
+        if showLock != savedShowLock.withLock({ $0 }) || delay <= 0 {
             feedQueue.async(execute: work)
         } else {
-            feedQueue.asyncAfter(deadline: .now() + 2, execute: work)
+            feedQueue.asyncAfter(deadline: .now() + delay, execute: work)
         }
     }
 
     /// Feed queue: writes the project document no save has written yet, if there is one (B243).
     private func saveUnsavedProject() {
-        guard let (document, showLock, file) = unsavedProject.withLock({ unsaved in
+        guard let (document, showLock, file, _) = unsavedProject.withLock({ unsaved in
             defer { unsaved = nil }
             return unsaved
         }) else { return }
         do {
             try ProjectDocument.save(document, to: file)
             savedShowLock.withLock { $0 = showLock }
-        } catch { logger.error("autosave failed", metadata: ["error": "\(error)"]) }
+        } catch {
+            logger.error("autosave failed", metadata: ["error": "\(error)"])
+            // B322: kept for a retry unless a newer change came in meanwhile (its own save writes that one); its limit
+            // counts from now, so a full disk is tried every `autosaveLimit`, not at every change
+            let now = uptime()
+            let kept = unsavedProject.withLock { unsaved in
+                guard unsaved == nil else { return false }
+                unsaved = (document, showLock, file, now)
+                return true
+            }
+            if kept, !saveRetryQueued {
+                saveRetryQueued = true
+                feedQueue.asyncAfter(deadline: .now() + autosaveLimit) { [weak self] in
+                    self?.saveRetryQueued = false
+                    self?.saveUnsavedProject()
+                }
+            }
+        }
     }
 
     /// B243: writes the change the 2 s autosave has not written yet now, after any save in flight; the debounced save
