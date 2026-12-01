@@ -376,7 +376,7 @@ import Testing
     /// on its own queue first, or its release on the compositor thread tears VideoToolbox down there.
     @Test func aStreamerReplacedByARebuildClosesItsEncoderOnItsOwnQueue() async throws {
         let rig = try LayerRig()
-        #expect(rig.hub.attach(target: "canvas", connection: rig.connections.connection(), stream: 1, jpeg: false) { _, _, _ in })
+        try rig.hub.attach(target: "canvas", connection: rig.connections.connection(), stream: 1, jpeg: false) { _, _, _ in }  // throws when refused (B301)
         let old = rig.hub.canvas
         #expect(await waitUntil { old.queue.sync { old.hasSession } }, "an H.264 viewer opened a session")
         try rig.hub.rebuild()
