@@ -344,9 +344,11 @@ display link's `targetTimestamp`:
   stay on what the layer shows, and a catalog or library change reopens a
   live input or a missing number only on a layer whose selection is what it
   shows; a live input that comes back while the layer's file has not come
-  keeps its last frame and "not running". A layer stops waiting after 2 s: its status
+  is opened again and the file's open is left alone (B366). A layer stops waiting after 2 s: its status
   keeps describing the picture and gains "M/N file is not answering", and it
-  takes its next selection; the stuck thread cannot be stopped and still
+  takes its next selection; that text stays over the picture's own errors (a
+  decode error, "not running") until a hand-over (B380), and a file selection
+  that waited 2 s for a free open says "M/N file is waiting" (B366); the stuck thread cannot be stopped and still
   counts. An answer is played only when it is the layer's newest open and the
   layer still wants its key; otherwise it is dropped before a decoder is made.
   A given-up open that later fails replaces that error with its own and
