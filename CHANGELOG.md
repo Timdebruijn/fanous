@@ -11,6 +11,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 ## Unreleased
 
 - Docs: the owner's decisions of 2026-12-01 on the backlog's decision rows are recorded; rows that only wait for an outside trigger moved to a Watch table and four features to an After 1.0 table (PR #596)
+- Engine: a long drag is one undo step of one op per edited value instead of one op per step, copied whole at each: 10 000 steps take 0.14 s on the control queue instead of about 4 s, and their undo 19 µs instead of 12 ms (B323) (PR #590)
 - Docs: backlog rows B231, B247, B89 and B108 keep the five-cell table layout (a sixth cell, bare or escaped pipes in cells), and the finished rows B19 and B62 are struck (PR #570)
 - Docs: backlog rows B274 and B359 struck as done by PR #560 and PR #532, B276 narrowed to what is still open (PR #571)
 - Docs: DESIGN §4.2 describes the decoder request, the frame selection and the ring depth as the code has them (B374) (PR #572)

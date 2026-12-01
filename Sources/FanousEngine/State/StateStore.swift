@@ -204,8 +204,8 @@ public final class StateStore: @unchecked Sendable {
                 let now = ProcessInfo.processInfo.systemUptime
                 if let key, let client, let last = undoStack.last, last.key == key, last.client == client, now - last.at < Self.coalesceWindow {
                     undoStack[undoStack.count - 1] = HistoryEntry(
-                        name: name, forward: JSONPatch(operations: last.forward.operations + forward.operations),
-                        inverse: JSONPatch(operations: inverse.operations + last.inverse.operations), key: key, client: client, at: now)
+                        name: name, forward: JSONPatch(operations: Self.folded(last.forward.operations, forward.operations)),
+                        inverse: JSONPatch(operations: Self.folded(inverse.operations, last.inverse.operations)), key: key, client: client, at: now)
                 } else {
                     undoStack.append(HistoryEntry(name: name, forward: forward, inverse: inverse, key: key, client: client, at: now))
                 }
@@ -215,6 +215,42 @@ public final class StateStore: @unchecked Sendable {
         }
         logger.debug("command \(name)", metadata: ["role": "\(role)", "rev": "\(revision)", "ops": "\(forward.operations.count)"])
         return .success(CommandResult(rev: revision, value: value))
+    }
+
+    /// `ops` then `more` as one list, for a coalesced step (B323), at most one op per path: an op of `more` drops the
+    /// earlier ops below its path and folds into an earlier op on its path, back to the last op on a parent (which it
+    /// cannot pass). A drag then stays one op instead of growing by one per step (and being copied whole at each).
+    /// Sound for `JSONPatch.diff`'s ops: they add and remove only object keys, so an op commutes with ops on unrelated
+    /// paths and no array index shifts; an op on a path sets its whole subtree, whatever the dropped ops did there.
+    static func folded(_ ops: [JSONPatch.Operation], _ more: [JSONPatch.Operation]) -> [JSONPatch.Operation] {
+        var out = ops
+        for op in more {
+            let path = op.path.tokens
+            var below: [Int] = []
+            var same: Int?
+            for k in out.indices.reversed() {
+                let other = out[k].path.tokens
+                if other.count > path.count, other.starts(with: path) {
+                    below.append(k)
+                } else if path.starts(with: other) {
+                    if other.count == path.count { same = k }
+                    break
+                }
+            }
+            for k in below { out.remove(at: k) }  // descending, and all after `same`
+            guard let i = same else {
+                out.append(op)
+                continue
+            }
+            switch (out[i], op) {
+            case (.add, .remove): out.remove(at: i)
+            case (.add, .add(_, let value)), (.add, .replace(_, let value)): out[i] = .add(op.path, value)
+            case (.replace, .remove): out[i] = op
+            case (.replace, .add(_, let value)), (.replace, .replace(_, let value)), (.remove, .add(_, let value)): out[i] = .replace(op.path, value)
+            case (.remove, .remove), (.remove, .replace): out.append(op)  // cannot follow a remove: kept as it came
+            }
+        }
+        return out
     }
 
     private func step(from source: inout [HistoryEntry], to target: inout [HistoryEntry]) -> Result<CommandResult, CommandError> {
