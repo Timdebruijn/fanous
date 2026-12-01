@@ -33,6 +33,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
   longer lags by the tick's CPU work and the sender's wake (B425) (PR #555)
 - Engine: the sync packet carries each master layer's in and out frame and play mode after its layer records (older
   receivers ignore them), so a slave no longer shows the frame past a loop's wrap, a once end or a bounce turn (B426) (PR #554)
+- Engine: decoding a frame makes no sample request or output box of its own: 4 fewer allocations per ProRes frame, 2 per HAP frame (B310) (PR #540)
 - Web: vite 8.3.8 → 8.4.0 (rolldown 1.3.4); same bundle size, smaller source map (PR #505)
 - Engine: a layer's file stays marked until its first frames decode, and while one decode call runs past a second, so a file that stops the engine there twice is listed as unreadable (B440) (PR #522)
 - Engine: at most 8 preview streamers of either codec (the canvas one counted); past it a new target and size shares the nearest stream of its target or its canvas, else is refused with `tooManyStreams` (B301) (PR #520)
