@@ -4507,14 +4507,16 @@ under another uid.
   names a device always builds the output again, and an engine kept across an
   idle stop is built again when the UID resolves to another CoreAudio id
   than its output unit holds (a replugged device). The readiness item and
-  `live.audio.output.state` read the cached device list. A device that
-  disappears while the engine plays stops `AVAudioEngine` (assumed, B279);
-  CoreAudio's device-list listener then finds the output held open with its
-  engine stopped, closes it and opens it again, built anew: on the chosen
-  device when it is back (nowhere until then), on the default otherwise. Not
-  checked on hardware (the owner's check). A configuration change that does
-  not change the device list (another sample rate on the same device) is
-  still not restarted (B279).
+  `live.audio.output.state` read the cached device list. An open output
+  whose `AVAudioEngine` stopped by itself (its device unplugged, the default
+  switched, another sample rate or channel count: B279), or that has had no
+  render callback for a second, is closed, built anew, realigned and opened
+  again by the mixer's 1 s watchdog, whatever the order of CoreAudio's notice
+  and the engine's own stop: on the chosen device when it is there, else on
+  the default. A failed start leaves the output closed and the watchdog
+  cancelled (no loop); the device-list listener opens a closed output when a
+  layer plays or show mode holds it. Tested through seams (a stand-in for
+  `isRunning`, a callback ticker); on hardware the owner's check.
 - *Latency (B4):* the mixer schedules by the device's reported latency
   (device and stream latency, safety offset, buffer), so sound leaves with the
   picture (built, B406: the buffer's host time already holds the safety offset

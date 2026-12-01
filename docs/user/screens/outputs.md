@@ -214,4 +214,5 @@ and blocks show mode until it is acknowledged. When the device comes back, it
 opens at once if a layer is playing sound (or show mode holds the output),
 otherwise at the next cue that starts a sound. A device unplugged while the
 sound plays goes silent and opens again when it is plugged back in, also in
-show mode (not yet checked with real hardware).
+show mode; a sample-rate change on the device while it plays restarts the
+output within about a second (neither is checked with real hardware yet).

@@ -17,6 +17,9 @@ public final class AudioMixer: @unchecked Sendable {
     public let channels: [LayerAudioChannel]
 
     private let callbackCount = Atomic<Int>(0)
+    /// The offset the last `heard` applied, and the one the last render realigned for. Render thread only.
+    nonisolated(unsafe) private var heardOffset: Int64 = 0
+    nonisolated(unsafe) private var renderedOffset: Int64 = 0
     private var engine: AVAudioEngine?
     /// The output device's latency after the buffer's host time (B406), in nanoseconds; set by `start`, 0 until then.
     let outputLatencyNanos = Atomic<UInt64>(0)
@@ -27,11 +30,8 @@ public final class AudioMixer: @unchecked Sendable {
     /// picture (a projector or LED processor that delays the picture), negative earlier (a PA with its own delay).
     public var offsetMs: Double {
         get { Double(offsetNanos.load(ordering: .relaxed)) / 1e6 }
-        set {
-            let nanos = Int64((min(200, max(-200, newValue.isFinite ? newValue : 0)) * 1e6).rounded())
-            // the heard time moves by the change: a playing layer lands on the clock at its next pull (B4 review)
-            if offsetNanos.exchange(nanos, ordering: .relaxed) != nanos { for channel in channels { channel.realign() } }
-        }
+        // a change moves the heard time: the render thread sees it in `heard` and realigns every channel (B4 review)
+        set { offsetNanos.store(Int64((min(200, max(-200, newValue.isFinite ? newValue : 0)) * 1e6).rounded()), ordering: .relaxed) }
     }
 
     /// Plays to the system default output until `use(device:)` names another (B4).
@@ -108,26 +108,22 @@ public final class AudioMixer: @unchecked Sendable {
         }
     }
 
-    /// CoreAudio says the device list changed (control queue). A chosen device that was missing at the last start is
-    /// opened now when a layer plays (or show mode holds the output open), not at the next cue. An output that is held
-    /// open but whose `AVAudioEngine` stopped by itself (its device went: unplugged, or a configuration change, B279)
-    /// is closed and opened again, on the device if it is back, else nowhere until it is.
+    /// CoreAudio says the device list changed: an output that is not open (a chosen device missing at its last start,
+    /// or one the watchdog closed) is opened now when a layer plays or show mode holds it, not at the next cue. An open
+    /// output that died is the watchdog's (`checkIdle`): the HAL's notice and the engine's own stop come in no order.
     public func devicesChanged() {
         control.async { [self] in
-            if runningFlag.load(ordering: .relaxed) {
-                guard !(engineRunningHook?() ?? engine?.isRunning ?? true) else { return }
-                stopLocked()
-                engine = nil  // built again: the old one may still point at the device that went
-                for channel in channels { channel.realign() }
-                tryStart()
-            } else if channels.contains(where: \.isActive) || keepRunning?() == true {
-                tryStart()
-            }
+            if !runningFlag.load(ordering: .relaxed), channels.contains(where: \.isActive) || keepRunning?() == true { tryStart() }
         }
     }
 
-    /// Tests: stands in for `AVAudioEngine.isRunning` (no device here).
+    /// Tests: stands in for `AVAudioEngine.isRunning` (no device here); with it set the watchdog also watches callbacks.
     nonisolated(unsafe) var engineRunningHook: (() -> Bool)?
+    /// The render callbacks counted at the watchdog's last look; -1 right after a start. Control queue.
+    private var watchedCallbacks = -1
+
+    /// Tests: waits until everything queued on the control queue so far has run.
+    func waitForControl() { control.sync {} }
 
     private func startLocked() throws {
         guard !runningFlag.load(ordering: .relaxed) else { return }
@@ -141,11 +137,28 @@ public final class AudioMixer: @unchecked Sendable {
         }
         if let startHook { try startHook() } else { try start(deviceID: deviceID) }
         runningFlag.store(true, ordering: .relaxed)
+        watchedCallbacks = -1
         lastBusy = ProcessInfo.processInfo.systemUptime
         watchdog = DispatchSource.repeating(every: 1, on: control) { [weak self] in self?.checkIdle() }
     }
 
     private func checkIdle() {
+        // an open output that died: its engine stopped by itself (its device unplugged, the default switched, another
+        // sample rate: B279) or it runs without callbacks for a second. Closed, built anew and opened again, on the
+        // chosen device if it is there (nowhere until it is), else on the default. A failed start leaves the output
+        // closed and this watchdog cancelled, so a device that keeps failing gets one attempt per activation or
+        // device change, never a loop.
+        let callbacks = callbackCount.load(ordering: .relaxed)
+        let watched = engine != nil || engineRunningHook != nil
+        let stalled = watched && watchedCallbacks == callbacks
+        watchedCallbacks = callbacks
+        if watched, stalled || !(engineRunningHook?() ?? engine?.isRunning ?? true) {
+            stopLocked()
+            engine = nil  // it may still point at the device that went
+            for channel in channels { channel.realign() }
+            tryStart()
+            return
+        }
         let now = ProcessInfo.processInfo.systemUptime
         if channels.contains(where: \.isActive) || keepRunning?() == true {
             lastBusy = now
@@ -212,9 +225,9 @@ public final class AudioMixer: @unchecked Sendable {
         }
         // read at every open, before the first callback (whose landing would otherwise keep a lag of the latency):
         // the engine reopens after an idle stop, so a device changed meanwhile is read then
-        // ponytail: a route change while the engine runs keeps the old latency until the next idle stop; one to another
-        // sample rate or channel count stops AVAudioEngine itself, and nothing restarts it (B279) until an idle stop outside
-        // show mode or an `audio.set` that names a device; a device that comes or goes restarts it (`devicesChanged`)
+        // ponytail: a route change that leaves the engine running keeps the old latency until the next start; one that
+        // stops AVAudioEngine itself (another sample rate or channel count, the device gone) is restarted by the watchdog
+        // within about a second, which reads it again (`checkIdle`)
         let latency = engine.map { Self.outputLatency(device: $0.outputNode.auAudioUnit.deviceID) } ?? (0, "")
         outputLatencyNanos.store(latency.nanos, ordering: .relaxed)
         stampKinds.store(0, ordering: .relaxed)
@@ -304,12 +317,14 @@ public final class AudioMixer: @unchecked Sendable {
     /// A host time more than 5 s from now (a bogus stamp: 0 would make the lead minus the uptime) counts as none.
     func heard(_ stamp: AudioTimeStamp) -> UInt64 {
         let now = LayerAudioChannel.hostNanos()
+        let offset = offsetNanos.load(ordering: .relaxed)
+        heardOffset = offset
         let host = AudioConvertHostTimeToNanos(stamp.mHostTime)
         let distance = Int64(bitPattern: host &- now)
         let hostTime = stamp.mFlags.contains(.hostTimeValid) && distance > -5_000_000_000 && distance < 5_000_000_000
         stampKinds.bitwiseOr(hostTime ? 1 : 2, ordering: .relaxed)
         let heard = (hostTime ? host : now) &+ outputLatencyNanos.load(ordering: .relaxed)
-        return UInt64(bitPattern: Int64(bitPattern: heard) &- offsetNanos.load(ordering: .relaxed))
+        return UInt64(bitPattern: Int64(bitPattern: heard) &- offset)
     }
 
     /// What `stampKinds` says, for the log.
@@ -336,6 +351,12 @@ public final class AudioMixer: @unchecked Sendable {
         atHostNanos now: UInt64
     ) {
         callbackCount.add(1, ordering: .relaxed)
+        // the offset `heard` used moved the heard time: every layer lands on the clock (read here, on the render thread,
+        // so a change between `heard` and the pulls is not lost)
+        if heardOffset != renderedOffset {
+            renderedOffset = heardOffset
+            for channel in channels { channel.realign() }
+        }
         left.update(repeating: 0, count: frames)
         right.update(repeating: 0, count: frames)
         let lead = Int64(bitPattern: now &- LayerAudioChannel.hostNanos())
