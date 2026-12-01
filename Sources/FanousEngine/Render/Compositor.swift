@@ -122,6 +122,8 @@ public final class Compositor: @unchecked Sendable {
     /// Texture index the outputs and taps of the running tick read (the drawn one, or the latest on reuse).
     private var tickIndex = 2
     private let outputPass = MTLRenderPassDescriptor()
+    /// Freeze's canvas copies (B315): a spare per canvas, made here and refilled by the media loader.
+    public let freezePool: FreezePool
     private let uniformBuffers: [MTLBuffer]
     private let outputUniformBuffers: [MTLBuffer]
     static let uniformStride = 256
@@ -201,6 +203,8 @@ public final class Compositor: @unchecked Sendable {
         drawnItems.reserveCapacity(maxLayers * 2)
         syncClocks.reserveCapacity(SyncPacket.maxLayers)
         targets = [try CanvasTarget(device: context.device, id: 1, width: canvasWidth, height: canvasHeight)]
+        freezePool = FreezePool(device: context.device)
+        freezePool.configure([(1, canvasWidth, canvasHeight)])
         outputPass.colorAttachments[0].loadAction = .dontCare
         outputPass.colorAttachments[0].storeAction = .store
         // two uniform slots per layer: the playing media and the outgoing one during a dissolve
@@ -265,6 +269,7 @@ public final class Compositor: @unchecked Sendable {
         commandBuffer.commit()
         commandBuffer.waitUntilCompleted()
         targets = made
+        freezePool.configure(made.map { ($0.id, $0.width, $0.height) })
         self.fps = layout.fps
         canvasSize.store(Self.pack(made[0].width, made[0].height), ordering: .releasing)
         completedCanvas.store(Self.packCompleted(index: 2, master: 0), ordering: .releasing)
@@ -543,7 +548,9 @@ public final class Compositor: @unchecked Sendable {
         let outputTarget = drawable?.texture ?? offscreenOutput
         canvasPublished?(canvas, commandBuffer)
         // the hold before the tap: on the engage tick the preview of an output on this display shows the frame just held
-        if outputTarget != nil, let set { OutputPass.holdFrozen(set, canvas: { tickCanvas($0) }, outputs: snapshot.outputs, master: frame.masterIntensity, buffer: commandBuffer) }
+        if outputTarget != nil, let set {
+            OutputPass.holdFrozen(set, canvas: { tickCanvas($0) }, outputs: snapshot.outputs, master: frame.masterIntensity, buffer: commandBuffer, pool: freezePool)
+        }
         previewTap?(canvas, commandBuffer, target, set)
 
         if let target = outputTarget {
@@ -1158,7 +1165,7 @@ public final class Compositor: @unchecked Sendable {
         pass.colorAttachments[0].texture = texture
         pass.colorAttachments[0].loadAction = .clear  // to opaque black, the default clear colour
         pass.colorAttachments[0].storeAction = .store
-        OutputPass.holdFrozen(set, canvas: canvas, outputs: outputs, master: canvasMaster, buffer: commandBuffer)
+        OutputPass.holdFrozen(set, canvas: canvas, outputs: outputs, master: canvasMaster, buffer: commandBuffer, pool: freezePool)
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
             outputEncoderFailures.wrappingAdd(1, ordering: .relaxed)
             return false

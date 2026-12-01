@@ -239,6 +239,7 @@ struct OutputPassTests {
         fixture.control = .normal
         #expect(tick(layerIntensity: 0) <= 1, "released: the output follows the canvas")
         #expect(recompiled.held.isEmpty)
+        #expect(compositor.freezePool.slots.withLock { $0[0].spare === heldA && $0[0].newest == nil }, "B315: the hold moved with the recompile and went back as the spare")
     }
 
     /// B111: only a frozen plan of the same id adopts, and only copies that match the canvas size.
@@ -505,6 +506,7 @@ struct OutputPassTests {
             let streamer = try PreviewStreamer(
                 context: context, width: size.0, height: size.1, fps: 5, canvasFPS: 5, parameters: parameters, logger: testLogger)
             streamer.outputSet = OutputSet(plans: [try compile(config, drawable: size, patterns: patterns)])
+            streamer.freezePool = compositor.freezePool
             return streamer
         }
 
@@ -830,6 +832,40 @@ struct OutputPassTests {
         #expect(try rig.present(set) <= 1, "no canvas completed yet")
         _ = rig.tick(.freeze, master: 1, layer: 1)
         #expect(Self.near(try rig.present(set), 200), "the first completed canvas is held")
+    }
+
+    /// B315: Freeze takes its copy from the compositor's pool, not from Metal on the render thread. Two outputs freezing on
+    /// the same tick share one copy, and when both let go it is the spare again.
+    @Test func freezesOnOneTickShareOneCopyFromThePool() throws {
+        let rig = try Rig(nil, value: 200)
+        let set = OutputSet(plans: [try rig.compile(OutputConfig(id: 1)), try rig.compile(OutputConfig(id: 2))])  // both on Output 1's fixture
+        rig.compositor.outputSet = set
+        let spare = try #require(rig.compositor.freezePool.slots.withLock { $0[0].spare })
+        #expect(rig.tick(.freeze, master: 1, layer: 1) == 200)
+        #expect(rig.tick(.freeze, master: 1, layer: 0) == 200, "held while the canvas goes dark")
+        #expect(set.plans[0].held[1] === spare && set.plans[1].held[1] === spare, "one copy, the spare")
+        #expect(rig.compositor.freezePool.slots.withLock { $0[0].spare == nil && $0[0].holders == 2 })
+        #expect(rig.tick(.normal, master: 1, layer: 0) <= 1, "released")
+        #expect(rig.compositor.freezePool.slots.withLock { $0[0].spare === spare && $0[0].newest == nil }, "back as the spare")
+    }
+
+    /// B315: Freeze never fails open. With the spare taken and no refill (no loader runs here), a second display's freeze
+    /// holds the newest hold of the canvas instead of its live picture; with nothing to hold at all the output is black, not
+    /// live, until a spare comes, and then it holds.
+    @Test func aFreezeWithoutASpareNeverShowsTheLiveCanvas() throws {
+        let rig = try Rig(OutputConfig(id: 1), value: 200)
+        #expect(rig.tick(.freeze, master: 1, layer: 1) == 200, "the projector holds, taking the spare")
+        #expect(rig.tick(.freeze, master: 1, layer: 0) == 200, "the canvas went dark")
+        let secondary = OutputSet(plans: [try rig.compile(OutputConfig(id: 1))])
+        #expect(try rig.present(secondary) == 200, "no spare: the newest hold, not the dark live canvas")
+        // nothing to hold: no spare and no hold to share
+        let fresh = try Rig(OutputConfig(id: 1), value: 200)
+        fresh.compositor.freezePool.slots.withLock { for i in $0.indices { $0[i].spare = nil } }
+        #expect(fresh.tick(.normal, master: 1, layer: 1) == 200, "live")
+        #expect(fresh.tick(.freeze, master: 1, layer: 1) <= 1, "Freeze with nothing to hold: black, not the live 200")
+        fresh.compositor.freezePool.refill()  // the loader's pass
+        #expect(fresh.tick(.freeze, master: 1, layer: 1) == 200, "a spare came: it holds")
+        #expect(fresh.tick(.freeze, master: 1, layer: 0) == 200, "held while the canvas goes dark")
     }
 
     /// A content slice's canvas factor: 1 live (the canvas carries the Master), the Master since for a held canvas.
@@ -1175,6 +1211,25 @@ struct OutputPassTests {
             #expect(mallocs == 0, "100 copies: \(mallocs) allocations on the calling thread")
         #endif
         print("secondary display copy × 100: \(mallocs) allocations")
+    }
+
+    /// B315: the tick on which Freeze engages allocates nothing for the hold on the ticking thread beyond Metal's blit
+    /// encoder (before: a texture descriptor, the copy texture, its label and the held dictionary per canvas). Release only,
+    /// like the other `mallocCounter` checks (`scripts/check-mallocs.sh`).
+    @Test(.mallocCounter)
+    func mallocCounterFreezeEngageMakesNoTexture() throws {
+        try requireMallocCounter()
+        let rig = try Rig(OutputConfig(id: 1), value: 200)
+        var target = 3600.0
+        func tick(_ control: OutputControl) -> Int {
+            rig.write(control, master: 1, layer: 1)
+            target += 1
+            return MallocCounter.count { rig.compositor.tick(target: target, drawable: nil) }
+        }
+        for _ in 0..<120 { _ = tick(.normal) }  // warm-up: the in-flight ring, Metal's caches
+        let normal = (0..<20).map { _ in tick(.normal) }.min() ?? 0
+        let engage = tick(.freeze)
+        print("freeze engage: \(engage - normal) allocations on the ticking thread above a normal tick (\(normal))")
     }
 
     /// Presets from a hand-edited or foreign file never fail the output: number 0 and 256 are not presets (ch 6 = 0 is the

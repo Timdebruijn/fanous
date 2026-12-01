@@ -107,6 +107,8 @@ public final class RenderService {
         loader = MediaLoader(layers: layers, media: scene.media, device: context.device, ringCapacity: scene.ringCapacity, logger: logger)
         compositor.setLayers(layers)
         compositor.loaderWake = loader.wake
+        loader.freezePool = compositor.freezePool
+        compositor.freezePool.wake = loader.wake
         let device = context.device
         // generators are made at the canvas size of the moment (it changes with canvas.set, B31)
         loader.generatorFactory = { [compositor] file in

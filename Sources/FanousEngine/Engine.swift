@@ -559,9 +559,11 @@ public final class Engine: @unchecked Sendable {
             logger.info("engine start", metadata: ["step": "preview encoders"])  // B66: the last step logged is the last one entered
             // one streamer per (target, size) that has subscribers (canvas, canvas:<id>, output:<id>, layer:<n>); the canvas one also serves CITP
             let preview = try PreviewHub(
-                make: { [weak self, parameters = dmx.snapshots, logger] width, height in
+                make: { [weak self, parameters = dmx.snapshots, logger, pool = render.compositor.freezePool] width, height in
                     let fps = self?.canvasSwitch?.rendered.fps ?? startCanvas.fps
-                    return try PreviewStreamer(context: context, width: width, height: height, fps: min(30, fps), canvasFPS: fps, parameters: parameters, logger: logger)
+                    let streamer = try PreviewStreamer(context: context, width: width, height: height, fps: min(30, fps), canvasFPS: fps, parameters: parameters, logger: logger)
+                    streamer.freezePool = pool
+                    return streamer
                 },
                 shape: { [weak self] target in self?.previewShape(target) })
             preview.canvasTexture = { [unowned compositor = render.compositor] id in compositor.tickCanvas(id) }

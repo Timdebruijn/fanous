@@ -101,6 +101,12 @@ public final class OutputPlan: @unchecked Sendable {
     nonisolated(unsafe) var held: [Int: MTLTexture] = [:]
     /// The Master intensity `held` was drawn with (the canvas carries it); same thread as `held`.
     nonisolated(unsafe) var heldMaster: Float = 1
+    /// `held` came from the `FreezePool` (B315) and goes back to it at release; false for a preview's copy of the live
+    /// plan's holds. Same thread as `held`.
+    nonisolated(unsafe) var pooled = false
+    /// Freeze is engaged but a canvas it samples has no hold (no spare and no hold to share, B315): its slices draw black,
+    /// never live, and the hold is tried again every frame. Same thread as `held`.
+    nonisolated(unsafe) var missed = false
 
     init(
         id: Int, index: Int, region: MTLRegion, intensity: Float, testPattern: TestPattern, color: SIMD4<Float>, blendMap: MTLTexture?, warpField: MTLTexture?,
@@ -113,6 +119,7 @@ public final class OutputPlan: @unchecked Sendable {
         var canvases: [Int] = []
         for slice in slices + presets.values.flatMap(\.slices) where !canvases.contains(slice.canvas) { canvases.append(slice.canvas) }
         self.canvases = canvases
+        held.reserveCapacity(canvases.count)  // engaging Freeze inserts without allocating (B315)
         self.color = color
         self.id = id
         self.index = index
@@ -143,6 +150,112 @@ public final class OutputSet: @unchecked Sendable {
     /// Where a set replacing this one takes its holds from: the set this one replaces while this one has not rendered
     /// (it holds nothing yet, and drops out instead of keeping every later edit's set alive), else this one.
     public var holdSource: OutputSet { previous.withLock { $0 } ?? self }
+}
+
+/// Freeze's canvas copies, made off the render threads (B315): one spare per canvas, made with the canvases and again by
+/// the media loader after a freeze took it, so engaging Freeze allocates no texture on a render thread and cannot fail
+/// open. A freeze takes the spare and blits the canvas into it; freezes on the same command buffer share that copy; a
+/// freeze that finds no spare shares the canvas's newest hold, once its copy is ordered on the queue. When the last plan
+/// holding the newest copy lets go, it becomes the spare again. Memory: one canvas-sized texture per canvas besides the
+/// holds in use (rgba16Float: 16.6 MB at 1920 × 1080, 66.4 MB at 3840 × 2160).
+public final class FreezePool: @unchecked Sendable {
+    struct Slot: @unchecked Sendable {  // textures and command buffers move only under the lock
+        let id: Int
+        let width: Int
+        let height: Int
+        var spare: MTLTexture?
+        /// The newest hold, the Master its canvas was drawn with and the command buffer that copies it.
+        var newest: MTLTexture?
+        var newestMaster: Float = 1
+        var newestBuffer: MTLCommandBuffer?
+        /// Plans holding `newest` (counted holds only, `OutputPlan.pooled`).
+        var holders = 0
+    }
+    // ponytail: a blocking lock, taken by render threads only when Freeze engages or ends, never per frame; its critical
+    // sections move references (the loader allocates outside it)
+    let slots = Mutex<[Slot]>([])  // internal: tests empty it (B315)
+    private let device: MTLDevice
+    /// Signalled when a spare is taken, so the loader makes the next one at once (the media loader's `wake`).
+    nonisolated(unsafe) public var wake: DispatchSemaphore?
+
+    init(device: MTLDevice) { self.device = device }
+
+    /// The canvases now (init, reconfigure; no render thread runs): a canvas whose size did not change keeps its slot,
+    /// a new one gets a spare here. A spare Metal refuses is retried by `refill`.
+    func configure(_ canvases: [(id: Int, width: Int, height: Int)]) {
+        let old = slots.withLock { $0 }
+        let made = canvases.map { c in
+            old.first { $0.id == c.id && $0.width == c.width && $0.height == c.height }
+                ?? Slot(id: c.id, width: c.width, height: c.height, spare: Self.makeCopy(device, c.width, c.height))
+        }
+        _ = slots.withLock { s in defer { s = made }; return s }  // the old slots are released after the unlock
+    }
+
+    /// Media loader: a spare for every canvas without one. Allocates outside the lock.
+    public func refill() {
+        let wanted = slots.withLock { $0.filter { $0.spare == nil }.map { ($0.id, $0.width, $0.height) } }
+        for (id, width, height) in wanted {
+            guard let copy = Self.makeCopy(device, width, height) else { continue }
+            slots.withLock { s in
+                if let i = s.firstIndex(where: { $0.id == id && $0.width == width && $0.height == height }), s[i].spare == nil { s[i].spare = copy }
+            }
+        }
+    }
+
+    /// A render thread engaging Freeze on `buffer` for canvas `id` (of `width` × `height`, drawn at `master`): the copy to
+    /// hold and the Master it carries, `copy` true when the caller must blit the canvas into it on `buffer`; nil when
+    /// there is no spare and no hold to share (the plan then draws black, never live). Allocates nothing.
+    func hold(_ id: Int, width: Int, height: Int, master: Float, buffer: MTLCommandBuffer) -> Hold? {
+        nonisolated(unsafe) let buffer = buffer
+        let taken: Hold? = slots.withLock { s in
+            guard let i = s.firstIndex(where: { $0.id == id && $0.width == width && $0.height == height }) else { return nil }
+            if let newest = s[i].newest, s[i].newestBuffer === buffer {  // the same tick: one copy
+                s[i].holders += 1
+                return Hold(texture: newest, master: s[i].newestMaster, copy: false)
+            }
+            if let spare = s[i].spare {
+                s[i].spare = nil
+                (s[i].newest, s[i].newestMaster, s[i].newestBuffer, s[i].holders) = (spare, master, buffer, 1)
+                return Hold(texture: spare, master: master, copy: true)
+            }
+            // another command buffer's copy, shared once that buffer has its place on the queue (committed): ours runs after it
+            if let newest = s[i].newest, (s[i].newestBuffer?.status.rawValue ?? MTLCommandBufferStatus.completed.rawValue) >= MTLCommandBufferStatus.enqueued.rawValue {
+                s[i].holders += 1
+                return Hold(texture: newest, master: s[i].newestMaster, copy: false)
+            }
+            return nil
+        }
+        if taken?.copy == true { wake?.signal() }
+        return taken
+    }
+
+    struct Hold: @unchecked Sendable {
+        let texture: MTLTexture
+        let master: Float
+        let copy: Bool
+    }
+
+    /// A plan that took `texture` through `hold` lets go of it: the last holder of the newest copy makes it the spare
+    /// again (when the slot has none). An older copy is only dropped by its holders.
+    func release(_ id: Int, _ texture: MTLTexture) {
+        nonisolated(unsafe) let texture = texture
+        slots.withLock { s in
+            guard let i = s.firstIndex(where: { $0.id == id }), s[i].newest === texture else { return }
+            s[i].holders -= 1
+            guard s[i].holders <= 0 else { return }
+            if s[i].spare == nil, texture.width == s[i].width, texture.height == s[i].height { s[i].spare = texture }
+            (s[i].newest, s[i].newestBuffer, s[i].holders) = (nil, nil, 0)
+        }
+    }
+
+    static func makeCopy(_ device: MTLDevice, _ width: Int, _ height: Int) -> MTLTexture? {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: MetalContext.canvasFormat, width: width, height: height, mipmapped: false)
+        descriptor.usage = .shaderRead
+        descriptor.storageMode = .private
+        let copy = device.makeTexture(descriptor: descriptor)
+        copy?.label = "freeze copy"
+        return copy
+    }
 }
 
 /// Compiles `OutputConfig` into textures and meshes (edit-time cost only, DESIGN.md §9.2–9.4). Keep one per caller:
@@ -411,30 +524,40 @@ enum OutputPass {
     /// Output Control = Freeze: keeps a copy of the canvases its slices and presets use from the moment Freeze engaged, released
     /// when it ends. `canvas` looks a canvas up by id (nil: it does not render); `master` is the Master intensity those
     /// canvases were drawn with. At Master 0 they are black and carry no picture: the plan stays live (black at 0) and
-    /// holds the first canvas drawn above 0. Call before the output render encoder is created.
-    static func holdFrozen(_ set: OutputSet, canvas: (Int) -> MTLTexture?, outputs: [OutputParameters], master: Float, buffer: MTLCommandBuffer) {
+    /// holds the first canvas drawn above 0. The copies come from `pool` (B315): no texture is made here, and a canvas
+    /// that gets none (no spare, no hold to share, no pool) is drawn black, never live (`missed`). Call before the output
+    /// render encoder is created.
+    static func holdFrozen(_ set: OutputSet, canvas: (Int) -> MTLTexture?, outputs: [OutputParameters], master: Float, buffer: MTLCommandBuffer, pool: FreezePool?) {
         adopt(set, canvas: canvas, outputs: outputs)
+        var blit: MTLBlitCommandEncoder?
+        defer { blit?.endEncoding() }
         for plan in set.plans {
             guard fixture(for: plan, in: outputs).control == .freeze else {
-                if !plan.held.isEmpty { plan.held = [:] }
+                if !plan.held.isEmpty || plan.missed { release(plan, to: pool) }
                 continue
             }
-            guard plan.held.isEmpty, master > 0 else { continue }
-            var held: [Int: MTLTexture] = [:]
-            for id in plan.canvases {
-                guard let source = canvas(id) else { continue }
-                let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: source.pixelFormat, width: source.width, height: source.height, mipmapped: false)
-                descriptor.usage = .shaderRead
-                descriptor.storageMode = .private
-                guard let copy = buffer.device.makeTexture(descriptor: descriptor), let blit = buffer.makeBlitCommandEncoder() else { continue }
-                copy.label = "frozen output \(plan.id) canvas \(id)"
-                blit.copy(from: source, to: copy)
-                blit.endEncoding()
-                held[id] = copy
+            guard plan.held.isEmpty || plan.missed, master > 0 else { continue }
+            plan.missed = false
+            for id in plan.canvases where plan.held[id] == nil {
+                guard let source = canvas(id) else { continue }  // not rendering: its slices are black anyway
+                if blit == nil { blit = buffer.makeBlitCommandEncoder() }
+                guard let pool, let encoder = blit, let taken = pool.hold(id, width: source.width, height: source.height, master: master, buffer: buffer) else {
+                    plan.missed = true
+                    continue
+                }
+                if taken.copy { encoder.copy(from: source, to: taken.texture) }
+                plan.held[id] = taken.texture
+                plan.pooled = true
+                plan.heldMaster = taken.master  // ponytail: one Master per plan; a plan over two canvases held at different moments keeps the last one's
             }
-            plan.held = held
-            plan.heldMaster = master
         }
+    }
+
+    /// Freeze ends: the plan's pooled holds go back to the pool (the last holder of a canvas's newest copy makes it the spare).
+    private static func release(_ plan: OutputPlan, to pool: FreezePool?) {
+        if plan.pooled, let pool { for (id, texture) in plan.held { pool.release(id, texture) } }
+        plan.held.removeAll(keepingCapacity: true)
+        (plan.pooled, plan.missed) = (false, false)
     }
 
     /// An edit recompiles the plans while Freeze is engaged (B111): once, on the thread that renders `set`, each frozen
@@ -454,7 +577,7 @@ enum OutputPass {
                     return old.held[id].map { $0.width == live.width && $0.height == live.height } ?? false
                 })
             else { continue }
-            (plan.held, plan.heldMaster) = (old.held, old.heldMaster)
+            (plan.held, plan.heldMaster, plan.pooled, plan.missed) = (old.held, old.heldMaster, old.pooled, false)  // the pool's counts move with the holds
         }
     }
 
@@ -549,6 +672,7 @@ enum OutputPass {
                 for slice in geometry.slices {
                     guard offset + 256 <= drawsEnd else { return }
                     let frozen = fixture.control == .freeze ? plan.held[slice.canvas] : nil
+                    if frozen == nil, fixture.control == .freeze, plan.missed { continue }  // B315: black, never live while frozen
                     guard let source = frozen ?? lookup(slice.canvas) else { continue }  // removed canvas: black (the coordinator logs it)
                     // the same slice on the side the morph comes from: same id, same canvas. One on one side only, and every
                     // mask, is switched at the start; its counterpart is not drawn

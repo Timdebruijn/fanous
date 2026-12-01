@@ -431,6 +431,8 @@ public final class MediaLoader: @unchecked Sendable {
     public var captureCatalog: LiveCatalog?
     /// Folder 0 files 21–28 (B73 step 3); nil = no numbered displays. Set before `start`.
     public var screensCatalog: LiveCatalog?
+    /// The compositor's Freeze copies (B315): a spare taken by a freeze is made again here, off the render threads.
+    public var freezePool: FreezePool?
     /// Folder 0 generators (file 100+); nil in tests without a Metal context.
     public var generatorFactory: (@Sendable (Int) -> (any LiveTextureSource)?)?
     /// Opens a capture device by uid (a numbered device or a scene entry's `capture:`); throws the layer's status text
@@ -672,6 +674,7 @@ public final class MediaLoader: @unchecked Sendable {
             }
             takeAnswers()
             giveUpLateOpens()
+            freezePool?.refill()
             for (i, layer) in layers.enumerated() {
                 let retired = layer.retired.withLock { list -> [LayerPlayback] in
                     let copy = list

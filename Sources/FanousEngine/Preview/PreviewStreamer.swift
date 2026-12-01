@@ -106,6 +106,9 @@ public final class PreviewStreamer: @unchecked Sendable {
     nonisolated(unsafe) public var externalJPEGWanted: (@Sendable () -> Bool)?
     /// Tests: every delivered H.264 access unit with the current avcC.
     nonisolated(unsafe) var onFrame: (([UInt8], [UInt8]) -> Void)?
+    /// The compositor's Freeze copies (B315), for an output preview that holds on its own (an output not on the clock-master
+    /// display). Set by the engine; without it such a preview draws a frozen output black.
+    nonisolated(unsafe) public var freezePool: FreezePool?
     /// Tests: encode even without subscribers.
     nonisolated(unsafe) var alwaysEncode = false
 
@@ -221,7 +224,7 @@ public final class PreviewStreamer: @unchecked Sendable {
             if let shown = live?.plans.first(where: { $0.id == plan.id }) {
                 // on the clock-master display: the frame its projector holds, no copy. The tick holds before it taps
                 // (B110), so on the engage tick this is the copy blitted earlier on the same command buffer
-                (plan.held, plan.heldMaster) = (shown.held, shown.heldMaster)
+                (plan.held, plan.heldMaster, plan.pooled, plan.missed) = (shown.held, shown.heldMaster, false, shown.missed)
                 set.previous.withLock { $0 = nil }  // the live plan carries the hold across a recompile (B111)
             } else {
                 // a secondary display holds on its own thread, an unbound output nowhere: a copy of its own, from the
@@ -229,7 +232,7 @@ public final class PreviewStreamer: @unchecked Sendable {
                 let snapshot = parameters.current()
                 OutputPass.holdFrozen(
                     set, canvas: { $0 == canvasID ? canvas : canvases?($0) }, outputs: snapshot.outputs,
-                    master: snapshot.masterControl == .blackout ? 0 : snapshot.master, buffer: commandBuffer)
+                    master: snapshot.masterControl == .blackout ? 0 : snapshot.master, buffer: commandBuffer, pool: freezePool)
             }
         }
         pass.colorAttachments[0].texture = texture
