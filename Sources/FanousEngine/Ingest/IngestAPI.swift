@@ -46,6 +46,12 @@ public final class IngestAPI: @unchecked Sendable {
         return try? IngestQueue.claimURL(for: name, in: library.incomingDirectory)
     }
 
+    /// Whether a listed job holds `file` as its source; paths compared with symlinks resolved (/tmp and /private/tmp are one).
+    static func held(_ file: URL, by jobs: [IngestJob]) -> Bool {
+        let path = file.resolvingSymlinksInPath().path
+        return jobs.contains { $0.source.resolvingSymlinksInPath().path == path }
+    }
+
     public func handle(_ request: HTTPRequest, uploadedFile: URL?) -> HTTPResponse {
         let path = request.path
         if path.hasPrefix("/api/upload/") {
@@ -88,12 +94,6 @@ public final class IngestAPI: @unchecked Sendable {
         default:
             return .text(404, "not found")
         }
-    }
-
-    /// Whether a listed job holds `file` as its source; paths compared with symlinks resolved (/tmp and /private/tmp are one).
-    static func held(_ file: URL, by jobs: [IngestJob]) -> Bool {
-        let path = file.resolvingSymlinksInPath().path
-        return jobs.contains { $0.source.resolvingSymlinksInPath().path == path }
     }
 
     /// A file's creation date in seconds since 1970, read afresh (a URL caches its resource values); nil when unknown.
