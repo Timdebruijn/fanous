@@ -950,10 +950,12 @@ public final class Compositor: @unchecked Sendable {
         let inFrame = Int((p.inPoint * last).rounded()), outFrame = Int((p.outPoint * last).rounded())  // as `prepare`; in ≥ out: the clock stands
         let moving = ctx.dt > 0 && outFrame > inFrame && !clock.finished && !(p.playMode == .freeze || p.playMode == .scrub || p.playMode == .timecode)
             && !SlaveClock.showsEndFrame(clock, mode: p.playMode, lo: inFrame, hi: outFrame)
+        let (lo, hi) = LayerClock.range(inFrame, outFrame, playback.frameCount)  // the frames the clock stays within (B426)
         let entry = SyncPacket.Layer(
             group: UInt8(group), layer: UInt8(layer + 1), mediaKey: UInt16(truncatingIfNeeded: playback.key.packed), fps: Float(playback.frameRate),
             position: clock.position, direction: Int8(direction), finished: clock.finished,
-            rate: moving ? Float(Double(p.speed * ctx.masterSpeed) * playback.frameRate * direction) : 0)
+            rate: moving ? Float(Double(p.speed * ctx.masterSpeed) * playback.frameRate * direction) : 0,
+            range: SyncPacket.Range(inFrame: UInt32(lo), outFrame: UInt32(hi), playMode: UInt8(p.playMode.rawValue)))
         syncClocks.append(entry)
         syncTable.offer(entry, from: sync.receiver.machine, at: ctx.now)
     }

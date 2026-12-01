@@ -10,6 +10,8 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- Engine: the sync packet carries each master layer's in and out frame and play mode after its layer records (older
+  receivers ignore them), so a slave no longer shows the frame past a loop's wrap, a once end or a bounce turn (B426) (PR #N)
 - Web: vite 8.3.8 → 8.4.0 (rolldown 1.3.4); same bundle size, smaller source map (PR #505)
 - Web: svelte-check 4.7.8 → 4.7.9; TypeScript 7 still outside its peer range (B247) (PR #507)
 - Web: svelte 5.59.1 → 5.59.2, runtime fixes (stale derived after a disconnect, effect flushing) (PR #506)

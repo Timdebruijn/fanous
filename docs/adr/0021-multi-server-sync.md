@@ -28,7 +28,9 @@ syncing, and the sync should be a console parameter, not a machine mode.
   each other. Two masters in a group: the lowest install UUID wins.
 - **One UDP packet per tick**, broadcast on the sync interface (port 8002,
   configurable; a unicast target for one-Mac tests), 22 B per master
-  layer plus a 34 B header (738 B for 32 layers): media key, fps, position, direction, finished, rate. The
+  layer plus a 34 B header (738 B for 32 layers): media key, fps, position, direction, finished, rate
+  (amended 2026-12-01, B426: a 9 B range per layer after the records, the master's in and out frame and play
+  mode, DESIGN.md §23.2; 31 B per layer, 1026 B for 32). The
   compositor writes a triple-buffered slot; a sender thread sends it. The
   receiver is one `SO_REUSEPORT` socket feeding a per-group table read once
   per tick.

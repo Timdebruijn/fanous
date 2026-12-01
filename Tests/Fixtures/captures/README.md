@@ -11,6 +11,7 @@ stops parsing is a regression.
 | `artnet/qlcplus-poll-*` | QLC+ 5.3.0 | ArtPoll from QLC+ and ArtDmx frames; QLC+ does not answer ArtPoll (it is a controller, not a node) |
 | `sacn/sacnview-universe1-*` | sACNView 3.1.0 (macOS), Transmit window, universe 1, priority 100, 512 slots | ratified E1.31 data packets, source name "sACNView", consecutive sequence numbers, all slots 0 |
 | `sacn/sacnview-universe1-full-*` | sACNView 3.1.0 | same source with channels 1–512 at 255 |
+| `sync/fanous-main-master-loop-*` | Fanous main a7bbc384 (`fanousd --no-network`), layer 1 Sync master group 1 looping frames 20–39 of a 60-frame 25p file, unicast to 127.0.0.1 | FanousSync v1 packets from before the range block (B426): one layer, 56 bytes each |
 | `osc/` | — | no real OSC sender available yet; OSC fixtures are the hand-built packets in `OSCTests` |
 
 Not captured yet (needs software that is not installed or cannot run offline): sACN sync and universe-discovery packets, ArtPollReply from a real node, CITP/MSEX (MagicQ), consoles with hardware keys (Eos Nomad). Phase 7 adds those.

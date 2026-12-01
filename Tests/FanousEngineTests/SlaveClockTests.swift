@@ -75,6 +75,55 @@ struct SlaveClockTests {
         }
     }
 
+    /// B426: a remote slave of a master with in and out points, as measured live on main: 25p content on 60 Hz ticks
+    /// looping frames 20–39 of 60 (forward and reverse, at 100 % and 97 %), and 60p content at 250 % (2.5 frames a tick)
+    /// within frames 40–79 of 120 in every mode that has a seam. The entry is `age` old, up to one tick; the master sends
+    /// its range as `publishMaster` does. The slave never shows a frame outside the range. On main (no range in the
+    /// packet) it showed 40 or 19 at a 25p wrap and 80 or 39 at the 60p seams once the age took it past them.
+    @Test(arguments: [
+        (PlayMode.loopForward, 25.0, 100.0, 20, 39, 60), (.loopForward, 25, 97, 20, 39, 60), (.loopReverse, 25, 97, 20, 39, 60),
+        (.loopForward, 60, 250, 40, 79, 120), (.loopReverse, 60, 250, 40, 79, 120), (.bounce, 60, 250, 40, 79, 120),
+        (.onceHold, 60, 250, 40, 79, 120), (.onceBlackReverse, 60, 250, 40, 79, 120),
+    ])
+    func aSlaveStaysWithinItsMastersRange(_ mode: PlayMode, fps: Double, speed: Double, lo: Int, hi: Int, frames: Int) {
+        for age in [0.0, 0.004, 0.008, 0.012, 0.0165] {
+            var master = LayerClock()
+            master.retrigger(mode: mode, inFrame: lo, outFrame: hi, frameCount: frames)
+            var slave = LayerClock()
+            var shown: [Int] = []
+            for tick in 0..<600 {
+                if mode == .onceHold || mode == .onceBlackReverse, tick % 40 == 0 {
+                    master.retrigger(mode: mode, inFrame: lo, outFrame: hi, frameCount: frames)
+                }
+                _ = master.advance(dt: 1.0 / 60, fps: fps, speed: speed, mode: mode, inFrame: lo, outFrame: hi, frameCount: frames)
+                let direction = (mode.isReverse ? -1.0 : 1) * master.direction
+                let moving = !master.finished && !SlaveClock.showsEndFrame(master, mode: mode, lo: lo, hi: hi)
+                let entry = SyncPacket.Layer(
+                    group: 1, layer: 1, mediaKey: 0x0101, fps: Float(fps), position: master.position, direction: Int8(direction),
+                    finished: master.finished, rate: moving ? Float(fps * speed / 100 * direction) : 0,
+                    range: SyncPacket.Range(inFrame: UInt32(lo), outFrame: UInt32(hi), playMode: UInt8(mode.rawValue)))
+                _ = SlaveClock.follow(&slave, entry: entry, age: age, dt: 1.0 / 60, interval: 1.0 / 60, fps: fps, frameCount: frames)
+                shown.append(slave.frame(lo: 0, hi: frames - 1))
+            }
+            let outside = shown.indices.filter { !(lo...hi).contains(shown[$0]) }
+            #expect(outside.isEmpty, "\(mode) \(speed) % age \(age): \(outside.count) ticks, \(outside.prefix(3).map { shown[max(0, $0 - 2)...$0 + 1] })")
+            #expect(shown.min()! <= lo + 3 && shown.max()! >= hi - 3, "\(mode) \(speed) % age \(age): within a tick of both seams")
+        }
+    }
+
+    /// B426: a freewheeling slave runs on at the entry's rate within the master's range too: a late packet at a loop's
+    /// wrap does not show the frame past it. On main it wrapped only at the file's end and showed 40.
+    @Test func aFreewheelingSlaveStaysWithinItsMastersRange() {
+        var clock = LayerClock()
+        clock.position = 39.3
+        let stale = SyncPacket.Layer(
+            group: 1, layer: 1, mediaKey: 0x0101, fps: 25, position: 39.3, direction: 1, finished: false, rate: 25,
+            range: SyncPacket.Range(inFrame: 20, outFrame: 39, playMode: UInt8(PlayMode.loopForward.rawValue)))
+        let follow = SlaveClock.follow(&clock, entry: stale, age: 0.1, dt: 1.0 / 60, interval: 1.0 / 60, fps: 25, frameCount: 60)
+        #expect(follow.state == .freewheel)
+        #expect(clock.frame(lo: 0, hi: 59) == 20, "\(clock.position)")
+    }
+
     @Test func stateFollowsTheAge() {
         #expect(SlaveClock.state(age: 0.02, interval: Self.interval) == .locked)
         #expect(

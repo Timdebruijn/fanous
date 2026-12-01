@@ -19,13 +19,29 @@ enum SlaveClock {
         age <= max(1.5 * interval, 0.05) ? .locked : age <= freewheelSeconds ? .freewheel : .lost
     }
 
-    /// Where the master is `age` seconds after the entry arrived, in frames of a file at `fps`.
+    /// Where the master is `age` seconds after the entry arrived, in frames of a file at `fps`: extrapolated at its rate
+    /// and kept within its range as its own clock keeps it (B426).
     static func implied(_ entry: SyncPacket.Layer, age: Double, fps: Double) -> Double {
-        (entry.position + Double(entry.rate) * age) * fps / Double(entry.fps)
+        ranged(entry.position + Double(entry.rate) * age, entry) * fps / Double(entry.fps)
+    }
+
+    /// `position`, in the master's frames, kept within the master's range the way `LayerClock.advance` keeps its clock
+    /// there (B426): looped in a loop mode, turned at the ends of a bounce, held at the ends otherwise. Unchanged without a
+    /// range (a master before B426), so the slave can run past a seam it cannot see.
+    static func ranged(_ position: Double, _ entry: SyncPacket.Layer) -> Double {
+        guard let range = entry.range else { return position }
+        let lo = Double(range.inFrame), hi = Double(range.outFrame)
+        return switch PlayMode(rawValue: Int(range.playMode)) {
+        case .loopForward, .loopReverse: LayerClock.looped(position, lo: lo, hi: hi)
+        case .bounce: min(hi, max(lo, position > hi ? 2 * hi - position : position < lo ? 2 * lo - position : position))
+        default: min(hi, max(lo, position))
+        }
     }
 
     /// One tick of a slave on a file of `frameCount` frames at `fps`: locked sets the position from the entry
-    /// (clamped to the file), freewheel and lost advance it by the entry's rate, wrapping within the file like a loop.
+    /// (clamped to the file), freewheel and lost advance it by the entry's rate, within the master's range (B426) and
+    /// wrapping within the file like a loop. ponytail: a freewheel through a bounce's turn has no direction to turn: the
+    /// clock hovers at the turning frame until the next entry.
     /// `offsetMs`: how far the entry's position is from where the slave's clock would have been without it (its
     /// previous position advanced by the entry's rate), i.e. the correction a locked tick applies; a whole-file jump
     /// (the master looping) does not count. `jumped`: a locked tick set the clock more than `jumpMillis` away from
@@ -47,7 +63,8 @@ enum SlaveClock {
         let implied = implied(entry, age: age, fps: fps)
         let state = state(age: age, interval: interval)
         let jump = min(abs(fold(implied - (clock.position + rate * (elapsed ?? dt)), span)), abs(fold(implied - predicted, span))) * 1000 / fps
-        clock.position = state == .locked ? min(span - 1, max(0, implied)) : wrap(predicted, span)
+        let scale = Double(entry.fps) / fps  // slave frames to the master's
+        clock.position = state == .locked ? min(span - 1, max(0, implied)) : wrap(ranged(predicted * scale, entry) / scale, span)
         clock.direction = entry.direction < 0 ? -1 : 1
         clock.finished = entry.finished
         let jumped = state == .locked && implied >= 0 && implied <= span - 1 && jump > jumpMillis
@@ -66,16 +83,14 @@ enum SlaveClock {
 
     /// A master whose clock shows the end frame it moves towards sends rate 0 (B383): the out point of a once mode (the
     /// in point in reverse) until the clock finishes, and a bounce's turning frame in its direction until it turns. A
-    /// slave extrapolating `rate × age` from there would show the frame past the seam, which it cannot see (the packet
-    /// has no in or out point, and a slave ignores its own, §23.1). With less than one content frame per tick (25p
+    /// slave before B426, which sees no range in the packet (and ignores its own, §23.1), would extrapolate `rate × age`
+    /// from there to the frame past the seam; a slave since B426 keeps its extrapolation within the packet's range. With less than one content frame per tick (25p
     /// on 50 Hz, 24p on 60 Hz) the master's position still moves within the end frame while it sends rate 0:
     /// `offsetMs` shows the master's step on each tick of the hold and the correction on the drop or resume tick (up
     /// to one frame); `jumped` fires at most once per seam at 100 %, with the audio already silent at rate 0.
-    /// ponytail: holds for an entry younger than one frame of the content at its rate (a master that ticks at least
-    /// once per content frame); a master stepping more than a frame per tick can still show the frame past for a tick,
-    /// and a loop's wrap is not covered. Both need the in and out points in the packet (B426, a wire change). A
-    /// two-frame bounce range is all end frames: the slave follows it frame by frame with ±20 ms `offsetMs` per tick
-    /// (audio silent).
+    /// For a slave before B426 it holds for an entry younger than one frame of the content at its rate; a master stepping
+    /// more than a frame per tick, and a loop's wrap, still show it the frame past for a tick. A two-frame bounce range is
+    /// all end frames: the slave follows it frame by frame with ±20 ms `offsetMs` per tick (audio silent).
     static func showsEndFrame(_ clock: LayerClock, mode: PlayMode, lo: Int, hi: Int) -> Bool {
         let frame = clock.frame(lo: lo, hi: hi)
         return switch mode {
