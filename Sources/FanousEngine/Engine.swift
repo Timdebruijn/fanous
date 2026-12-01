@@ -324,8 +324,8 @@ public final class Engine: @unchecked Sendable {
         let library = LibraryIndex(root: libraryRoot, cacheDirectory: AppPaths.cache, logger: logger)
         let thumbnailer = Thumbnailer(context: context, directory: library.thumbnailDirectory, logger: logger)
         library.thumbnailer = { url, metadata, kind in thumbnailer.make(for: url, metadata: metadata, kind: kind) }
-        // a file that becomes playable (a probe after a scan or a root change) reaches layers still showing "missing", and a
-        // changed image mask file is compiled again
+        // a file that becomes playable (a probe after a scan or a root change) reaches layers still showing "missing" or a
+        // failed open of it (B299), and a changed image mask file is compiled again
         library.onChange = { [weak self] in
             self?.render?.loader.changed(.missingLibrary)
             self?.imageMaskFilesChanged()
@@ -378,6 +378,7 @@ public final class Engine: @unchecked Sendable {
             service.loader.refusal = { [weak self] key in
                 self?.library?.item(key).flatMap { $0.reason == LibraryIndex.stoppedTwice ? "\($0.name): \(LibraryIndex.stoppedTwice)" : nil }
             }
+            service.loader.fileStamp = { [weak self] key in self?.library?.item(key).map(LibraryIndex.cacheKey) }
             let open = service.loader.openFile
             service.loader.openFile = { [weak self] url, audio in  // B348: a file whose open stops the engine is marked unreadable
                 guard let library = self?.library else { return try open(url, audio) }

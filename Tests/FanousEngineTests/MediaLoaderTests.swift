@@ -214,6 +214,69 @@ import Testing
         #expect(layers[0].mediaStatus.withLock { $0.file == 2 && $0.name == "2.png" && $0.error != nil })
     }
 
+    /// B299: a failed open is opened again when the library stamps its file otherwise (replaced, re-saved, done copying)
+    /// and the number resolves, once per change; not on a library change that leaves the file as it was, not while the
+    /// number does not resolve (unreadable, stopped twice), and not a second time while the retry is in flight.
+    @Test func aFailedOpenIsOpenedAgainWhenTheLibraryFileChanges() async throws {
+        let opens = Opens()
+        opens.failing.withLock { $0 = ["1-1.png"] }
+        let (loader, layers) = try Self.loader(layers: 1, opens: opens, media: [])
+        let stamp = Atomic<Int>(1), resolves = Atomic<Bool>(true)
+        loader.resolver = { key in resolves.load(ordering: .relaxed) ? URL(fileURLWithPath: "/nonexistent/\(key.folder)-\(key.file).png") : nil }
+        loader.fileStamp = { _ in "\(stamp.load(ordering: .relaxed))" }
+        loader.start()
+        defer { loader.stop() }
+        defer { opens.held.withLock { $0 = [] } }
+        func opened() -> Int { opens.started.withLock { $0.count } }
+        Self.select(layers[0], 1, loader)
+        #expect(await waitUntil { Self.take(layers[0]) == MediaKey(packed: 0) })
+        loader.changed(.missingLibrary)  // another file changed
+        resolves.store(false, ordering: .relaxed)
+        stamp.store(2, ordering: .relaxed)
+        loader.changed(.missingLibrary)  // this one changed, but is not playable (yet)
+        try await Task.sleep(for: .milliseconds(300))  // nothing to wait for: three loader passes
+        #expect(opened() == 1, "opened again though the file did not change or does not resolve")
+        opens.failing.withLock { $0 = [] }
+        opens.held.withLock { $0 = ["1-1.png"] }
+        resolves.store(true, ordering: .relaxed)
+        loader.changed(.missingLibrary)
+        #expect(await waitUntil { opened() == 2 }, "the changed file was not opened again")
+        stamp.store(3, ordering: .relaxed)
+        loader.changed(.missingLibrary)  // while the retry is in flight
+        try await Task.sleep(for: .milliseconds(300))
+        opens.held.withLock { $0 = [] }
+        #expect(await waitUntil { Self.take(layers[0]) == MediaKey(folder: 1, file: 1) })
+        #expect(layers[0].mediaStatus.withLock { $0.kind == "still" && $0.error == nil })
+        loader.changed(.missingLibrary)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(opened() == 2, "the file was opened again while or after its retry")
+        #expect(Self.take(layers[0]) == nil)
+    }
+
+    /// A missing number that resolves is opened once: a library change while its open is in flight (a copy rescans every
+    /// second) starts no second open, which would hand the file over twice and cut a movie back to its start.
+    @Test func aMissingNumberIsOpenedOnceWhileItsRetryIsInFlight() async throws {
+        let opens = Opens()
+        opens.held.withLock { $0 = ["1-1.png"] }
+        let (loader, layers) = try Self.loader(layers: 1, opens: opens, media: [])
+        let resolves = Atomic<Bool>(false)
+        loader.resolver = { key in resolves.load(ordering: .relaxed) ? URL(fileURLWithPath: "/nonexistent/\(key.folder)-\(key.file).png") : nil }
+        loader.start()
+        defer { loader.stop() }
+        defer { opens.held.withLock { $0 = [] } }
+        Self.select(layers[0], 1, loader)
+        #expect(await waitUntil { Self.take(layers[0]) == MediaKey(packed: 0) })
+        resolves.store(true, ordering: .relaxed)
+        loader.changed(.missingLibrary)
+        #expect(await waitUntil { opens.started.withLock { $0.count } == 1 })
+        loader.changed(.missingLibrary)
+        try await Task.sleep(for: .milliseconds(300))  // nothing to wait for: three loader passes
+        opens.held.withLock { $0 = [] }
+        #expect(await waitUntil { Self.take(layers[0]) == MediaKey(folder: 1, file: 1) })
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(opens.started.withLock { $0.count } == 1, "the number was opened twice")
+    }
+
     /// A display the layer still shows while a file selection does not come (given up, or failed after the give-up)
     /// stays tracked: its status keeps the display with the error, the capture poll does not clear that error, and the
     /// display is halted when it is bound as an output.
