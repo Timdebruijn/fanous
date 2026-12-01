@@ -1512,7 +1512,9 @@ public final class Engine: @unchecked Sendable {
             // decided on this run's items as the acknowledgements are when it lands (a run on the readiness queue may
             // have stored meanwhile); show mode is still off here (only an entry enters, and this is the only one), so an
             // item that passes now drops its acknowledgement: it needs none to enter
-            let blocking = checkReadiness(readinessContext(), entering: true).filter(\.blocks).map(\.id)
+            var context = readinessContext()
+            context.takesLateVolumeAnswer = false  // B231: the gate passes on the library volume's answer now, not an earlier one
+            let blocking = checkReadiness(context, entering: true).filter(\.blocks).map(\.id)
             // on the control queue, where a library root change starts (B51) and a leave counts; a switch that started
             // during the checks refuses even when it has ended: they ran against the old root
             let decide = { [self] () -> [String]? in

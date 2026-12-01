@@ -398,6 +398,9 @@ public struct ReadinessContext: Sendable {
     /// The library volume's read and how long a check waits for it (B197); a test replaces them with a read that hangs.
     var readVolume: @Sendable (String) -> Readiness.LibraryVolume = Readiness.libraryVolume
     var volumeTimeout = Readiness.toolTimeout
+    /// B231: a check whose own read is late takes the last answer of an earlier read; false for the show-mode entry,
+    /// which must not pass on an answer from before it.
+    var takesLateVolumeAnswer = true
     public init() {}
 }
 
@@ -421,9 +424,9 @@ public enum Readiness {
         let thermal = ProcessInfo.processInfo.thermalState
         add("thermal", "Thermal state nominal", thermal == .nominal || thermal == .fair, thermal == .nominal ? "nominal" : "\(thermal)", "Let the machine cool down, improve airflow")
         // nil: the volume has not answered in time (a stalled network mount, B197); disk and library fail, Spotlight is manual
-        let volume = readVolume(context.libraryRoot, timeout: context.volumeTimeout, read: context.readVolume)
-        // a late answer (B231) says so: it was read before this check started
-        let late = volume?.answeredIn.map { String(format: ", answered in %.1f s", $0) } ?? ""
+        let volume = readVolume(context.libraryRoot, timeout: context.volumeTimeout, takesLate: context.takesLateVolumeAnswer, read: context.readVolume)
+        // a late answer (B231) says how old it is and how long its read took
+        let late = volume?.answered.map { String(format: ", answered %.0f s ago in %.1f s", ProcessInfo.processInfo.systemUptime - $0.at, $0.took) } ?? ""
         add(
             "disk", "Free disk > 10 %", volume.map { $0.disk.fraction > 0.10 } ?? false,
             volume.map { String(format: "%.0f %% free (%.1f GB)", $0.disk.fraction * 100, $0.disk.freeGB) + late } ?? notAnswering,
@@ -573,8 +576,9 @@ public enum Readiness {
         var local: Bool
         /// The volume's mount point, for `mdutil`.
         var volume: String
-        /// B231: set on an answer that came after its check's deadline, which the next check took: how long the read took.
-        var answeredIn: Double? = nil
+        /// B231: set on an earlier read's answer that a check took because its own read was late: when that read returned
+        /// (uptime) and how long it took.
+        var answered: (at: Double, took: Double)? = nil
     }
 
     static let notAnswering = "library volume not answering"
@@ -594,19 +598,22 @@ public enum Readiness {
     }
 
     static let volumeReads = Mutex<[String: VolumeRead]>([:])
-    /// B231: per path, the last read that returned and that no check has taken yet, with how long it took and when it
-    /// returned (uptime): one older than `lateAnswerLife` (two 30 s show-mode checks) is not taken.
-    static let unreadAnswers = Mutex<[String: (volume: LibraryVolume, at: Double)]>([:])
+    /// B231: per path, the answer of the last read that returned, with `answered` set; one older than `lateAnswerLife`
+    /// (two 30 s show-mode checks) is not taken.
+    static let lastAnswers = Mutex<[String: LibraryVolume]>([:])
     static let lateAnswerLife: Double = 60
 
     /// `read(path)` on a helper thread; nil when it has not returned within `timeout` (B197). A hung filesystem call
     /// cannot be killed, so its thread stays until the kernel gives up; every later check of the same path joins that
     /// read and waits at most `timeout` again rather than starting another. So at most one thread per library path is
     /// ever stuck, however long show mode runs the checks every 30 s. A read that returns after its check gave up is not
-    /// lost: the next check that is not answered in time takes it, once, with `answeredIn` (B231), so a volume slower than
-    /// the deadline at every read (an SMB mount whose statfs takes 4 s) fails the first check only, and one that then
-    /// hangs reads "not answering" again from the check after.
-    static func readVolume(_ path: String, timeout: Double, read: @escaping @Sendable (String) -> LibraryVolume) -> LibraryVolume? {
+    /// lost (B231): a check not answered in time takes the last answer of the path if it is under `lateAnswerLife` old and
+    /// `takesLate`, with `answered` set, so a volume slower than the deadline at every read (an SMB mount whose statfs
+    /// takes 4 s) fails the first check only, and one that then hangs reads "not answering" once its last answer is a
+    /// minute old.
+    static func readVolume(
+        _ path: String, timeout: Double, takesLate: Bool = true, read: @escaping @Sendable (String) -> LibraryVolume
+    ) -> LibraryVolume? {
         let (pending, start) = volumeReads.withLock { reads in
             if let pending = reads[path] { return (pending, false) }
             let pending = VolumeRead()
@@ -621,16 +628,17 @@ public enum Readiness {
                 var volume = read(path)
                 pending.result.withLock { $0 = volume }
                 let now = ProcessInfo.processInfo.systemUptime
-                volume.answeredIn = now - began
-                unreadAnswers.withLock { $0[path] = (volume, now) }
+                volume.answered = (now, now - began)
+                lastAnswers.withLock { $0[path] = volume }
                 volumeReads.withLock { $0[path] = nil }
                 pending.done.leave()
             }
         }
-        let answered = pending.done.wait(timeout: .now() + timeout) == .success
-        let unread = unreadAnswers.withLock { $0.removeValue(forKey: path) }
-        if answered { return pending.result.withLock { $0 } }
-        return unread.flatMap { ProcessInfo.processInfo.systemUptime - $0.at < lateAnswerLife ? $0.volume : nil }
+        if pending.done.wait(timeout: .now() + timeout) == .success { return pending.result.withLock { $0 } }
+        guard takesLate, let last = lastAnswers.withLock({ $0[path] }), let answered = last.answered,
+            ProcessInfo.processInfo.systemUptime - answered.at < lateAnswerLife
+        else { return nil }
+        return last
     }
 
     /// How long a probe tool may take (B187). Measured on an M1 Pro, 2026-11-16, 20 runs each at load average 6–11:
