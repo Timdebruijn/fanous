@@ -14,7 +14,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Docs: backlog rows B274 and B359 struck as done by PR #560 and PR #532, B276 narrowed to what is still open (PR #571)
 - Docs: DESIGN §4.2 describes the decoder request, the frame selection and the ring depth as the code has them (B374) (PR #572)
 - Docs: the release checklist pins the readiness probes to the macOS release the notes name (B38) (PR #573)
-- Engine: **Remove** on a failed upload job deletes its copy in `_incoming` instead of leaving it there, unlisted (B215) (PR #593)
+- Engine: **Remove** on a failed upload job moves its copy in `_incoming` to the Trash instead of leaving it there, unlisted (B215) (PR #593)
 - Tests: the AVAssetReader frame reads of the ingest tests run off the cooperative pool (B157) (PR #583)
 - Engine: a timecode settings change applied during or after the engine stop no longer starts an LTC or MTC input that
   nothing stops (B360) (PR #577)
