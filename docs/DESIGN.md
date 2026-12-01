@@ -3609,11 +3609,14 @@ groundwork and small engine pieces first):
   nearer than the lead loses the difference (about 11 ms on MacBook Pro
   speakers at 60 Hz) rather than coming late; the first callback waits
   silent only for a target further out. It compares the ring's head pts with the clock; drift beyond ±20 ms
-  is corrected by playing up to 2 ms more or fewer of the ring per callback,
-  resampled by linear interpolation over the whole callback (up to 19 %
-  faster or slower for one 512-frame callback, with no jump in the waveform;
-  B321 replaced a hard drop or repeat of up to 96 frames at one point, which
-  cut the wave or held it for 2 ms) until the audio is on the clock or the
+  is corrected by playing 0.5 % of the callback (rounded up: 3 frames at 480
+  or 512, 6 at 1024) more or fewer of the ring per callback, resampled by
+  linear interpolation over the whole callback: about 0.6 % faster or slower,
+  10 cents, with no jump in the waveform, so 20 ms take about 3.4 s and 50 ms
+  about 8.5 s at 512-frame callbacks (B445; rounded up so a layer speed within
+  the ±0.5 % that plays sound is always followed; B321 had resampled up to
+  96 frames a callback, up to 3 semitones up or 3.6 down, and replaced a hard
+  drop or repeat of 96 frames at one point) until the audio is on the clock or the
   drift changes sign, not only back inside the window (B394: a correction
   that stopped at the window's edge left 18 to 20 ms for the rest of the
   clip); an underrun starts the same correction for the frames it missed. A
