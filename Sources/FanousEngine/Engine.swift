@@ -267,6 +267,7 @@ public final class Engine: @unchecked Sendable {
         projectNotice = ProjectVersions.noticeFile(for: AppPaths.projectFile)
         projectProblem.withLock { $0 = start.problem }
         for issue in ProjectDocument.wallEntries(from: loadedProject ?? .null).issues { logger.warning("projector wall skipped", metadata: ["entry": "\(issue)"]) }
+        for issue in ProjectDocument.numberKeyIssues(in: loadedProject ?? .null) { logger.warning("project key skipped", metadata: ["entry": "\(issue)"]) }
         let startCanvas = Self.startCanvas(project: loadedProject, scene: options.scene)
         if options.scene != nil, var project = loadedProject {
             try? ProjectDocument.setCanvasFormat(startCanvas, in: &project)

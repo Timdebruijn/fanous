@@ -45,6 +45,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
   previews and sync get a tick about once a second instead of none; the 1 s wait stays (own clock: ADR-0006) (B275) (PR #567)
 - Engine: the show-mode readiness timer is swapped under a lock, so a show-mode change on the control queue and the
   engine stop no longer race on it (B357) (PR #574)
+- Engine: a hand-edited project that spells one layer or live-input number twice (`"1"` and `"01"`) reads the canonical key every time instead of by hash order, and logs the other at start (B335) (PR #575)
 - Engine: two closures in the audio mixer no longer use `$0` inside a `defer`, which Swift 6.3 on the CI runner does not
   compile (main's CI could not build since PR #528; Swift 6.4 accepts it) (PR #561)
 - Engine: a library file being written settles only 2 s after the listing it is compared with, not at a second scan right after the first; a test baseline race on the hosted VM fixed with it (B430 follow-up) (PR #562)
