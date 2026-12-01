@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- App: opening Fanous.app or Start Engine no longer restarts an engine whose process lives when `/healthz` does not answer (port 8443 held by another program, a slow start, a hang); only an engine launchd shows not running is registered afresh, and the Engine menu and a dialog say "Engine running (pid n) but not answering on port 8443" instead of "Engine not running" (B282, B183) (PR #604)
+- App: opening Fanous.app or Start Engine no longer restarts an engine whose process lives when `/healthz` does not answer (port 8443 held by another program, a slow start, a hang); only an engine launchd shows not running (exit 78 included) is registered afresh, and on Start Engine also one whose state it cannot read, and the Engine menu and a dialog say "Engine running (pid n) but not answering on port 8443" instead of "Engine not running" (B282, B183) (PR #604)
 - Docs: backlog rows B231, B247, B89 and B108 keep the five-cell table layout (a sixth cell, bare or escaped pipes in cells), and the finished rows B19 and B62 are struck (PR #570)
 - Docs: backlog rows B274 and B359 struck as done by PR #560 and PR #532, B276 narrowed to what is still open (PR #571)
 - Docs: DESIGN §4.2 describes the decoder request, the frame selection and the ring depth as the code has them (B374) (PR #572)
