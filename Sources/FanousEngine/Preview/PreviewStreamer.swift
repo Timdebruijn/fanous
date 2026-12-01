@@ -83,8 +83,8 @@ public final class PreviewStreamer: @unchecked Sendable {
     /// `poolLimit` in use besides (VideoToolbox holds the frames it encodes).
     private let inFlight = Atomic<Int>(0)
     /// The display paths keep at most 3 frames in flight (DESIGN.md §4.6), each may carry a tapped frame, plus one being
-    /// encoded; headless ticking can run 8 deep (the compositor's ring), so a GPU several ticks behind also reaches the cap
-    /// and skips. Measured by the coordinator: a cap of 2 skipped about 1.4 frames a second in normal use (an H.264 640 and
+    /// encoded; headless ticking is bounded the same way since B314 (at most three command buffers unfinished: two behind
+    /// plus the one just committed), so the cap of 4 is reached only with an encode behind as well. Measured by the coordinator: a cap of 2 skipped about 1.4 frames a second in normal use (an H.264 640 and
     /// a JPEG 320 preview open, 61 fps headless canvas), a cap of 4 none.
     static let maxInFlight = 4
     private let poolLimit = BGRAPixelPool.threshold(8)

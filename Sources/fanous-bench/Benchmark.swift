@@ -240,7 +240,7 @@ enum Benchmark {
         let staleRuns = metrics.staleRuns(seconds: now - start, now: now).map { StaleRun(start: $0.start - start, ticks: $0.ticks, frames: $0.frames) }
         let counters = service.counters
         let audio = service.mixer?.statistics ?? AudioStatistics()
-        // ticks book the buffers that finished by then (B105): up to 8 can still be unbooked; waits within the window
+        // ticks book the buffers that finished by then (B105): up to 2 can still be unbooked (B314); waits within the window
         let waits = counters.completionWaits - waitsAtStart
         if counters.gpuErrors > 0 || counters.encoderFailures > 0 || counters.outputFailures > 0 || counters.completed < counters.ticks - 10 || waits > 0 {
             print("  diagnostics: ticks \(counters.ticks), completed \(counters.completed), gpu errors \(counters.gpuErrors) \(counters.lastError), encoder failures \(counters.encoderFailures)/\(counters.outputFailures), completion waits \(waits)")

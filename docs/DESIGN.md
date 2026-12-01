@@ -1990,8 +1990,8 @@ independent of the capture rate. AVFoundation's pool may then run short
 card. If it drops, the fallback is a blit of the taken frame into the
 source's own pool of three textures on the tick's command buffer: one more
 encoder and three allocations per live layer per tick, no retention.
-Headless ticking is bounded the same way since B314 (two buffers behind). The capture queues allocate, the compositor
-thread does not. Latency, engine-side and before the card's own, is one
+Headless ticking is bounded the same way since B314 (two buffers behind).
+The capture queues allocate, the compositor thread does not. Latency, engine-side and before the card's own, is one
 capture frame plus one tick: about 33 ms from a 30 fps camera, 16 ms from a
 60 fps one, one or two frames for a display.
 
@@ -4143,7 +4143,8 @@ arrows (±1 fine, ±10 coarse with Shift, ±0.1 with Alt).
   queue, JPEG at 5 fps for clients without WebCodecs; one encoder shared by
   all subscribers. With 4 tapped frames not yet encoded (the display paths
   keep at most 3 frames in flight, §4.6, plus one encode; headless ticking
-  can run 8 deep, so a GPU several ticks behind also reaches it) the tap skips
+  is bounded the same way since B314, so the cap is reached only with an
+  encode behind as well) the tap skips
   the frame (counted in `skipped`), and the pool hands out at most 8 buffers,
   so a stalled preview queue holds 4 buffers, not one per frame (B302). Per-layer live thumbnails were deferred (B29, built 2026-10-28, §11.3).
 - UI: Svelte 5 runes, hash router, one deep `$state` tree patched in place,
