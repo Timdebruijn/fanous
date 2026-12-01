@@ -65,6 +65,7 @@ public struct LayerClock: Sendable, Equatable {
         triggered = false
         guard frameCount > 0, fps > 0 else { return nil }
         let (lo, hi) = Self.range(inFrame, outFrame, frameCount)
+        if mode == .scrub { finished = false }  // a finished once run leaving Scrub plays on from the In point, as any other; also with Out at or below In
         if hi <= lo {
             position = lo
             return Int(lo)
@@ -72,7 +73,6 @@ public struct LayerClock: Sendable, Equatable {
         switch mode {
         case .scrub:  // the position is the In point (DESIGN.md §6, channel 5): Out does not hold it when In moves down
             position = lo
-            finished = false  // a finished once run leaving Scrub plays on from the In point, as any other
             return Int(lo)
         case .freeze, .timecode:
             position = min(hi, max(lo, position))

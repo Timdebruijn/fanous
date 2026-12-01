@@ -179,6 +179,16 @@ import Testing
         #expect(play.finished && advance(.onceHold) == 99)
         #expect(advance(.scrub) == 10)
         #expect(!play.finished && advance(.loopForward) == 11, "out of Scrub after a finished once run")
+        // the same with In = Out during the scrub (the single-frame branch): a once-then-black run that finished goes on too
+        var black = LayerClock()
+        func step(_ mode: PlayMode, _ i: Int, _ o: Int) -> Int? {
+            black.advance(dt: 1.0 / 25, fps: 25, speed: 100, mode: mode, inFrame: i, outFrame: o, frameCount: 100)
+        }
+        black.retrigger(mode: .onceBlack, inFrame: 0, outFrame: 99, frameCount: 100)
+        for _ in 0..<120 { _ = step(.onceBlack, 0, 99) }
+        #expect(black.finished && step(.onceBlack, 0, 99) == nil)
+        #expect(step(.scrub, 20, 20) == 20 && !black.finished, "Scrub with In = Out clears the end")
+        #expect(step(.onceBlack, 20, 99) == 21, "out of Scrub: plays on from the In point, not black")
     }
 
     @Test func aDMXSpeedStepSlipsOnlyByTheDrift() {
