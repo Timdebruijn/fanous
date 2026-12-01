@@ -10,6 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- Docs: backlog rows B231, B247, B89 and B108 keep the five-cell table layout (a sixth cell, bare or escaped pipes in cells), and the finished rows B19 and B62 are struck (PR #570)
 - Engine: each command buffer in flight has its own uniform set, so a headless or offscreen tick under GPU load no longer draws with a later tick's uniforms (B314) (PR #537)
 - Tests: the B405 test in `StaleFrameTests` marks the closures its tick thread calls `@Sendable`, which removes three compiler warnings on Swift 6.4 (PR #569)
 - Tests: the slow-reader and quiet-client checks of `ConnectionLimitTests` drive the HTTPS server's deadlines with a virtual clock (`HTTPSServer.uptime`, test-only) instead of real sleeps, so a starved runner can no longer make them fail (PR #565)
