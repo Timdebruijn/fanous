@@ -35,7 +35,9 @@ enum UDPSend {
 
     /// `recvmsg` into `buffer`, with the datagram's SCM_TIMESTAMP_MONOTONIC (mach absolute time, CACurrentMediaTime's
     /// clock; the socket asks for it with SO_TIMESTAMP_MONOTONIC) in `stamp`, left 0 when the kernel gave none, and the
-    /// sender's address in `sender` when one is given (sync since B317, sACN since B311).
+    /// sender's address in `sender` when one is given (sync since B317, sACN since B311). Only the first control message
+    /// is read: these sockets ask for no other. An option that adds one (`IP_RECVPKTINFO`) would need a walk over the
+    /// messages, or the stamp could silently go missing.
     static func receive(_ fd: Int32, into buffer: inout [UInt8], control: inout [UInt8], stamp: inout UInt64, sender: UnsafeMutablePointer<sockaddr_in>? = nil) -> Int {
         buffer.withUnsafeMutableBytes { data in
             control.withUnsafeMutableBytes { control in

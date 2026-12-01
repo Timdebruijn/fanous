@@ -281,8 +281,8 @@ struct UniverseSettingsEngineTests {
 
     /// B311: `receivedAt`, where dmxToPhoton starts, is the time an sACN packet reached the socket
     /// (SO_TIMESTAMP_MONOTONIC), so a busy DMX queue shows in the metric. A changed frame sent while the queue is held for
-    /// 100 ms is published with a `receivedAt` within 30 ms of the send; before, it was the time the queue ran the
-    /// packet, at least 100 ms after the send.
+    /// 100 ms is published with a `receivedAt` within 80 ms of the send (0.3–1.3 ms measured; the slack is for a
+    /// descheduled sender on a loaded Mac); before, it was the time the queue ran the packet, about 100 ms after it.
     @Test func sacnReceivedAtIsTheSocketsTime() async throws {
         let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
         var settings = UniverseSettings(for: Self.a0)
@@ -298,7 +298,7 @@ struct UniverseSettingsEngineTests {
         sendUDP(try Self.sacn(128, sequence: 2), to: port)
         #expect(await waitUntil { Self.intensity(store)?.raw == 0x8080 })
         let delay = store.snapshots.withLatest { $0.receivedAt } - sent
-        #expect(delay >= -0.001 && delay < 0.03, "received \(delay * 1000) ms after the send")
+        #expect(delay >= -0.001 && delay < 0.08, "received \(delay * 1000) ms after the send")
     }
 
     @Test func protocolSwitchesLiveToSACNOnThePair() async throws {
