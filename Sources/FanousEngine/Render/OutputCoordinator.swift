@@ -324,10 +324,12 @@ public final class OutputCoordinator {
                 bound[displayID] = Bound(window: window, display: display, set: set, secondary: secondary)
             }
         }
-        if newMaster == nil, headless == nil {
+        // nothing ticks the compositor: no bound output, or a master display without a screen yet (a hot-plug window: it
+        // gets no window and no driver until a later rebind finds its screen; that rebind's master takes over from here)
+        if masterDriver == nil, headless == nil {
             compositor.outputSet = nil
             headless = HeadlessDriver(fps: fps, compositor: compositor)
-            logger.info("no bound output: headless compositor")
+            logger.info(newMaster == nil ? "no bound output: headless compositor" : "the master display has no screen yet: headless compositor")
         }
         for id in binding.lost {
             let config = outputs.first { $0.id == id }
