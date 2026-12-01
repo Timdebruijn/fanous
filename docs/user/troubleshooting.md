@@ -545,8 +545,9 @@ are warnings, so they are always there, and leaving brings the info lines
 back. These info lines on this page are not written while show mode is on:
 "HTTPS listening", "Art-Net listening", "OSC listening", "OSC TCP
 listening", "sACN listening" and "CITP listening" (a listener back: for
-Art-Net, sACN and OSC the next "readiness changed in show mode" lists the
-item under `passing`), `decode recovered` (the same, item `decoders`),
+Art-Net, sACN and OSC the readiness item turns green on System),
+`decode recovered` (the next "readiness changed in show mode" lists
+`decoders` under `passing`),
 "media open answered after a newer selection, dropped", "OSC/MIDI command
 held until the engine is ready" and "DMX receiving". The readiness lines,
 "CITP client closed: stalled" and "CITP client behind: …" are warnings.
