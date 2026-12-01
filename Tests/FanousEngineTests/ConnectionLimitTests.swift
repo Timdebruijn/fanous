@@ -370,7 +370,7 @@ import Testing
             "\(logged)")
         #expect(server.status.withLock { $0.clients.count } == 2)
         consoles[0].send(Self.clientInformation)
-        #expect(await waitUntil(Self.wait) { consoles[0].received.withLock { !$0.isEmpty } }, "a console within the cap is served")
+        #expect(await waitUntil(Self.wait) { consoles[0].received.withLock { !$0.isEmpty } }, "a console within the cap is served: \(lines.all.withLock { $0 })")
     }
 
     /// A console that sends half a message and stops is closed.
