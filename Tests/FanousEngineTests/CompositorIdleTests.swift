@@ -221,6 +221,24 @@ struct CompositorIdleTests {
         #expect(generator.encodeCount == 2, "drawn in the tick it becomes visible")
     }
 
+    /// An output bound to a display that has no `NSScreen` yet (a hot-plug window: the display is listed, its screen not)
+    /// makes that display the clock master, which then gets no window and no driver. Before, nothing ticked the compositor
+    /// at all (clocks, audio, preview, Syphon) until the next rebind; the headless driver now runs until a master driver does.
+    @MainActor @Test func aMasterDisplayWithoutAScreenLeavesTheHeadlessDriverTicking() async throws {
+        let rig = try Rig(idleWork: false, offscreen: false)
+        let compositor = rig.compositor
+        let absent = DisplayInfo(  // an id no NSScreen has: no window is opened
+            id: 0x7EAD_BEEF, uuid: "no-screen", name: "No screen", pixelWidth: 1920, pixelHeight: 1080, scale: 1, hz: 60, isMain: false, isBuiltin: false,
+            modes: [])
+        let coordinator = OutputCoordinator(compositor: compositor, context: rig.context, fps: 60, displays: [absent], logger: testLogger)
+        var output = OutputConfig(id: 1)
+        output.display = DisplayIdentity(uuid: "no-screen", name: "No screen")
+        coordinator.apply(outputs: [output], clockMaster: 1)
+        defer { coordinator.stop() }
+        let start = compositor.ticks.load(ordering: .relaxed)
+        #expect(await waitUntil { compositor.ticks.load(ordering: .relaxed) >= start + 5 }, "the compositor ticks without a master window")
+    }
+
     /// B31: the headless loop of an output coordinator without displays keeps running through a canvas change, at the
     /// new size and rate; a canvas that cannot be made leaves the old one running.
     @MainActor @Test func setCanvasesRunsTheCompositorAtTheNewSizeAndRate() async throws {
