@@ -10,7 +10,8 @@ import Synchronization
 /// One preview streamer per (target, size class) that has subscribers ("canvas" = "canvas:1", "canvas:<id>",
 /// "output:<id>", "layer:<n>"; DESIGN.md §11.3, B32), created on demand and released with its last subscriber, so one
 /// client's target or size never changes what another sees. The canvas 1 streamer at the default class always exists:
-/// CITP consoles stream it. H.264 encoders are bounded across targets (`PreviewSize.maxEncoders`, B70): `choose`.
+/// CITP consoles stream it. H.264 encoders are bounded across targets (`PreviewSize.maxEncoders`, B70), streamers of
+/// either codec too (`PreviewSize.maxStreamers`, B301): `choose`.
 public final class PreviewHub: @unchecked Sendable {
     /// A streamer's key: its target and its size class (`PreviewSize`).
     public struct Key: Hashable, Sendable {
@@ -60,24 +61,27 @@ public final class PreviewHub: @unchecked Sendable {
     /// Subscribes `connection`'s stream to `target` at the size class for `width` (nil: the default), creating that
     /// streamer when this is its first subscriber; at the encoder limit `choose` picks another. `announce` runs before
     /// the first frame can be sent (the `sub` reply carries the stream's size, whether it is JPEG and whether it is its
-    /// canvas's stream instead of the target's, B96). False: bad target.
+    /// canvas's stream instead of the target's, B96).
     public func attach(
         target requested: String, width: Int? = nil, connection: StateServer.Connection, stream: UInt32, jpeg: Bool,
         announce: (PreviewStreamer, _ jpeg: Bool, _ fallback: Bool) -> Void
-    ) -> Bool {
+    ) throws(Refusal) {
         let key = Key(target: requested == "canvas:1" ? "canvas" : requested, width: PreviewSize.sizeClass(wanted: width))
+        // before `choose`, whose fallbacks would serve an unknown target its "canvas"; `shape` takes no lock of ours
+        guard shape(key.target) != nil else { throw .badTarget }
         // compiling an output reads the project (the store's queue): never under our lock, the store calls
         // `refreshOutputs` from there. So the streamer is made outside it, and made again when the target changed shape
         // meanwhile (a rebuild keeps a streamer it did not see) or the size to fall back to lost its last subscriber
         for _ in 0..<8 {  // ponytail: bounded; a target that changes shape 8 times during one subscription is refused
             var fresh: PreviewStreamer?
-            if streamers.withLock({ choose(key, jpeg: jpeg, in: $0).streamer }) == nil {
-                guard let created = try? create(key) else { return false }
+            guard let first = streamers.withLock({ choose(key, jpeg: jpeg, in: $0) }) else { throw .tooManyStreams }
+            if first.streamer == nil {
+                guard let created = try? create(key) else { throw .badTarget }
                 fresh = created
             }
             let attached: Bool? = streamers.withLock { all in
                 // another client got there first, or the limit was reached meanwhile: ours is dropped
-                let choice = choose(key, jpeg: jpeg, in: all)
+                guard let choice = choose(key, jpeg: jpeg, in: all) else { return false }
                 guard let streamer = choice.streamer ?? install(fresh, as: key, in: &all) else { return nil }
                 let subscriber = PreviewStreamer.Subscriber(connection: connection, stream: stream, jpeg: jpeg)
                 if choice.fallback { fallbacks.append((subscriber, key)) }
@@ -85,28 +89,46 @@ public final class PreviewHub: @unchecked Sendable {
                 streamer.subscribe(PreviewStreamer.Subscriber(connection: connection, stream: stream, jpeg: choice.jpeg, fallback: choice.canvas))
                 return true
             }
-            if let attached { return attached }
+            if let attached {
+                guard attached else { throw .tooManyStreams }
+                return
+            }
         }
-        return false
+        throw .badTarget
     }
 
-    /// Where a subscriber of `key` goes (B70). JPEG has no encoder: its own streamer. H.264 within
-    /// `PreviewSize.maxEncoders` (the canvas one counted): its own. At the limit, a streamer that encodes already: its
-    /// target's nearest size, else its canvas's nearest size; else refused, as JPEG on its own streamer (the browser
-    /// falls back to JPEG when no `stream` description comes). `streamer` nil: make it. `canvas`: the streamer shows the
-    /// target's canvas, not the target (an output's region or one layer, B96), whatever its shape.
-    private func choose(_ key: Key, jpeg: Bool, in all: [Key: PreviewStreamer]) -> (streamer: PreviewStreamer?, jpeg: Bool, fallback: Bool, canvas: Bool) {
+    /// Why `attach` refused a subscription: the `code` of the `error` reply.
+    public enum Refusal: String, Error { case badTarget, tooManyStreams }
+
+    /// Where a subscriber of `key` goes (B70, B301). H.264 within `PreviewSize.maxEncoders` (the canvas one counted) and
+    /// `PreviewSize.maxStreamers`: its own. At a limit, a streamer that encodes already: its target's nearest size, else
+    /// its canvas's nearest size; else refused to JPEG (the browser falls back to JPEG when no `stream` description
+    /// comes). JPEG, and H.264 refused to it: its own streamer below `maxStreamers`, else the nearest size of its target
+    /// or its canvas, of either codec; nil: none (refused, `tooManyStreams`). `streamer` nil: make it. `canvas`: the
+    /// streamer shows the target's canvas, not the target (an output's region or one layer, B96), whatever its shape.
+    private func choose(_ key: Key, jpeg: Bool, in all: [Key: PreviewStreamer]) -> (streamer: PreviewStreamer?, jpeg: Bool, fallback: Bool, canvas: Bool)? {
         let own = key == Key(target: "canvas", width: PreviewSize.defaultClass) ? canvas : all[key]
-        if jpeg { return (own, true, false, false) }
-        // the canvas streamer is always counted: its own viewers are never on a fallback
-        if own === canvas || own.map(Self.encodes) == true || encoderCount(all) < PreviewSize.maxEncoders { return (own, false, false, false) }
+        let room = own != nil || 1 + all.count < PreviewSize.maxStreamers  // the canvas streamer counted
+        if !jpeg {
+            // the canvas streamer is always counted: its own viewers are never on a fallback
+            if own === canvas || own.map(Self.encodes) == true || (room && encoderCount(all) < PreviewSize.maxEncoders) { return (own, false, false, false) }
+            if let near = nearest(key, encoding: true, in: all) { return (near.streamer, false, true, near.canvas) }
+        }
+        // ponytail: a JPEG viewer on another size stays there when a streamer is released; H.264 ones move (`rebalance`)
+        if room { return (own, true, !jpeg, false) }
+        return nearest(key, encoding: false, in: all).map { ($0.streamer, true, !jpeg, $0.canvas) }
+    }
+
+    /// The streamer nearest in size to `key` of its target, else of its canvas, only one that encodes when `encoding`;
+    /// `canvas`: it is the canvas's.
+    private func nearest(_ key: Key, encoding: Bool, in all: [Key: PreviewStreamer]) -> (streamer: PreviewStreamer, canvas: Bool)? {
         for target in [key.target, canvasTarget(of: key.target)] {
             var sizes = [Int: PreviewStreamer]()
-            for (k, s) in all where k.target == target && Self.encodes(s) { sizes[k.width] = s }
+            for (k, s) in all where k.target == target && (!encoding || Self.encodes(s)) { sizes[k.width] = s }
             if target == "canvas" { sizes[PreviewSize.defaultClass] = canvas }
-            if let nearest = PreviewSize.nearest(key.width, in: sizes.keys) { return (sizes[nearest], false, true, target != key.target) }
+            if let nearest = PreviewSize.nearest(key.width, in: sizes.keys), let streamer = sizes[nearest] { return (streamer, target != key.target) }
         }
-        return (own, true, true, false)
+        return nil
     }
 
     /// The canvas target `target` shows: itself for a canvas, else `canvasOf`'s ("canvas" for canvas 1).
@@ -142,15 +164,16 @@ public final class PreviewHub: @unchecked Sendable {
             let sub = wanted.subscriber
             let orphan = orphans.contains { $0.connection === sub.connection && $0.stream == sub.stream }
             for attempt in 0..<(orphan ? 2 : 1) {
+                // nil: nothing to share at the streamer limit (B301), as refused to JPEG
                 let first = streamers.withLock { choose(wanted.key, jpeg: false, in: $0) }
-                guard orphan || !first.fallback else { break }
-                let fresh = first.streamer == nil && !first.jpeg ? try? create(wanted.key) : nil
+                guard orphan || first?.fallback == false else { break }
+                let fresh = first.map { $0.streamer == nil && !$0.jpeg } == true ? try? create(wanted.key) : nil
                 let retry: Bool = streamers.withLock { all in
                     guard let index = fallbacks.firstIndex(where: { $0.subscriber.connection === sub.connection && $0.subscriber.stream == sub.stream }) else { return false }
                     let choice = choose(wanted.key, jpeg: false, in: all)
                     // the limit was reached again: tried again after the next release
-                    guard orphan || !choice.fallback else { return false }
-                    if !choice.jpeg, let streamer = choice.streamer ?? install(fresh, as: wanted.key, in: &all) {
+                    guard orphan || choice?.fallback == false else { return false }
+                    if let choice, !choice.jpeg, let streamer = choice.streamer ?? install(fresh, as: wanted.key, in: &all) {
                         if !choice.fallback { fallbacks.remove(at: index) }
                         canvas.remove(connection: sub.connection, stream: sub.stream)
                         for other in all.values { other.remove(connection: sub.connection, stream: sub.stream) }
@@ -164,7 +187,7 @@ public final class PreviewHub: @unchecked Sendable {
                     // orphan whose streamer was not installed (its target changed shape, or a concurrent release changed
                     // the choice) tries once more while its target exists; ponytail: a second race ends that preview
                     guard orphan else { return false }
-                    if !choice.jpeg, attempt == 0, shape(wanted.key.target) != nil { return true }
+                    if choice?.jpeg == false, attempt == 0, shape(wanted.key.target) != nil { return true }
                     fallbacks.remove(at: index)
                     Self.tellGone(sub, target: wanted.key.target)
                     return false
