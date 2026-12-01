@@ -181,6 +181,9 @@ public final class Engine: @unchecked Sendable {
     var uptime: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     /// B322: a retry of a failed save is queued; feed queue only, so a disk that keeps failing has one retry at a time.
     private var saveRetryQueued = false
+    /// B322: when "autosave failed" was last logged and the failed saves since (feed queue only): a disk that keeps
+    /// failing logs once a minute, not at every retry.
+    private var saveFailureLogged: (at: TimeInterval, since: Int)?
     /// B23: project versions; their file work (start, show mode, 10-minute timer, OSC load) runs on `versionsQueue`.
     private var versions: ProjectVersions?
     private var versionTimer: DispatchSourceTimer?
@@ -1848,11 +1851,21 @@ public final class Engine: @unchecked Sendable {
         do {
             try ProjectDocument.save(document, to: file)
             savedShowLock.withLock { $0 = showLock }
+            if saveFailureLogged != nil {
+                saveFailureLogged = nil
+                logger.notice("autosave works again")
+            }
         } catch {
-            logger.error("autosave failed", metadata: ["error": "\(error)"])
+            let now = uptime()
+            if let logged = saveFailureLogged, now - logged.at < 60 {
+                saveFailureLogged = (logged.at, logged.since + 1)
+            } else {
+                // the first failure, then once a minute with the failed saves since the line before
+                logger.error("autosave failed", metadata: ["error": "\(error)", "failedSince": "\(saveFailureLogged.map { $0.since + 1 } ?? 1)"])
+                saveFailureLogged = (now, 0)
+            }
             // B322: kept for a retry unless a newer change came in meanwhile (its own save writes that one); its limit
             // counts from now, so a full disk is tried every `autosaveLimit`, not at every change
-            let now = uptime()
             let kept = unsavedProject.withLock { unsaved in
                 guard unsaved == nil else { return false }
                 unsaved = (document, showLock, file, now)

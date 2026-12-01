@@ -1596,6 +1596,32 @@ struct ShowControlTests {
         #expect(savedName() == "newer", "the newest document was not written")
     }
 
+    /// B322: a save that keeps failing logs "autosave failed" at the first failure, then at most once a minute with the
+    /// failed saves since the line before, and "autosave works again" at the first save that works; the clock is the
+    /// test's. Before, every failed save logged (every 10 s with the retry: 8,600 lines a day) and nothing said it ended.
+    @Test func aSaveThatKeepsFailingLogsOnceAMinute() throws {
+        let lines = HTTPSServerLogTests.Lines()
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
+        let clock = Mutex<TimeInterval>(1000)
+        engine.uptime = { clock.withLock { $0 } }
+        let folder = tempFile("b322-log")
+        engine.projectFile = folder.appending(path: "project.json")
+        defer { engine.autosave?.cancel() }
+        engine.projectChanged(["name": "first", "showLock": false])  // at once, and it fails
+        engine.feedQueue.sync {}
+        for t in [10.0, 20, 30, 61] {  // the retries, run here by flushes at the test's times
+            clock.withLock { $0 = 1000 + t }
+            engine.flushProjectSave()
+        }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        engine.flushProjectSave()
+        let autosave = lines.all.withLock { $0 }.filter { $0.hasPrefix("autosave") }.map { line in
+            guard let error = line.range(of: " error="), let count = line.range(of: " failedSince=") else { return line }
+            return String(line[..<error.lowerBound] + line[count.lowerBound...])  // the error text is the OS's
+        }
+        #expect(autosave == ["autosave failed failedSince=1", "autosave failed failedSince=4", "autosave works again"])
+    }
+
     /// B322: a failed save is tried again by itself after `autosaveLimit` (shortened here), without a newer change or a
     /// flush; the old code never tried it again.
     @Test func aFailedSaveIsRetried() async throws {
