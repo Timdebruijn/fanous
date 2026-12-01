@@ -47,8 +47,9 @@ public final class CITPServer: @unchecked Sendable {
         public var beaconsDropped = 0
         /// Connections refused at the cap per address since start (B269).
         public var refused = 0
-        /// Layer status and stream frames not sent to a console that had more than `Session.maxQueuedBytes` waiting (B303).
-        public var dropped = 0
+        /// Layer status and stream frames not sent to a console that had more than `Session.maxQueuedBytes` waiting (B303;
+        /// tests, the first per session is logged).
+        var dropped = 0
     }
 
     public static let productName = "Fanous"
@@ -422,6 +423,8 @@ public final class CITPServer: @unchecked Sendable {
         static let maxQueuedBytes = 256 * 1024
         /// Over `maxQueuedBytes` with requests waiting: no receive is armed until a send completion brings it under.
         private var paused = false
+        /// The first drop was logged.
+        private var behind = false
 
         init(connection: NWConnection, host: String, server: CITPServer) {
             self.connection = connection
@@ -499,6 +502,10 @@ public final class CITPServer: @unchecked Sendable {
         func send(_ packet: CITPPacket, requestIndex: UInt16 = 0, droppable: Bool = false) {
             if droppable, queued > Self.maxQueuedBytes {
                 server.status.withLock { $0.dropped += 1 }
+                if !behind {
+                    behind = true
+                    server.logger.info("CITP client behind: layer status and stream frames dropped", metadata: ["peer": "\(label)", "queued": "\(queued)"])
+                }
                 return
             }
             let bytes = packet.encoded(version: version ?? .v1_0, requestIndex: requestIndex)

@@ -131,7 +131,11 @@ silent ([the limits](reference/files-and-ports.md)). What the log says:
   closing is found this way only once the engine's sends to it stop being
   taken, after the network's buffers have filled with the 4 Hz layer status:
   98 s in a loopback test (32 layers), many minutes with one or two layers;
-  not measured on a real network.
+  not measured on a real network. "CITP client behind: layer status and
+  stream frames dropped": a console is not reading as fast as the engine
+  sends (a slow link, or a console that stopped reading); the engine skips
+  status and stream frames for it, and answers its next requests once it has
+  read what is waiting.
 - "upload cut: no data from the client; partial file removed" (a warning,
   with `seconds` and how much was `received`): an upload sent nothing for
   30 s while the engine was ready to read, so the engine closed it and

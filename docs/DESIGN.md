@@ -3727,7 +3727,13 @@ groundwork and small engine pieces first):
   console does not take, for 30 s; its clock too starts when a receive is
   armed, and the check (on the 4 Hz status timer) judges nothing in a round
   that comes four intervals late, when the queue was busy and the console's
-  bytes and send completions still wait behind it. The TLS handshake has its
+  bytes and send completions still wait behind it. A CITP session's sends are
+  bounded too (B303): above 256 KiB not yet taken by the transport, layer
+  status and stream frames are dropped (the first drop logged per session) and
+  the session reads no further request until its console has taken enough, so
+  requests wait in the kernel and the console's own sends back up instead of
+  their answers queuing in the engine: at most 256 KiB plus one message (a GETh
+  of a whole folder) per session. The TLS handshake has its
   own 30 s from accept; the request deadline starts when it is done. No TCP keepalive: the pings and the send
   progress find a dead peer without it.
 - Rate limiting on login (5/min per IP), CSRF not needed (cookie SameSite
