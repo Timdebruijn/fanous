@@ -460,9 +460,10 @@ import Testing
         #expect(showsDisplay(), "the capture poll cleared the error, or the status no longer shows the display")
         catalog.update(running: LiveCatalog.screens([other, display], bound: ["uuid-b"]))
         #expect(await waitUntil { !input.alive }, "the display bound as an output was not halted")
-        try await Task.sleep(for: .milliseconds(200))  // nothing to wait for: two loader passes
+        // the loader halts the input first and writes the status after it (B401); the text of the selection that has
+        // not come stays over it (B380)
+        #expect(await waitUntil { layers[0].mediaStatus.withLock { $0.pictureError } == "not running" })
         #expect(showsDisplay(), "the display's \"not running\" replaced the text of the selection that has not come")
-        #expect(layers[0].mediaStatus.withLock { $0.pictureError } == "not running")
         #expect(Self.take(layers[0]) == nil)
     }
 
