@@ -173,4 +173,20 @@ struct DisplayModeSwitcherTests {
             #expect(!OutputCoordinator.keepsWindow(display, changed), "\(changed)")
         }
     }
+
+    /// B313 review: a kept window follows its screen when the main display goes and the global coordinates move with it,
+    /// and a display without a screen is not kept (the rebuild path reports its outputs lost, as before).
+    @Test func aKeptWindowFollowsItsScreenAndOneWithoutAScreenIsReopened() {
+        let display = Self.display
+        var main = display
+        main.isMain = false
+        let frame = CGRect(x: 1512, y: 0, width: 1920, height: 1080)
+        #expect(OutputCoordinator.windowChange(old: display, new: main, frame: frame, screen: frame) == .keep)
+        let rebased = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        #expect(OutputCoordinator.windowChange(old: display, new: main, frame: frame, screen: rebased) == .move(rebased))
+        #expect(OutputCoordinator.windowChange(old: display, new: main, frame: frame, screen: nil) == .reopen)
+        var resized = display
+        resized.pixelWidth = 1920
+        #expect(OutputCoordinator.windowChange(old: display, new: resized, frame: frame, screen: frame) == .reopen)
+    }
 }
