@@ -146,6 +146,7 @@ public final class RenderService {
             mixer.keepRunning = audioKeepRunning
             let logger = logger
             mixer.onError = { logger.warning("audio output unavailable; playing silent", metadata: ["error": "\($0)"]) }
+            mixer.onRestart = { logger.warning("audio output restarted", metadata: ["reason": "\($0)"]) }  // B4: the watchdog reopened a dead output
             let settings = MachineSettings.load(from: AppPaths.settingsFile).audio  // RoleAuth logs its problems
             mixer.offsetMs = settings?.offsetMs ?? 0
             mixer.use(device: settings?.device)  // B4; queued before the first start

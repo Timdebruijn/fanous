@@ -4509,14 +4509,25 @@ under another uid.
   than its output unit holds (a replugged device). The readiness item and
   `live.audio.output.state` read the cached device list. An open output
   whose `AVAudioEngine` stopped by itself (its device unplugged, the default
-  switched, another sample rate or channel count: B279), or that has had no
-  render callback for a second, is closed, built anew, realigned and opened
-  again by the mixer's 1 s watchdog, whatever the order of CoreAudio's notice
-  and the engine's own stop: on the chosen device when it is there, else on
-  the default. A failed start leaves the output closed and the watchdog
-  cancelled (no loop); the device-list listener opens a closed output when a
-  layer plays or show mode holds it. Tested through seams (a stand-in for
-  `isRunning`, a callback ticker); on hardware the owner's check.
+  switched, another sample rate or channel count: B279), or that had render
+  callbacks since its start but none since the watchdog's last look at least
+  0.5 s before, is closed, built anew, realigned and opened again by the
+  mixer's 1 s watchdog, whatever the order of CoreAudio's notice and the
+  engine's own stop: on the chosen device when it is there, else on the
+  default; the log says `audio output restarted` with the reason (`stopped`
+  or `stalled`, once per reason a minute). A restart whose start fails is
+  tried again at every look, once a second, while a layer plays or show mode
+  holds the output (`audio output unavailable` once per distinct error); with
+  nothing to play the watchdog ends and the next activation, device change or
+  `audio.set` starts again. A start that never gets a callback is left open
+  and not judged (a slow first IO callback, Bluetooth or AirPlay waking up, is
+  no failure; its "audio output opened" line says "no callback yet"). The
+  device-list listener opens a closed output when a layer plays or show mode
+  holds it. Tested through seams (a stand-in for `isRunning`, looks at test
+  uptimes, the watchdog's own timer for the retry). The owner's check on
+  hardware: whether `AVAudioEngine.isRunning` goes false on a sample-rate
+  change, an unplug and a replug, and how late the first callback of a
+  Bluetooth or AirPlay output comes.
 - *Latency (B4):* the mixer schedules by the device's reported latency
   (device and stream latency, safety offset, buffer), so sound leaves with the
   picture (built, B406: the buffer's host time already holds the safety offset

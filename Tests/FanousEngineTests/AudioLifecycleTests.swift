@@ -126,47 +126,94 @@ import Testing
         mixer.stop()
     }
 
-    /// B4 third review: an open output that died is restarted by the 1 s watchdog, whatever the order of CoreAudio's
-    /// device notice and the engine's own stop. Here the notice comes first, while the engine still runs (the order
-    /// that left a show silent: `devicesChanged` looked, saw it running and returned, then the engine stopped itself);
-    /// the watchdog finds it stopped and opens it again. Also an engine that "runs" with no callbacks for a second.
-    /// No device here: `engineRunningHook` stands in for `AVAudioEngine.isRunning`, a ticker for the IO thread.
-    @Test func theWatchdogReopensAnOutputThatDied() async throws {
-        let counts = Counts()
+    /// A mixer whose watchdog never fires by itself: the test looks (`look(at:)`) at uptimes of its own, so no real second
+    /// has to pass and a loaded Mac cannot add one. `engineRunningHook` stands in for `AVAudioEngine.isRunning`.
+    final class Flag: @unchecked Sendable { let running = Atomic<Bool>(true) }
+
+    static func watched(counts: Counts, engine: Flag) -> AudioMixer {
         let mixer = Self.mixer(counts: counts)
-        let engineRunning = Atomic<Bool>(true), ticking = Atomic<Bool>(true)
-        mixer.engineRunningHook = { engineRunning.load(ordering: .relaxed) }
-        let ticker = Task.detached {
-            var left = [Float](repeating: 0, count: 480), right = [Float](repeating: 0, count: 480)
-            while !Task.isCancelled {
-                if ticking.load(ordering: .relaxed) {
-                    left.withUnsafeMutableBufferPointer { l in
-                        right.withUnsafeMutableBufferPointer { r in mixer.render(frames: 480, left: l.baseAddress!, right: r.baseAddress!, atHostNanos: LayerAudioChannel.hostNanos()) }
-                    }
-                }
-                try? await Task.sleep(for: .milliseconds(10))
-            }
+        mixer.watchdogInterval = 3600
+        mixer.engineRunningHook = { engine.running.load(ordering: .relaxed) }
+        return mixer
+    }
+
+    static func callback(_ mixer: AudioMixer) {
+        var left = [Float](repeating: 0, count: 480), right = [Float](repeating: 0, count: 480)
+        left.withUnsafeMutableBufferPointer { l in
+            right.withUnsafeMutableBufferPointer { r in mixer.render(frames: 480, left: l.baseAddress!, right: r.baseAddress!, atHostNanos: LayerAudioChannel.hostNanos()) }
         }
-        defer { ticker.cancel() }
+    }
+
+    /// B4 third and fourth review: an open output whose engine stopped by itself is restarted at the watchdog's next
+    /// look, whatever the order of CoreAudio's device notice (here first, while the engine still runs: the order that
+    /// left a show silent) and the engine's own stop; the restart realigns every channel and says why once.
+    @Test func theWatchdogReopensAnOutputThatStopped() async throws {
+        let counts = Counts(), engine = Flag()
+        let mixer = Self.watched(counts: counts, engine: engine)
+        let reasons = Mutex<[String]>([])
+        mixer.onRestart = { r in reasons.withLock { $0.append(r) } }
         mixer.channels[0].setState(wantedPTS: 0, active: true, volume: 1, pan: 0)
         #expect(await waitUntil { mixer.isRunning })
+        _ = AudioTests.pull(mixer.channels[0], frames: 480, wanted: 0)
+        let t = ProcessInfo.processInfo.systemUptime
         mixer.devicesChanged()  // the device went; the engine has not noticed yet
-        mixer.waitForControl()
-        try await Task.sleep(for: .milliseconds(2200))  // two watchdog looks with callbacks flowing: left alone
-        #expect(counts.starts.load(ordering: .relaxed) == 1 && counts.stops.load(ordering: .relaxed) == 0)
-        engineRunning.store(false, ordering: .relaxed)  // now the engine stops itself
-        #expect(await waitUntil(.seconds(3)) { counts.starts.load(ordering: .relaxed) == 2 }, "reopened by the watchdog")
-        engineRunning.store(true, ordering: .relaxed)
-        #expect(counts.stops.load(ordering: .relaxed) == 1 && mixer.isRunning)
-        ticking.store(false, ordering: .relaxed)  // running, but no callbacks any more
-        #expect(await waitUntil(.seconds(4)) { counts.starts.load(ordering: .relaxed) == 3 }, "an engine without callbacks is reopened too")
-        ticking.store(true, ordering: .relaxed)
+        Self.callback(mixer)
+        mixer.look(at: t + 1)
+        #expect(counts.starts.load(ordering: .relaxed) == 1 && counts.stops.load(ordering: .relaxed) == 0, "running with callbacks: left alone")
+        engine.running.store(false, ordering: .relaxed)  // now the engine stops itself
+        mixer.look(at: t + 2)
+        #expect(counts.starts.load(ordering: .relaxed) == 2 && counts.stops.load(ordering: .relaxed) == 1 && mixer.isRunning)
+        #expect(mixer.channels[0].realignPending, "the restart lands every channel on the clock")
+        #expect(reasons.withLock { $0 } == ["stopped"])
+        mixer.stop()
+    }
+
+    /// B4 fourth review: a restart whose start fails (a device still reconfiguring after a sample-rate change, which
+    /// changes no device list) is tried again by the watchdog while a layer plays, with no device event and no channel
+    /// turning active. The failed start used to cancel the watchdog, and the output waited for the next cue that starts
+    /// a sound. The watchdog runs on its own timer here (every 50 ms), since what is tested is that it keeps running.
+    @Test func aFailedRestartIsTriedAgainByTheWatchdog() async throws {
+        struct Reconfiguring: Error {}
+        let counts = Counts(), engine = Flag(), attempts = Counts()
+        let mixer = Self.mixer(counts: counts)
+        mixer.watchdogInterval = 0.05
+        mixer.engineRunningHook = { engine.running.load(ordering: .relaxed) }
+        mixer.startHook = {
+            if attempts.starts.add(1, ordering: .relaxed).newValue == 2 { throw Reconfiguring() }  // the restart's first start
+            counts.starts.add(1, ordering: .relaxed)
+            engine.running.store(true, ordering: .relaxed)  // a new engine that runs
+        }
+        mixer.channels[0].setState(wantedPTS: 0, active: true, volume: 1, pan: 0)
+        #expect(await waitUntil { mixer.isRunning })
+        engine.running.store(false, ordering: .relaxed)  // the engine stops itself; the restart's start will throw once
+        #expect(await waitUntil(.seconds(3)) { attempts.starts.load(ordering: .relaxed) >= 3 }, "tried again: \(attempts.starts.load(ordering: .relaxed)) attempts")
+        #expect(await waitUntil { mixer.isRunning } && counts.starts.load(ordering: .relaxed) == 2)
+        mixer.stop()
+    }
+
+    /// B4 third and fourth review: an engine that "runs" but whose callbacks stopped is restarted; one that never had a
+    /// callback since its start is not judged (a slow first IO callback), and a look less than 0.5 s after the last one
+    /// judges no stall (a late watchdog tick followed by an on-time one).
+    @Test func aStalledOutputIsRestartedButNotASlowFirstCallbackOrAShortWindow() async throws {
+        let counts = Counts(), engine = Flag()
+        let mixer = Self.watched(counts: counts, engine: engine)
+        mixer.channels[0].setState(wantedPTS: 0, active: true, volume: 1, pan: 0)
+        #expect(await waitUntil { mixer.isRunning })
+        let t = ProcessInfo.processInfo.systemUptime
+        for k in 1...3 { mixer.look(at: t + Double(k)) }  // no callback yet since this start
+        #expect(counts.starts.load(ordering: .relaxed) == 1, "a slow first callback is waited for")
+        Self.callback(mixer)  // the first callback
+        mixer.look(at: t + 4)
+        mixer.look(at: t + 4.05)  // 50 ms later, no callback in between: too short to judge
+        #expect(counts.starts.load(ordering: .relaxed) == 1, "a short window is no stall")
+        mixer.look(at: t + 5)  // a second without callbacks
+        #expect(counts.starts.load(ordering: .relaxed) == 2 && counts.stops.load(ordering: .relaxed) == 1)
         mixer.stop()
         // show mode holds the output with every layer quiet: a device change opens a closed one
         mixer.channels[0].setState(wantedPTS: 0, active: false, volume: 1, pan: 0)
         mixer.keepRunning = { true }
         mixer.devicesChanged()
-        #expect(await waitUntil { counts.starts.load(ordering: .relaxed) == 4 })
+        #expect(await waitUntil { counts.starts.load(ordering: .relaxed) == 3 })
         mixer.keepRunning = nil
         mixer.stop()
     }

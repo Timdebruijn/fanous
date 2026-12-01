@@ -119,11 +119,23 @@ public final class AudioMixer: @unchecked Sendable {
 
     /// Tests: stands in for `AVAudioEngine.isRunning` (no device here); with it set the watchdog also watches callbacks.
     nonisolated(unsafe) var engineRunningHook: (() -> Bool)?
-    /// The render callbacks counted at the watchdog's last look; -1 right after a start. Control queue.
-    private var watchedCallbacks = -1
+    /// Tests: the watchdog's period; a test sets a long one and looks itself (`look(at:)`), so no real second passes.
+    nonisolated(unsafe) var watchdogInterval = 1.0
+    /// The watchdog restarted an open output that died: "stopped" (its engine stopped by itself) or "stalled" (no render
+    /// callback since the last look). At most one call per reason a minute.
+    nonisolated(unsafe) public var onRestart: (@Sendable (String) -> Void)?
+    // Control queue: the callbacks counted at this start and at the last look, the uptime of that look, the last
+    // restart logged.
+    private var startCallbacks = 0
+    private var watchedCallbacks = 0
+    private var lastLook = 0.0
+    private var restartLogged: (reason: String, at: Double) = ("", -.infinity)
 
     /// Tests: waits until everything queued on the control queue so far has run.
     func waitForControl() { control.sync {} }
+
+    /// Tests: one watchdog look now, at uptime `now`.
+    func look(at now: Double) { control.sync { checkIdle(now: now) } }
 
     private func startLocked() throws {
         guard !runningFlag.load(ordering: .relaxed) else { return }
@@ -137,30 +149,62 @@ public final class AudioMixer: @unchecked Sendable {
         }
         if let startHook { try startHook() } else { try start(deviceID: deviceID) }
         runningFlag.store(true, ordering: .relaxed)
-        watchedCallbacks = -1
-        lastBusy = ProcessInfo.processInfo.systemUptime
-        watchdog = DispatchSource.repeating(every: 1, on: control) { [weak self] in self?.checkIdle() }
+        let now = ProcessInfo.processInfo.systemUptime
+        startCallbacks = callbackCount.load(ordering: .relaxed)
+        watchedCallbacks = startCallbacks
+        lastLook = now
+        lastBusy = now
+        if watchdog == nil {  // a restart keeps the one it runs on
+            watchdog = DispatchSource.repeating(every: watchdogInterval, on: control) { [weak self] in self?.checkIdle(now: ProcessInfo.processInfo.systemUptime) }
+        }
     }
 
-    private func checkIdle() {
-        // an open output that died: its engine stopped by itself (its device unplugged, the default switched, another
-        // sample rate: B279) or it runs without callbacks for a second. Closed, built anew and opened again, on the
-        // chosen device if it is there (nowhere until it is), else on the default. A failed start leaves the output
-        // closed and this watchdog cancelled, so a device that keeps failing gets one attempt per activation or
-        // device change, never a loop.
-        let callbacks = callbackCount.load(ordering: .relaxed)
+    /// The 1 s watchdog (control queue), at uptime `now`:
+    /// - An open output that died is closed, built anew, realigned and opened again, on the chosen device if it is there,
+    ///   else on the default: its engine stopped by itself (its device unplugged, the default switched, another sample
+    ///   rate: B279), or it had callbacks since this start but none since the last look. A start that never gets a
+    ///   callback is not judged stalled: a slow first IO callback (Bluetooth, AirPlay waking up) is no failure, and a
+    ///   device that never calls back is not mended by reopening it every second; its "audio output opened" log line
+    ///   says "no callback yet". A look less than 0.5 s after the last one judges no stall (a late tick followed by an
+    ///   on-time one is a window shorter than one IO buffer).
+    /// - A restart whose start failed is tried again at every look while a layer plays or show mode holds the output
+    ///   (`onError` logs each distinct error once); with nothing to play the watchdog ends, and the next activation, device
+    ///   change or `audio.set` starts again.
+    /// - Otherwise the idle stop.
+    private func checkIdle(now: Double) {
+        let wanted = channels.contains(where: \.isActive) || keepRunning?() == true
+        guard runningFlag.load(ordering: .relaxed) else {
+            if wanted {
+                tryStart()
+            } else {
+                watchdog?.cancel()
+                watchdog = nil
+            }
+            return
+        }
         let watched = engine != nil || engineRunningHook != nil
-        let stalled = watched && watchedCallbacks == callbacks
-        watchedCallbacks = callbacks
-        if watched, stalled || !(engineRunningHook?() ?? engine?.isRunning ?? true) {
-            stopLocked()
+        let stopped = watched && !(engineRunningHook?() ?? engine?.isRunning ?? true)
+        let callbacks = callbackCount.load(ordering: .relaxed)
+        var stalled = false
+        if now - lastLook >= 0.5 {
+            stalled = watched && callbacks != startCallbacks && callbacks == watchedCallbacks
+            watchedCallbacks = callbacks
+            lastLook = now
+        }
+        if stopped || stalled {
+            let reason = stopped ? "stopped" : "stalled"
+            if restartLogged.reason != reason || now - restartLogged.at >= 60 {
+                restartLogged = (reason, now)
+                onRestart?(reason)
+            }
+            if let stopHook { stopHook() } else { engine?.stop() }
+            runningFlag.store(false, ordering: .relaxed)  // the watchdog stays: a failed start is tried again at the next look
             engine = nil  // it may still point at the device that went
             for channel in channels { channel.realign() }
             tryStart()
             return
         }
-        let now = ProcessInfo.processInfo.systemUptime
-        if channels.contains(where: \.isActive) || keepRunning?() == true {
+        if wanted {
             lastBusy = now
         } else if now - lastBusy >= idleStopSeconds {
             stopLocked()
