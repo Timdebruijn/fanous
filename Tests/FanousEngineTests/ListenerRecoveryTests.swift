@@ -169,7 +169,7 @@ import Testing
             let listener = try NWListener(using: parameters, on: NWEndpoint.Port(rawValue: picked.port)!)
             listener.newConnectionHandler = { $0.cancel() }
             return listener
-        } onState: { state, _ in
+        } onState: { state, _, _ in
             seen.withLock { $0.append("\(state)") }
         }
         try keeper.start()
@@ -179,6 +179,32 @@ import Testing
         queue.sync { keeper.stateChanged(.ready, of: listener) }  // after the stop's block
         #expect(await waitUntil { seen.withLock { $0.last == "cancelled" } })
         #expect(seen.withLock { $0.filter { $0 == "ready" }.count } == 1, "\(seen.withLock { $0 })")
+    }
+
+    /// B42: the "listening" line of a `.ready` is info at the start and a warning when it ends a logged failure, so show
+    /// mode, which writes warnings and errors only, logs the end of every listener problem it logged.
+    @Test func readyAfterAFailureIsAWarning() async throws {
+        let picked = try holdUDP()  // a free port, picked by the kernel
+        close(picked.fd)
+        let queue = DispatchQueue(label: "test.listener")
+        let readies = Mutex<[Logger.Level]>([])
+        let keeper = RecoveringListener(name: "Test listener", queue: queue, logger: testLogger) {
+            let parameters = NWParameters.udp
+            parameters.allowLocalEndpointReuse = true
+            let listener = try NWListener(using: parameters, on: NWEndpoint.Port(rawValue: picked.port)!)
+            listener.newConnectionHandler = { $0.cancel() }
+            return listener
+        } onState: { state, _, level in
+            if case .ready = state { readies.withLock { $0.append(level) } }
+        }
+        keeper.backoff = Self.fast
+        try keeper.start()
+        defer { keeper.stop() }
+        #expect(await waitUntil { readies.withLock { $0.count } == 1 })
+        let listener = try #require(keeper.listener)
+        queue.sync { keeper.stateChanged(.failed(.posix(.ENETDOWN)), of: listener) }
+        #expect(await waitUntil { readies.withLock { $0.count } == 2 })
+        #expect(readies.withLock { $0 } == [.info, .warning])
     }
 
     /// A subscribed controller across a failure of the OSC UDP listener after it was ready: the old listener's flows,

@@ -116,12 +116,12 @@ public final class HTTPSServer: @unchecked Sendable {
             return listener
         }
         _ = try make()  // invalid parameters throw here, as before, not at the first attempt
-        listener = RecoveringListener(name: "HTTPS listener", queue: queue, logger: logger, make: make) { [weak self, logger, port] state, listener in
+        listener = RecoveringListener(name: "HTTPS listener", queue: queue, logger: logger, make: make) { [weak self, logger, port] state, listener, level in
             switch state {
             case .ready:
                 let bound = listener.port?.rawValue ?? port
                 self?.bound.store(bound, ordering: .releasing)
-                logger.info("HTTPS listening", metadata: ["port": "\(bound)"])
+                logger.log(level: level, "HTTPS listening", metadata: ["port": "\(bound)"])
                 self?.registerHTTPS()
             case .failed, .waiting: self?.deregisterHTTPS()
             case .cancelled: logger.info("HTTPS listener stopped")
@@ -349,7 +349,8 @@ private final class ClientConnection: @unchecked Sendable {
                 }
                 return
             }
-            server.logger.info("WebSocket closed: \(reason)", metadata: ["peer": "\(remoteAddress)", "seconds": "\(Int(now - max(lastReceived, upgraded)))"])
+            // a warning: rare, and the end of a client that the operator sees go "Connection lost" (B42)
+            server.logger.warning("WebSocket closed: \(reason)", metadata: ["peer": "\(remoteAddress)", "seconds": "\(Int(now - max(lastReceived, upgraded)))"])
         } else {
             guard now - max(lastReceived, lastSent) > (handshakeDone ? limits.request : limits.handshake) else { return }
             if upload != nil {

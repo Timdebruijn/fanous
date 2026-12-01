@@ -545,7 +545,9 @@ public final class Engine: @unchecked Sendable {
             logger.warning(resumeShow.restart == true ? "show mode kept across a restart" : "show mode resumed after an unclean stop", metadata: ["since": "\(since)"])
             showResumed.withLock { $0 = (Date().timeIntervalSince1970, resumeShow.restart == true) }
             readinessOnNextSync = true
-            showMode.enter(since: since)
+            // the log stays at its level until the end of start, so the "engine start" steps still show where a start
+            // after a crash in show mode hangs (B66, B42)
+            showMode.enter(since: since, quietLog: false)
         }
         if start.problem != nil { readinessOnNextSync = true }  // B281: the `project` item shows without Run checks
         savedShowLock.withLock { $0 = project["showLock"]?.bool ?? false }
@@ -776,6 +778,7 @@ public final class Engine: @unchecked Sendable {
         logger.info("engine start", metadata: ["step": "https listener"])
         server.start()
         self.server = server
+        showMode.quietLog()  // a resumed show mode: warnings and errors only from here (B42)
     }
 
     /// An output's pixels: its region, else its display's size, else 1920×1080 (the UI's `outputSize`).
@@ -1330,6 +1333,7 @@ public final class Engine: @unchecked Sendable {
         timecodeClock.freewheelSeconds = max(0.1, settings.freewheel)
         render?.compositor.timecodeOffsets = TimecodeOffsets(project: settings.offset, layers: settings.layerOffsetsByNumber)
         guard restart else { return }
+        let ltcFailed = ltc?.lastError != nil  // its "running" ends that warning or error (B42)
         // ponytail: the old input may be released by AVFAudio's own configuration-change handler (it holds `self` while
         // it hands the change over, B280), which the AVAudioEngine header warns against; the window is the few
         // microseconds between that hand-over and the handler's return. Release it late if a hang is ever seen there.
@@ -1343,7 +1347,7 @@ public final class Engine: @unchecked Sendable {
         case .ltc:
             let input = LTCInput(clock: timecodeClock, channel: settings.channel, logger: logger) { [weak self] input in self?.reopenLTC(input) }
             guard adopt(ltc: input) else { return }
-            Task { _ = await input.start(device: settings.device) }
+            Task { _ = await input.start(device: settings.device, afterError: ltcFailed) }
         case .mtc:
             let input = MTCInput(clock: timecodeClock, logger: logger)
             guard adopt(mtc: input) else { return }

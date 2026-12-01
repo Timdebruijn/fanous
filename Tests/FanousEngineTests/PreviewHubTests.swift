@@ -708,6 +708,33 @@ import Testing
         #expect(rig.hub.encoders == 4, "e, the youngest fallback, waits on canvas 1 at the limit")
     }
 
+    /// B42 review: the stream a canvas keeps is the one that encodes, with the most viewers, the largest on a tie: a lone
+    /// 1280 canvas viewer stays at 1280, canvas 2 keeps its busier 1280 stream over 320. A viewer with no encoding stream of
+    /// its target or its canvas (canvas 2 has only an output's) gets its own encoder, not JPEG.
+    @Test func showModeKeepsTheBusiestLargestStreamAndNeverRefusesAViewerWithNothingToShare() throws {
+        let r = try LimitRig(), rig = r.rig
+        rig.hub.canvasOf = { $0 == "output:3" || $0 == "output:5" ? 2 : 1 }
+        let (x, y, z1, z2) = (rig.connection(), rig.connection(), rig.connection(), rig.connection())
+        let canvas1280 = try #require(rig.streamer("canvas", width: 1280, x))
+        _ = try #require(rig.streamer("canvas:2", width: 320, y))
+        let canvas2At1280 = try #require(rig.streamer("canvas:2", width: 1280, z1))
+        #expect(rig.streamer("canvas:2", width: 1280, z2) === canvas2At1280)
+        #expect(rig.hub.encoders == 4)
+        rig.hub.capEncoders(true)
+        #expect(canvas1280.subscriberList.map(\.stream) == [1], "x keeps its 1280 stream: canvas 1's 640 one has no viewer")
+        #expect(canvas2At1280.subscriberList.count == 3, "y moved up to the busier 1280 stream")
+        #expect(canvas2At1280.subscriberList.first { $0.connection === y }?.fallback == false, "its own target")
+        #expect(rig.hub.encoders == 3, "the canvas one counted, and one per canvas")
+        rig.hub.capEncoders(false)
+
+        let other = try LimitRig(), hub = other.rig.hub
+        hub.canvasOf = { $0 == "output:3" || $0 == "output:5" ? 2 : 1 }
+        _ = try #require(other.rig.streamer("output:3", width: 640, other.rig.connection()))
+        hub.capEncoders(true)
+        let viewer = try #require(other.rig.served("output:5", width: 640, other.rig.connection()))
+        #expect(!viewer.jpeg && hub.keys.contains(.init(target: "output:5", width: 640)), "nothing to share on canvas 2: its own encoder")
+    }
+
     /// B96: a viewer put on its canvas's stream at the limit is told so in the `sub` reply and in its subscriber (its
     /// `stream` descriptions carry it), also in the canvas's shape (output:4 is 160×90 like canvas 1); a fallback to its
     /// own target at another size is not; the move to its own stream clears it.

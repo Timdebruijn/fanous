@@ -154,6 +154,10 @@
           }
         },
         async (description) => {
+          // a new stream (a move between streams, B42): its frames must not reach the old decoder while the check runs;
+          // the canvas keeps the last picture until the new stream's key frame
+          closeDecoder();
+          sawKey = false;
           const config: VideoDecoderConfig = { codec: description.codec, description: description.description, optimizeForLatency: true };
           try {
             const support = await VideoDecoder.isConfigSupported(config);

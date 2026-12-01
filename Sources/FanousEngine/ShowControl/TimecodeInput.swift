@@ -235,7 +235,9 @@ public final class LTCInput: @unchecked Sendable {
     }
 
     /// Starts on the named input device (nil = the system default). Asks for the microphone permission once.
-    public func start(device name: String?) async -> Bool {
+    /// `afterError`: the input it replaces had failed, so "LTC input running" ends a logged problem and is a warning,
+    /// written in show mode too (B42).
+    public func start(device name: String?, afterError: Bool = false) async -> Bool {
         let granted = await AVCaptureDevice.requestAccess(for: .audio)
         guard granted else {
             lastError = "microphone permission denied: allow Fanous under Privacy & Security › Microphone"
@@ -291,7 +293,7 @@ public final class LTCInput: @unchecked Sendable {
         case .success(true):
             break
         }
-        logger.info("LTC input running", metadata: ["device": "\(deviceName)", "rate": "\(sampleRate)", "channel": "\(channel)"])
+        logger.log(level: afterError ? .warning : .info, "LTC input running", metadata: ["device": "\(deviceName)", "rate": "\(sampleRate)", "channel": "\(channel)"])
         return true
     }
 

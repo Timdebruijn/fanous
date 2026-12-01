@@ -63,6 +63,21 @@ struct OSLogHandlerTests {
         ])
     }
 
+    /// B42: a resume at start enters show mode with the log at its level, so the "engine start" steps are still logged
+    /// (B66); `quietLog()` at the end of start lowers it to warnings, and does nothing once show mode was left.
+    @Test func aResumeQuietsTheLogOnlyAtTheEndOfStart() {
+        let floor = LogFloor()
+        let logger = Logging.Logger(label: "show") { EngineLogging.handler(label: $0, level: .info, sink: FileLogSink(url: tempFile("fanous-resumelog", ext: "log")), floor: floor) }
+        let show = ShowModeController(logger: logger, logFloor: floor)
+        show.enter(since: Date(timeIntervalSinceNow: -60), quietLog: false)
+        #expect(show.isOn && logger.logLevel == .info, "start steps are logged")
+        show.quietLog()
+        #expect(logger.logLevel == .warning)
+        show.leave()
+        show.quietLog()
+        #expect(logger.logLevel == .info, "left before the end of start: nothing to quiet")
+    }
+
     @Test func levels() {
         #expect(OSLogHandler.type(.trace) == .debug)
         #expect(OSLogHandler.type(.debug) == .debug)

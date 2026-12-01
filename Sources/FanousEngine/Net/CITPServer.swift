@@ -116,13 +116,13 @@ public final class CITPServer: @unchecked Sendable {
                 publishStatus()
             }
             return listener
-        } onState: { [weak self] state, listener in
+        } onState: { [weak self] state, listener, level in
             guard let self else { return }
             switch state {
             case .ready:
                 let port = listener.port?.rawValue ?? 0
                 status.withLock { $0.port = port }
-                logger.info("CITP listening", metadata: ["tcp": "\(port)"])
+                logger.log(level: level, "CITP listening", metadata: ["tcp": "\(port)"])
                 if multicastSocket < 0 { startMulticast() }
             case .failed: status.withLock { $0.port = 0 }  // no beacon for a dead port; System › Network reads "not running"
             default: break
@@ -336,7 +336,7 @@ public final class CITPServer: @unchecked Sendable {
             updateTimers()
             let library = providers.library()
             session.send(.serverInformation(serverInformation()), requestIndex: requestIndex)
-            logger.info("CITP client", metadata: ["peer": "\(session.connection.endpoint)", "msex": "\(version.major).\(version.minor)", "folders": "\(library.folders.count)"])
+            logger.warning("CITP client", metadata: ["peer": "\(session.connection.endpoint)", "msex": "\(version.major).\(version.minor)", "folders": "\(library.folders.count)"])
         case .getElementLibraryInformation(let request):
             let folders = providers.library().msexLibraries.enumerated().filter { request.libraryNumbers.isEmpty || request.libraryNumbers.contains(UInt8($0.offset)) }
             let libraries = folders.map { index, folder in

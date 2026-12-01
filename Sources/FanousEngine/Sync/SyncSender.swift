@@ -222,17 +222,22 @@ final class SyncSender: @unchecked Sendable {
         var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
         let to =
             "\(String(cString: inet_ntop(AF_INET, &address.sin_addr, &text, socklen_t(text.count))!)):\(UInt16(bigEndian: address.sin_port))"
-        if to != lastHost { logger.info("sync sending", metadata: ["to": "\(to)"]) }
+        // a warning when it ends "sync not sent" (B42)
+        if to != lastHost { logger.log(level: notSent ? .warning : .info, "sync sending", metadata: ["to": "\(to)"]) }
         lastHost = to
+        notSent = false
         return address
     }
 
     /// Sender thread only.
     private var lastHost = ""
+    /// Sender thread only: the last outcome was "sync not sent".
+    private var notSent = false
 
     private func nowhere(_ reason: String) -> sockaddr_in? {
         if lastHost != reason { logger.warning("sync not sent", metadata: ["reason": "\(reason)"]) }
         lastHost = reason
+        notSent = true
         return nil
     }
 }

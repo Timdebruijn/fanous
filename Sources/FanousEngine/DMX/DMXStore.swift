@@ -207,9 +207,9 @@ public final class DMXStore: @unchecked Sendable {
                 "two Art-Net senders on one universe; Art-Net has no priority: the first is in control, the other standby",
                 metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)"])
         case .takenByCancel:
-            logger.info("Art-Net control of a universe taken (AcCancelMerge)", metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)"])
+            logger.warning("Art-Net control of a universe taken (AcCancelMerge)", metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)"])
         case .takenByTimeout:
-            logger.info(
+            logger.warning(
                 "Art-Net control of a universe passed to the standby: the sender in control was silent for \(String(format: "%.1f", notice.silence)) s",
                 metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)"])
         }
@@ -479,7 +479,7 @@ public final class DMXStore: @unchecked Sendable {
         limits.add(table.takeRefused())
         guard lastWarned.map({ now - $0 >= logBudget.warnEvery }) ?? !limits.isEmpty else { return }
         if limits.isEmpty {
-            logger.info("DMX limits: nothing refused for a minute")
+            logger.warning("DMX limits: nothing refused for a minute")  // ends the warnings below (B42)
             lastWarned = nil
             return
         }

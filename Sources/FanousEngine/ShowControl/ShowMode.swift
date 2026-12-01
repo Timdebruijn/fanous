@@ -161,8 +161,9 @@ public final class ShowModeController: @unchecked Sendable {
     /// removes no state file (B241).
     public func persist(to url: URL) { state.withLock { $0.file = url } }
 
-    /// `since`: the original entry time when show mode resumes after an unclean stop or a restart.
-    public func enter(since: Date = Date()) {
+    /// `since`: the original entry time when show mode resumes after an unclean stop or a restart. `quietLog` false:
+    /// the log level waits for `quietLog()` (a resume at start, whose start steps must still be logged, B66).
+    public func enter(since: Date = Date(), quietLog: Bool = true) {
         let changed = state.withLock { s -> Bool in
             guard !s.on, !s.stopping else { return false }
             let display = IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleDisplaySleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn), "Fanous show mode" as CFString, &s.display)
@@ -170,7 +171,7 @@ public final class ShowModeController: @unchecked Sendable {
             let system = IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleSystemSleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn), "Fanous show mode" as CFString, &s.system)
             if system != kIOReturnSuccess { logger.warning("system sleep assertion not created", metadata: ["result": "\(system)"]) }
             s.activity = ProcessInfo.processInfo.beginActivity(options: [.latencyCritical, .userInitiated, .idleDisplaySleepDisabled], reason: "Fanous show mode")
-            logFloor?.quiet.store(true, ordering: .relaxed)
+            if quietLog { logFloor?.quiet.store(true, ordering: .relaxed) }
             s.on = true
             s.since = since.timeIntervalSince1970
             persist(s)
@@ -191,6 +192,11 @@ public final class ShowModeController: @unchecked Sendable {
         guard changed else { return }
         logger.warning("show mode left")
         onChange?(false)
+    }
+
+    /// The end of `Engine.start` after a resume: warnings and errors only from here, if show mode is still on.
+    public func quietLog() {
+        state.withLock { s in if s.on { logFloor?.quiet.store(true, ordering: .relaxed) } }
     }
 
     /// The cue list's current cue or held values changed (B284): written at once while on. The engine calls it on the

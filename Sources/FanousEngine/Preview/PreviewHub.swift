@@ -115,8 +115,8 @@ public final class PreviewHub: @unchecked Sendable {
         let room = own != nil || 1 + all.count < PreviewSize.maxStreamers  // the canvas streamer counted
         if !jpeg {
             // the canvas streamer is always counted: its own viewers are never on a fallback; in show mode a new encoder
-            // only for a canvas that has none
-            let free = room && encoderCount(all) < PreviewSize.maxEncoders && !(capped && canvasEncodes(canvasTarget(of: key.target), in: all))
+            // only for a viewer with no encoding stream of its target or its canvas to share
+            let free = room && encoderCount(all) < PreviewSize.maxEncoders && !(capped && sharable(key, in: all))
             if own === canvas || own.map(Self.encodes) == true || free { return (own, false, false, false) }
             if let near = nearest(key, encoding: true, in: all) { return (near.streamer, false, true, near.canvas) }
         }
@@ -144,28 +144,36 @@ public final class PreviewHub: @unchecked Sendable {
         return id == 1 ? "canvas" : "canvas:\(id)"
     }
 
-    /// An encoding streamer shows canvas target `group` or one of its outputs or layers; canvas 1 always has one.
-    private func canvasEncodes(_ group: String, in all: [Key: PreviewStreamer]) -> Bool {
-        group == "canvas" || all.contains { key, streamer in Self.encodes(streamer) && canvasTarget(of: key.target) == group }
+    /// `nearest` has an encoding stream for `key`: one of its target or of its canvas (canvas 1's own always counts).
+    private func sharable(_ key: Key, in all: [Key: PreviewStreamer]) -> Bool {
+        let group = canvasTarget(of: key.target)
+        return group == "canvas" || all.contains { k, streamer in (k.target == key.target || k.target == group) && Self.encodes(streamer) }
     }
 
     /// Show mode on (B42): one H.264 encoder per canvas, the rest of their viewers on the fallback `choose` would give
     /// them at the limit, each told in its new stream's `stream` description (B96), and listed in `fallbacks` so that
-    /// leaving show mode gives them their own again (`rebalance`). Canvas 1 keeps its always-counted streamer; another
-    /// canvas keeps its own stream when it encodes, else one of its outputs or layers. A viewer with no encoding stream
-    /// of its target or its canvas to go to keeps its encoder: never JPEG on an H.264 stream (the browser drops those
-    /// frames, B86), never black. ponytail: one encoder per canvas is not a number DESIGN §14 gives; the owner may change it.
+    /// leaving show mode gives them their own again (`rebalance`). Each canvas keeps one encoding stream: its own
+    /// stream (canvas 1: also its always-counted streamer) when one encodes, which every viewer of the canvas can share,
+    /// else one of its outputs or layers; of those the one with the most H.264 viewers, on a tie the largest. A viewer
+    /// with no encoding stream of its target or its canvas to go to keeps its encoder: never JPEG on an H.264 stream
+    /// (the browser drops those frames, B86), never black. ponytail: one encoder per canvas is not a number DESIGN §14
+    /// gives; the owner may change it.
     public func capEncoders(_ on: Bool) {
         let waiting = streamers.withLock { all -> Bool in
             capped = on
             guard on else { return !fallbacks.isEmpty }
-            var kept: [String: (key: Key, streamer: PreviewStreamer)] = ["canvas": (Key(target: "canvas", width: PreviewSize.defaultClass), canvas)]
-            let order = all.sorted { ($0.key.target.hasPrefix("canvas") ? 0 : 1, $0.key.target, $0.key.width) < ($1.key.target.hasPrefix("canvas") ? 0 : 1, $1.key.target, $1.key.width) }
-            for (key, streamer) in order where Self.encodes(streamer) {
-                let group = canvasTarget(of: key.target)
-                if kept[group] == nil { kept[group] = (key, streamer) }
+            var encoding = all.filter { Self.encodes($0.value) }.map { (key: $0.key, streamer: $0.value) }
+            if Self.encodes(canvas) { encoding.append((Key(target: "canvas", width: PreviewSize.defaultClass), canvas)) }
+            func rank(_ e: (key: Key, streamer: PreviewStreamer)) -> (Int, Int, Int) {
+                (e.key.target == canvasTarget(of: e.key.target) ? 1 : 0, e.streamer.subscriberList.count { !$0.jpeg }, e.key.width)
             }
-            for (key, streamer) in order where Self.encodes(streamer) {
+            var kept: [String: (key: Key, streamer: PreviewStreamer)] = [:]
+            for e in encoding {
+                let group = canvasTarget(of: e.key.target)
+                if let k = kept[group], rank(k) >= rank(e) { continue }
+                kept[group] = e
+            }
+            for (key, streamer) in encoding {
                 guard let to = kept[canvasTarget(of: key.target)], to.streamer !== streamer else { continue }
                 for sub in streamer.subscriberList where !sub.jpeg {
                     // the viewer's own (target, size): its key, or the one it waits for when already on a fallback

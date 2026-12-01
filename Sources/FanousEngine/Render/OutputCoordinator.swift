@@ -338,7 +338,7 @@ public final class OutputCoordinator {
         if masterDriver == nil, headless == nil {
             compositor.outputSet = nil
             headless = HeadlessDriver(fps: fps, compositor: compositor)
-            logger.info(newMaster == nil ? "no bound output: headless compositor" : "the master display has no screen yet: headless compositor")
+            logger.warning(newMaster == nil ? "no bound output: headless compositor" : "the master display has no screen yet: headless compositor")
         }
         for id in binding.lost {
             let config = outputs.first { $0.id == id }

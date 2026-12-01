@@ -105,7 +105,7 @@ public final class DisplayManager {
             guard let self else { return }
             let displays = Self.current()
             lastScreens = Self.screenNumbers()
-            logger.info("displays changed", metadata: ["count": "\(displays.count)", "names": "\(displays.map(\.name))"])
+            logger.warning("displays changed", metadata: ["count": "\(displays.count)", "names": "\(displays.map(\.name))"])
             onChange?(displays)
         }
         pending = work
