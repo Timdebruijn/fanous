@@ -102,12 +102,12 @@ import Testing
             commandBuffer.commit()
             commandBuffer.waitUntilCompleted()
         }
-        // the fewest of the 20: now and then one publish allocates more on this thread (B376: 14 of 4,000 publishes after
-        // the warm-up read 5 to 44, at random positions, with and without load; never two in a row), a cost inside
-        // Metal or the autorelease pool, not one per publish; a change that allocates per publish raises all 20
+        // at least 18 of the 20 at 4: now and then one publish allocates more on this thread (B376: 14 of 4,000 publishes
+        // after the warm-up read 5 to 44, at random positions, with and without load; never two in a row), a cost inside
+        // Metal or the autorelease pool. A change that allocates on every publish, or on one in three, fails
         let allocations = measured.min() ?? 0
         #if !DEBUG
-            #expect(allocations == 4, "one Syphon publish: \(allocations) allocations on the calling thread (the 20: \(measured))")
+            #expect(measured.count { $0 == 4 } >= 18, "Syphon publishes at 4 allocations on the calling thread: \(measured)")
         #endif
         print("Syphon publish: \(allocations) allocations on the calling thread")
     }
