@@ -355,7 +355,7 @@ public final class DMXStore: @unchecked Sendable {
             return
         }
         logger.warning(
-            "DMX limits reached in the last minute: \(limits.universes) packets of universes past \(UniverseTable.maxEntries) held refused; \(limits.sources) packets of new sACN sources refused, \(limits.replaced) sACN sources replaced by a higher priority (\(SACNUniverseMerger.maxSources) per universe); \(limits.senders) packets of a third Art-Net sender ignored (\(ArtNetUniverseState.maxSenders) merged per universe)")
+            "DMX limits reached in the last minute: \(limits.universes) packets of universes past \(UniverseTable.maxEntries) held refused; \(limits.sources) packets of new sACN sources refused, \(limits.replaced) sACN sources replaced by a higher priority (\(SACNUniverseMerger.maxSources) per universe); \(limits.senders) packets of a third Art-Net sender ignored (an owner and a standby per universe)")
         limits = UniverseTable.Refusals()
         lastWarned = now
     }
