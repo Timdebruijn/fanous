@@ -242,7 +242,9 @@ import Testing
         _ = table.apply(sacn: Self.sacn([0, 10], cid: Self.cidA, sequence: 3), at: 4)
         _ = table.apply(sacn: Self.sacn([10, 200], cid: Self.cidB, sequence: 2), at: 4)
         table.expire(at: 4.6)  // C silent 2.6 s
-        #expect(slots() == [10, 200] && table.status(for: Self.s1, at: 4.6).source == "A + B (p100)")
+        // both names at p100 (their order is `theHTPTextDoesNotFollowTheOrderOfArrival`'s)
+        let names = table.status(for: Self.s1, at: 4.6).source
+        #expect(slots() == [10, 200] && names.hasSuffix(" (p100)") && Set(names.dropLast(7).split(separator: " + ").map(String.init)) == ["A", "B"], "\(names)")
         _ = table.apply(sacn: Self.sacn([30, 40], cid: Self.cidB, sequence: 3), at: 6.5)
         table.expire(at: 6.6)  // A silent 2.6 s, B sending
         #expect(slots() == [30, 40] && table.status(for: Self.s1, at: 6.6).source == "B (p100)")
