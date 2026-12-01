@@ -235,12 +235,17 @@ is open. Both are refused while the show is locked: unlock first.
 <img src="images/roles.png" width="700" alt="System › Roles and passwords: each role open, with Set and Clear">
 
 A role without a password is open to everyone who can reach the address; each
-role is open or protected on its own. A browser gets the highest role it asks
-for that it is entitled to. To change role, press the role name at the right
-of the status bar, pick the role, enter its password and press **Log in**;
-**Log out** drops the session. The dialog says which roles are open. After
-five login attempts in a minute from one address, right or wrong, you must
-wait a minute. A session lasts 24 hours.
+role is open or protected on its own. To change role, press the role name at
+the right of the status bar, pick the role, enter its password and press
+**Log in**; **Log out** drops the session. The dialog says which roles are
+open. A browser gets the highest role it is entitled to, up to the role it
+last logged in as: an iPad logged in as operator stays operator even while
+the programmer role is open; after **Log out** it gets the highest open role
+again. After five login attempts in a minute from one address, right or
+wrong, you must wait a minute. A session lasts 24 hours and does not survive
+an engine restart: a browser that comes back with a lower role than it
+logged in as shows "Logged out: you are monitor, no longer operator" until
+you log in again, or press **Stay monitor** to keep the lower role.
 
 <img src="images/login.png" width="420" alt="The Log in dialog opened from the role at the right of the status bar">
 

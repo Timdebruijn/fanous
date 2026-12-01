@@ -9,7 +9,7 @@
   import Toast from './components/Toast.svelte';
   import { BANNER_MS } from './lib/errors';
   import { route, startRouter } from './lib/router.svelte';
-  import { app, client } from './lib/state.svelte';
+  import { app, client, rememberRole } from './lib/state.svelte';
   import Layers from './screens/Layers.svelte';
   import Inputs from './screens/Inputs.svelte';
   import Media from './screens/Media.svelte';
@@ -58,6 +58,14 @@
       <div class="banner banner-red" role="alert">
         <span class="dot dot-red"></span>
         <span><strong>Connection lost</strong> · {app.detail || 'reconnecting'} · values shown are stale</span>
+      </div>
+    {/if}
+    {#if app.lostRole && app.connection === 'open'}
+      <div class="banner banner-yellow" role="alert">
+        <span class="dot dot-yellow"></span>
+        <span><strong>Logged out: you are {app.role}, no longer {app.lostRole}</strong><br />The engine restarted or the session ran out. Log in again with the role button in the status bar.</span>
+        <span class="spacer"></span>
+        <button class="btn btn-ghost" onclick={() => rememberRole(app.role)}>Stay {app.role}</button>
       </div>
     {/if}
     {#if app.lastError}
