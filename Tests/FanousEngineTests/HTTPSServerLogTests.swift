@@ -47,4 +47,11 @@ struct HTTPSServerLogTests {
         #expect(logged.contains { $0.contains("GET /api/state") })
         #expect(!logged.contains { $0.contains("secret-4711") })
     }
+
+    /// B42: a warning about a client that comes and goes is written at most once a minute per address.
+    @Test func peerLinesAreOncePerMinutePerAddress() {
+        var lines = PeerLines()
+        let due = [lines.due("10.0.0.2", now: 100), lines.due("10.0.0.2", now: 159), lines.due("10.0.0.3", now: 159), lines.due("10.0.0.2", now: 160)]
+        #expect(due == [true, false, true, true], "the second 10.0.0.2 line within the minute is held; another address is not")
+    }
 }

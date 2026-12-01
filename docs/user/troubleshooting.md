@@ -124,7 +124,8 @@ silent ([the limits](reference/files-and-ports.md)). What the log says:
   answer to the engine's ping, for 45 s: it went to sleep, out of Wi-Fi
   range, or its battery died. Its UI shows "Connection lost" when it wakes
   and reconnects by itself. "WebSocket closed: no hello" is a client that
-  connected and did not log in within 10 s.
+  connected and did not log in within 10 s. Both come at most once a minute
+  per address.
 - "CITP connection refused: too many open from one address": a console
   holds 8 CITP connections already. "CITP client closed: stalled": a console
   stopped reading what the engine sends, or left half a message, for 30 s;
@@ -136,7 +137,8 @@ silent ([the limits](reference/files-and-ports.md)). What the log says:
   stream frames dropped": a console is not reading as fast as the engine
   sends (a slow link, or a console that stopped reading); the engine skips
   status and stream frames for it, and answers its next requests once it has
-  read what is waiting.
+  read what is waiting; "CITP client caught up" when it reads again. At most
+  one "behind" line a minute per console.
 - "upload cut: no data from the client; partial file removed" (a warning,
   with `seconds` and how much was `received`): an upload sent nothing for
   30 s while the engine was ready to read, so the engine closed it and
@@ -541,19 +543,25 @@ log show --predicate 'subsystem == "org.fanous"' --last 1h
 In show mode the engine writes warnings and errors only, to the file, the
 unified log and the terminal alike, so a quiet log during a show is normal:
 leave show mode when you need the info lines; warnings and errors are always
-there. "show mode entered" and "show mode left" are warnings. So is every
-line that ends a problem logged before it, so each warning or error has its
-end in the log: "… listening" after "… failed; trying again" (at a normal
-start these are info), "sACN multicast joined" after "not joined", `decode
-recovered`, "drawables from the master display back after N missed", "sync
-sending" after "sync not sent", "LTC input running" after a failed input,
-"DMX limits: nothing refused for a minute", and the readiness lines in show
-mode. Also warnings: "CITP client" (a console connects), "CITP client closed:
-stalled", "CITP client behind: …", "WebSocket closed: client silent" and
-"… no hello", the Art-Net hand-overs ("Art-Net control of a universe passed
-to the standby …", "… taken (AcCancelMerge)"), "displays changed" and "no
-bound output: headless compositor". Info lines on this page that are not
-written in show mode: "media open answered after a newer selection,
+there. "show mode entered" and "show mode left" are warnings. So is a line
+that ends a problem logged before it: "… listening" after "… failed; trying
+again" (at a normal start these are info), "sACN multicast joined" after "not
+joined", `decode recovered`, "drawables from the master display back after N
+missed", "sync sending" after "sync not sent", "LTC input running" after a
+failed input, "capture …: <format>" after "capture … could not start",
+"preview encoder ready" after "not ready after 5 s", "CITP client caught up"
+after "CITP client behind", "client caught up; snapshot sent" after "client
+lagging; live patches dropped", "DMX limits: nothing refused for a minute",
+and the readiness lines in show mode. "audio output device not connected"
+has no end line: the readiness item **Audio device connected** turns green
+when the device is back. Also
+warnings: "CITP client" (a console connects) and "WebSocket closed: client
+silent" or "… no hello", each at most once a minute per address, "CITP client
+closed: stalled", the Art-Net hand-overs ("Art-Net control of a universe
+passed to the standby …", "… taken (AcCancelMerge)"), "displays changed",
+and "no bound output: headless compositor" after an output was lost or bound
+before (info at a start without outputs). Info lines on this page that are
+not written in show mode: "media open answered after a newer selection,
 dropped", "OSC/MIDI command held until the engine is ready" and "DMX
 receiving".
 

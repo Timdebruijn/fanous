@@ -348,7 +348,11 @@ public final class StateStore: @unchecked Sendable {
     /// A client's `snapshot` request (a gap, or lagging): clears its lagging flag and sends the snapshot before any
     /// patch with a later revision.
     public func resnapshot(_ client: StateClient, role: Role) {
-        send(to: client, setup: { clients[ObjectIdentifier(client)]?.lagging = false }) { Self.snapshotMessage($0, role: role) }
+        send(to: client, setup: {
+            // the end of "client lagging", whose start is a warning: show mode writes warnings only (B42)
+            if clients[ObjectIdentifier(client)]?.lagging == true { logger.warning("client caught up; snapshot sent") }
+            clients[ObjectIdentifier(client)]?.lagging = false
+        }) { Self.snapshotMessage($0, role: role) }
     }
 
     /// B286: a welcome or snapshot is redacted and encoded off the control queue, from the documents copied in the turn

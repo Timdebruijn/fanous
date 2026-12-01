@@ -165,8 +165,9 @@ public final class PreviewHub: @unchecked Sendable {
             guard on else { return !fallbacks.isEmpty }
             var encoding = all.filter { Self.encodes($0.value) }.map { (key: $0.key, streamer: $0.value) }
             if Self.encodes(canvas) { encoding.append((Key(target: "canvas", width: PreviewSize.defaultClass), canvas)) }
-            func rank(_ e: (key: Key, streamer: PreviewStreamer)) -> (Int, Int, Int) {
-                (e.key.target == canvasTarget(of: e.key.target) ? 1 : 0, e.streamer.subscriberList.count { !$0.jpeg }, e.key.width)
+            // the target last, so equal ranks fall the same way every run
+            func rank(_ e: (key: Key, streamer: PreviewStreamer)) -> (Int, Int, Int, String) {
+                (e.key.target == canvasTarget(of: e.key.target) ? 1 : 0, e.streamer.subscriberList.count { !$0.jpeg }, e.key.width, e.key.target)
             }
             var kept: [String: (key: Key, streamer: PreviewStreamer)] = [:]
             for e in encoding {

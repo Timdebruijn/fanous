@@ -69,3 +69,25 @@ export function otherShape(w: number, h: number, aspect: string): boolean {
   const box = aw / ah;
   return w > 0 && h > 0 && box > 0 && Math.abs(h - w / box) >= 2;
 }
+
+/** H.264 access units (`[u8 key][u64 µs][AVCC]`) of a new stream held while its decoder is being configured (B42): the
+ * engine sends the description and its key frame back to back, and the key frame lands during the config check. Holds
+ * from the first key frame on (a delta before it cannot decode), at most `max`; past that it starts again at the next
+ * key frame. `take` hands them over in order, once the decoder is configured. */
+export class ChunkHold {
+  private held: Uint8Array[] = [];
+  constructor(private readonly max = 30) {}
+
+  push(payload: Uint8Array): void {
+    const key = payload[0] === 1;
+    if (this.held.length >= this.max) this.held = [];
+    if (this.held.length === 0 && !key) return;
+    this.held.push(payload);
+  }
+
+  take(): Uint8Array[] {
+    const held = this.held;
+    this.held = [];
+    return held;
+  }
+}

@@ -141,6 +141,8 @@ public final class OutputCoordinator {
     private var bound: [CGDirectDisplayID: Bound] = [:]
     private var cursorHidden = false
     private var masterDriver: DrawableLoopDriver?
+    /// A master display has paced the compositor since start: going headless after that is an event (B42).
+    private var hadMaster = false
     private var headless: HeadlessDriver?
     private var masterDisplay: CGDirectDisplayID?
     private var lastOrphans: [String] = []
@@ -318,6 +320,7 @@ public final class OutputCoordinator {
                 compositor.outputSet = set
                 if masterDriver == nil {
                     masterDriver = DrawableLoopDriver(layer: window.metalLayer, fps: fps, compositor: compositor)
+                    hadMaster = true
                     masterDisplay = displayID
                     logger.info("clock master", metadata: ["display": "\(display.name)"])
                 }
@@ -338,7 +341,10 @@ public final class OutputCoordinator {
         if masterDriver == nil, headless == nil {
             compositor.outputSet = nil
             headless = HeadlessDriver(fps: fps, compositor: compositor)
-            logger.warning(newMaster == nil ? "no bound output: headless compositor" : "the master display has no screen yet: headless compositor")
+            // a warning when an output was lost or bound before, or a hot-plugged master has no screen yet: it is the story
+            // behind "no drawable" and show mode logs warnings only (B42); info at a start without bound outputs
+            let event = hadMaster || !binding.lost.isEmpty || newMaster != nil
+            logger.log(level: event ? .warning : .info, newMaster == nil ? "no bound output: headless compositor" : "the master display has no screen yet: headless compositor")
         }
         for id in binding.lost {
             let config = outputs.first { $0.id == id }

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Tim de Bruijn
 // Additional terms under GPLv3 §7 apply: see LICENSE-ADDITIONAL-TERMS.md
 import { describe, expect, it, vi } from 'vitest';
-import { classChanged, latestOnly, otherShape, previewClass, wantedWidth } from './preview';
+import { ChunkHold, classChanged, latestOnly, otherShape, previewClass, wantedWidth } from './preview';
 
 const resolveIn = (ms: number, stop: () => void) => new Promise<() => void>((r) => setTimeout(() => r(stop), ms));
 
@@ -75,5 +75,22 @@ describe('otherShape', () => {
     expect(otherShape(0, 0, '16 / 9')).toBe(false);
     expect(otherShape(640, 360, '')).toBe(false);
     expect(otherShape(640, 360, 'auto')).toBe(false);
+  });
+});
+
+describe('ChunkHold', () => {
+  const unit = (key: boolean, n: number) => new Uint8Array([key ? 1 : 0, n]);
+  it('holds from the first key frame on, in order, and hands them over once', () => {
+    const hold = new ChunkHold();
+    hold.push(unit(false, 1));  // a delta before any key frame cannot decode
+    hold.push(unit(true, 2));
+    hold.push(unit(false, 3));
+    expect(hold.take().map((u) => u[1])).toEqual([2, 3]);
+    expect(hold.take()).toEqual([]);
+  });
+  it('past its bound starts again at the next key frame', () => {
+    const hold = new ChunkHold(3);
+    for (const [key, n] of [[true, 1], [false, 2], [false, 3], [false, 4], [true, 5], [false, 6]] as const) hold.push(unit(key, n));
+    expect(hold.take().map((u) => u[1])).toEqual([5, 6]);
   });
 });

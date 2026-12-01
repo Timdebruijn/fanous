@@ -76,8 +76,13 @@ public final class PreviewStreamer: @unchecked Sendable {
     private var creations = 0
     /// Preview queue: the last attempt failed; frames do not retry it, a new H.264 subscriber does.
     private var sessionFailed = false
-    /// Preview queue: a new H.264 subscriber waits for a key frame; the next frame encoded is one (B42).
+    /// Preview queue: a new H.264 subscriber waits for a key frame; the next frame encoded is one, at most one forced
+    /// key frame per `forceKeyEvery` seconds of stream time (a reconnect loop must not make every frame a key frame, B42).
     private var forceKey = false
+    private var lastForcedKey = -Double.infinity
+    static let forceKeyEvery = 0.25
+    /// Preview queue: "preview encoder not ready after 5 s" was logged, so "ready" ends it at warning (B42).
+    private var slowSession = false
     private let uniforms: MTLBuffer
     private let pass = MTLRenderPassDescriptor()
     private var tickCounter = 0
@@ -358,6 +363,7 @@ public final class PreviewStreamer: @unchecked Sendable {
         let size = "\(width)x\(height)"
         queue.asyncAfter(deadline: .now() + 5) { [weak self] in
             guard let self, creating, creations == mine else { return }
+            slowSession = true
             logger.warning("preview encoder not ready after 5 s", metadata: ["size": "\(size)"])
         }
         // the streamer is not captured: a create that never returns pins one thread, not the streamer's buffers
@@ -380,7 +386,8 @@ public final class PreviewStreamer: @unchecked Sendable {
                     // a frame of a released session can deliver after the release and leave its avcC here; this
                     // session's parameter sets may be byte-identical, so without a reset no description would go out
                     avcC = []
-                    logger.info("preview encoder ready", metadata: ["size": "\(size)", "ms": "\(ms)"])
+                    logger.log(level: slowSession ? .warning : .info, "preview encoder ready", metadata: ["size": "\(size)", "ms": "\(ms)"])  // B42
+                    slowSession = false
                 case .success(let made):
                     VTCompressionSessionInvalidate(made)  // its viewers left meanwhile
                 case .failure(let error):
@@ -450,8 +457,12 @@ public final class PreviewStreamer: @unchecked Sendable {
         }
         guard !h264.isEmpty || alwaysEncode, let session = readySession() else { return }
         let pts = CMTime(value: Int64(target * 1_000_000), timescale: 1_000_000)
-        let properties = forceKey ? [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary : nil
-        forceKey = false
+        let force = forceKey && target - lastForcedKey >= Self.forceKeyEvery
+        if force {
+            forceKey = false
+            lastForcedKey = target
+        }
+        let properties = force ? [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary : nil
         let status = VTCompressionSessionEncodeFrame(session, imageBuffer: pixelBuffer, presentationTimeStamp: pts, duration: .invalid, frameProperties: properties, infoFlagsOut: nil) {
             [self] status, _, sampleBuffer in
             guard status == noErr, let sampleBuffer else {

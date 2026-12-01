@@ -79,6 +79,8 @@ public final class CITPServer: @unchecked Sendable {
     /// The longest a session may hold half a message, or wait for its console to take what was sent to it (B269).
     var stallLimit = 30.0
     private var refusals = RefusalLog()
+    /// "CITP client", once a minute per address (B42).
+    private var clientLines = PeerLines()
     private var lastStallCheck = 0.0
     /// Layer status at 4 Hz; the stall check runs with it.
     static let statusInterval = 0.25
@@ -336,7 +338,7 @@ public final class CITPServer: @unchecked Sendable {
             updateTimers()
             let library = providers.library()
             session.send(.serverInformation(serverInformation()), requestIndex: requestIndex)
-            logger.warning("CITP client", metadata: ["peer": "\(session.connection.endpoint)", "msex": "\(version.major).\(version.minor)", "folders": "\(library.folders.count)"])
+            if clientLines.due(session.host) { logger.warning("CITP client", metadata: ["peer": "\(session.connection.endpoint)", "msex": "\(version.major).\(version.minor)", "folders": "\(library.folders.count)"]) }
         case .getElementLibraryInformation(let request):
             let folders = providers.library().msexLibraries.enumerated().filter { request.libraryNumbers.isEmpty || request.libraryNumbers.contains(UInt8($0.offset)) }
             let libraries = folders.map { index, folder in
@@ -429,6 +431,9 @@ public final class CITPServer: @unchecked Sendable {
         private var paused = false
         /// The first drop was logged.
         private var behind = false
+        /// The behind line was logged for the current episode, so its end is logged too; at most once a minute (B42).
+        private var behindLogged = false
+        private var lastBehindLine = -Double.infinity
 
         init(connection: NWConnection, host: String, server: CITPServer) {
             self.connection = connection
@@ -510,9 +515,21 @@ public final class CITPServer: @unchecked Sendable {
                 server?.status.withLock { $0.dropped += 1 }
                 if !behind {
                     behind = true
-                    server?.logger.warning("CITP client behind: layer status and stream frames dropped", metadata: ["peer": "\(label)", "queued": "\(queued)"])
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if now - lastBehindLine >= 60 {
+                        lastBehindLine = now
+                        behindLogged = true
+                        server?.logger.warning("CITP client behind: layer status and stream frames dropped", metadata: ["peer": "\(label)", "queued": "\(queued)"])
+                    }
                 }
                 return
+            }
+            if behind, queued <= Self.maxQueuedBytes {
+                behind = false
+                if behindLogged {
+                    behindLogged = false
+                    server?.logger.warning("CITP client caught up: layer status and stream frames sent again", metadata: ["peer": "\(label)"])
+                }
             }
             let bytes = packet.encoded(version: version ?? .v1_0, requestIndex: requestIndex)
             if pendingSends == 0 { sendProgress = ProcessInfo.processInfo.systemUptime }

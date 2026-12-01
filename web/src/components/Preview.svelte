@@ -4,7 +4,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { previewReady } from '../lib/outputs';
-  import { classChanged, latestOnly, otherShape, wantedWidth } from '../lib/preview';
+  import { ChunkHold, classChanged, latestOnly, otherShape, wantedWidth } from '../lib/preview';
   import { app, subscribePreview } from '../lib/state.svelte';
 
   // Canvas (or output) preview (DESIGN.md §11.3): WebCodecs H.264 when the browser decodes it, JPEG at 5 fps otherwise.
@@ -49,6 +49,8 @@
     const supportsWebCodecs = 'VideoDecoder' in window && 'EncodedVideoChunk' in window;
     let configured = false;
     let sawKey = false;
+    // a new stream's access units while its decoder is configured (B42); null otherwise
+    let holding: ChunkHold | null = null;
     // a subscription refused to JPEG at the encoder limit (B70) is watched until its decoder is configured (B95): 5 s
     // without a drawn frame → JPEG, as when the engine moved it to a new streamer whose VideoToolbox session is slow or
     // fails. Armed by the `sub` reply, re-armed by each frame (again after the engine moves it back to JPEG, B88). A
@@ -125,6 +127,20 @@
       await fallbackToJPEG('no WebCodecs');
       return;
     }
+    // one access unit to the configured decoder, from a key frame on
+    const feed = (payload: Uint8Array) => {
+      if (decoder?.state !== 'configured') return;
+      const key = payload[0] === 1;
+      if (!sawKey && !key) return;
+      sawKey = true;
+      let micros = 0;
+      for (let i = 1; i < 9; i++) micros = micros * 256 + payload[i]!;
+      try {
+        decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: micros, data: payload.subarray(9) }));
+      } catch (error) {
+        void fallbackToJPEG(`decode: ${String(error)}`);
+      }
+    };
     try {
       const sub = await subscribePreview(
         'avc',
@@ -141,28 +157,24 @@
             void drawJPEG(payload);
             return;
           }
-          if (kind !== 1 || decoder?.state !== 'configured' || payload.length < 9) return;
-          const key = payload[0] === 1;
-          if (!sawKey && !key) return;
-          sawKey = true;
-          let micros = 0;
-          for (let i = 1; i < 9; i++) micros = micros * 256 + payload[i]!;
-          try {
-            decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: micros, data: payload.subarray(9) }));
-          } catch (error) {
-            void fallbackToJPEG(`decode: ${String(error)}`);
-          }
+          if (kind !== 1 || payload.length < 9) return;
+          if (holding) holding.push(payload);
+          else feed(payload);
         },
         async (description) => {
-          // a new stream (a move between streams, B42): its frames must not reach the old decoder while the check runs;
-          // the canvas keeps the last picture until the new stream's key frame
+          // a new stream (a move between streams, B42): its frames must not reach the old decoder while the check runs,
+          // so they are held and fed to the new one once it is configured; the canvas keeps the last picture meanwhile
           closeDecoder();
           sawKey = false;
+          holding = new ChunkHold();
           const config: VideoDecoderConfig = { codec: description.codec, description: description.description, optimizeForLatency: true };
           try {
             const support = await VideoDecoder.isConfigSupported(config);
             if (!support.supported) throw new Error('config not supported');
-            if (!run.current()) return;  // paused (or fallen back) while the check ran: no decoder for a stopped stream
+            if (!run.current()) {
+              holding = null;
+              return;  // paused (or fallen back) while the check ran: no decoder for a stopped stream
+            }
             closeDecoder();
             decoder = new VideoDecoder({ output: drawBitmap, error: (e) => void fallbackToJPEG(`decoder: ${e.message}`) });
             decoder.configure(config);
@@ -171,11 +183,16 @@
             mode = 'avc';
             detail = `${description.w}×${description.h} · ${description.fps} fps`;  // a rebuilt stream (new shape) too
             served = { w: description.w, h: description.h, fallback: description.fallback };
-            if (canvas) {
+            // only a new size: setting the width clears the canvas, also to the same value
+            if (canvas && (canvas.width !== description.w || canvas.height !== description.h)) {
               canvas.width = description.w;
               canvas.height = description.h;
             }
+            const held = holding?.take() ?? [];
+            holding = null;
+            for (const payload of held) feed(payload);
           } catch (error) {
+            holding = null;
             void fallbackToJPEG(String(error));
           }
         },

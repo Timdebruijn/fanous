@@ -64,6 +64,8 @@ public final class HTTPSServer: @unchecked Sendable {
     private let open = Mutex<[String: Int]>([:])
     /// Refusals since start, and those since the last log line.
     private let refusals = Mutex((total: 0, log: RefusalLog()))
+    /// "WebSocket closed: …", once a minute per address.
+    let closedLines = Mutex(PeerLines())
     /// Connections refused at the cap since start (`/metrics`).
     public var refusedConnections: Int { refusals.withLock { $0.total } }
     /// Connections open now (tests).
@@ -349,8 +351,10 @@ private final class ClientConnection: @unchecked Sendable {
                 }
                 return
             }
-            // a warning: rare, and the end of a client that the operator sees go "Connection lost" (B42)
-            server.logger.warning("WebSocket closed: \(reason)", metadata: ["peer": "\(remoteAddress)", "seconds": "\(Int(now - max(lastReceived, upgraded)))"])
+            // a warning, the end of a client the operator sees go "Connection lost" (B42); once a minute per address
+            if server.closedLines.withLock({ $0.due(remoteAddress) }) {
+                server.logger.warning("WebSocket closed: \(reason)", metadata: ["peer": "\(remoteAddress)", "seconds": "\(Int(now - max(lastReceived, upgraded)))"])
+            }
         } else {
             guard now - max(lastReceived, lastSent) > (handshakeDone ? limits.request : limits.handshake) else { return }
             if upload != nil {
@@ -529,6 +533,19 @@ extension WebSocketHandshake {
                 HTTPHeader("Connection", "Upgrade"),
                 HTTPHeader("Sec-WebSocket-Accept", acceptKey(for: key)),
             ])
+    }
+}
+
+/// One line a minute per peer address (B42): warnings about clients that come and go, such as a console in a reconnect
+/// loop or iPads going to sleep, stay readable.
+struct PeerLines {
+    private var last: [String: Double] = [:]
+
+    mutating func due(_ peer: String, now: Double = ProcessInfo.processInfo.systemUptime) -> Bool {
+        if last.count > 256 { last = last.filter { now - $0.value < 60 } }
+        guard now - (last[peer] ?? -.infinity) >= 60 else { return false }
+        last[peer] = now
+        return true
     }
 }
 
