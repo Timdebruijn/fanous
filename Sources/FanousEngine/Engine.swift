@@ -98,7 +98,8 @@ public final class Engine: @unchecked Sendable {
         get { timecodeInputs.withLock { $0.mtc } }
         set { timecodeInputs.withLock { $0.mtc = newValue } }
     }
-    private let timecodeInputs = Mutex<(ltc: LTCInput?, mtc: MTCInput?)>((nil, nil))
+    /// `stopped`: set by `stop()` when it takes the inputs to stop them; no input is adopted after that (B360).
+    private let timecodeInputs = Mutex<(ltc: LTCInput?, mtc: MTCInput?, stopped: Bool)>((nil, nil, false))
     private var lastTimecodeSettings = ShowCommands.TimecodeSettings()
     /// Timecode set to LTC (the switch aside), for readiness off the control queue (B137).
     private let ltcInUse = Atomic<Bool>(false)
@@ -1168,7 +1169,7 @@ public final class Engine: @unchecked Sendable {
 
     func timecodeLive() -> JSONValue {  // internal for the B273 test
         let s = timecodeClock.current()
-        let (ltc, mtc) = timecodeInputs.withLock { $0 }
+        let (ltc, mtc) = timecodeInputs.withLock { ($0.ltc, $0.mtc) }
         let mtcStatus = mtc?.status.withLock { $0 }
         return [
             "state": .string(s.state.rawValue), "source": .string(s.source), "value": .string(s.state == .off ? "--:--:--:--" : s.timecode.description),
@@ -1335,12 +1336,23 @@ public final class Engine: @unchecked Sendable {
         case .off: break
         case .ltc:
             let input = LTCInput(clock: timecodeClock, channel: settings.channel, logger: logger) { [weak self] input in self?.reopenLTC(input) }
-            ltc = input
+            guard adopt(ltc: input) else { return }
             Task { _ = await input.start(device: settings.device) }
         case .mtc:
             let input = MTCInput(clock: timecodeClock, logger: logger)
-            mtc = input
+            guard adopt(mtc: input) else { return }
             input.start(source: settings.device)
+        }
+    }
+
+    /// B360: the new input becomes the running one, unless `stop()` has taken the inputs; then it is never started. One
+    /// that `stop()` takes between this and its start does not start either (a stopped input does not open).
+    private func adopt(ltc: LTCInput? = nil, mtc: MTCInput? = nil) -> Bool {
+        timecodeInputs.withLock { inputs in
+            guard !inputs.stopped else { return false }
+            if let ltc { inputs.ltc = ltc }
+            if let mtc { inputs.mtc = mtc }
+            return true
         }
     }
 
@@ -2219,6 +2231,12 @@ public final class Engine: @unchecked Sendable {
         cues?.stop()
         feedQueue.sync {}
         let keepShow = showMode.stop(keepingState: restartPendingFile.map { ShowModeState.takeRestartMarker(at: $0) } ?? false)
+        // B360: under the lock `adopt` takes, so an `applyTimecodeSettings` running on Control meanwhile (not waited for)
+        // either hands its input over here or starts none
+        let (ltc, mtc) = timecodeInputs.withLock { inputs in
+            inputs.stopped = true
+            return (inputs.ltc, inputs.mtc)
+        }
         ltc?.stop()
         mtc?.stop()
         midi?.stop()
