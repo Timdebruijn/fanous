@@ -45,7 +45,10 @@ public final class Engine: @unchecked Sendable {
     private let oscProjectFacts = Mutex((showLock: false, timecodeEnabled: false))
     /// Frames and missed frames per second from the metric totals, sampled once a second (no percentile sort).
     private let oscFrameRate = Mutex((at: 0.0, frames: 0, missed: 0, fps: Float(0), missedLast: Int32(0)))
-    private var render: RenderService?
+    /// Set once in `start`, read from the library's probe thread (`onChange`), HTTP and feed threads that run before
+    /// it is set (B326: ThreadSanitizer reported the write against the library thread's read during start).
+    private let renderBox = Mutex<RenderService?>(nil)
+    private var render: RenderService? { renderBox.withLock { $0 } }
     /// The project's layer count, capped at `ParameterSnapshotSlot.maxLayers`: set at start and on every project change.
     private let projectLayerCount = Atomic<Int>(0)
     /// The render layers the project has (B121): the service holds `ParameterSnapshotSlot.maxLayers` whatever the count,
@@ -151,7 +154,9 @@ public final class Engine: @unchecked Sendable {
     private let stopping = Atomic<Bool>(false)
     private var ingestAPI: IngestAPI?
     private var citp: CITPServer?
-    private var stateServer: StateServer?
+    /// Set once in `start`, read from the CITP and feed queues that run before it is set (B326), as `renderBox`.
+    private let stateServerBox = Mutex<StateServer?>(nil)
+    private var stateServer: StateServer? { stateServerBox.withLock { $0 } }
     private var liveTimer: DispatchSourceTimer?
     private var dmxTimer: DispatchSourceTimer?
     private(set) var autosave: DispatchWorkItem?
@@ -384,7 +389,7 @@ public final class Engine: @unchecked Sendable {
                     canvasSwitch.startFailed(rendering: .init(fps: startLayout.fps, canvases: [startLayout.canvases[0]]), error: "at start: \(error.clientText)")
                 }
             }
-            render = service
+            renderBox.withLock { $0 = service }
             // a microphone grant (Authorize, or System Settings) opens an LTC input that failed for it again (B137)
             service.captureCatalog.onPermissionsChange = { [weak self] before, now in
                 guard before.microphone != .authorized, now.microphone == .authorized else { return }
@@ -495,7 +500,8 @@ public final class Engine: @unchecked Sendable {
                 runReadiness: { [weak self] in self?.runReadiness() }))
         // MIDI control (B36): cue actions run as commands like OSC's; parameter values go straight to the resolvers
         let midi = MIDIInput(dmx: dmx, logger: logger)
-        midi.onCue = { [weak self] in self?.handOver($0, to: store) }
+        // through the DMX store as OSC's: held, like them, until the engine wires its handler at the end of start (B326)
+        midi.onCue = { [dmx] command in dmx.queue.async { dmx.apply(command) } }
         midi.onLearn = { mapping in
             guard let args = try? JSONValue(encoding: mapping) else { return "cannot encode" }
             if case .failure(let error) = store.execute("midi.map.set", args: args, role: .programmer) { return error.message }
@@ -507,11 +513,6 @@ public final class Engine: @unchecked Sendable {
         midi.start()  // on main, the first CoreMIDI call of the process: hot-plug notifications need its run loop
         logger.info("engine start", metadata: ["step": "state server"])
         self.midi = midi
-        // OSC: cue, show and timecode commands (DESIGN.md §15.3); the parameter ones stay on the DMX queue
-        dmx.onCommand = { [weak self] command in
-            guard let self, let store = self.store else { return }
-            self.handOver(command, to: store)
-        }
         showMode.onChange = { [weak self] on in
             guard let self else { return }
             self.ingest?.paused = on  // DESIGN.md §14: ingest paused in show mode
@@ -681,8 +682,17 @@ public final class Engine: @unchecked Sendable {
         }
         self.auth = auth
         self.store = store
+        // OSC: cue, show and timecode commands (DESIGN.md §15.3); the parameter ones stay on the DMX queue. Those that
+        // came since the OSC listener started run now, the last of each kind (B326): only from here is the engine whole
+        // (project change handler, show mode handler and resume, timecode settings)
+        // a held cue command after a held project load runs once the load's revert has (both queues are serial: the load
+        // runs on the command queue and queues its revert on the versions queue first)
+        dmx.wire(onCommand: { [weak self] in self?.handOver($0, to: store) }, afterLoad: { [weak self] command in
+            guard let self else { return }
+            commandQueue.async { self.versionsQueue.async { self.handOver(command, to: store) } }
+        })
         stateServer.onDMXActive = { [weak self] active in self?.setDMXStream(active: active) }
-        self.stateServer = stateServer
+        stateServerBox.withLock { $0 = stateServer }
         logger.info("engine start", metadata: ["step": "feeds"])
         startFeeds()
         oscFacts(from: store.project)

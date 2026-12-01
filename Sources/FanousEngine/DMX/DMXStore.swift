@@ -218,8 +218,71 @@ public final class DMXStore: @unchecked Sendable {
         table.setFilters(named.compactMapValues { $0.subnets(in: list) })
     }
 
-    /// Cue, show and timecode commands from OSC go to the engine (Phase 7); set on the DMX queue's behalf by the engine.
+    /// Cue, show and timecode commands from OSC go to the engine (Phase 7). The engine sets it with `wire`; a test may
+    /// set it directly before the first datagram.
     nonisolated(unsafe) public var onCommand: (@Sendable (OSCCommand) -> Void)?
+    /// B326: commands that came before `wire` (the OSC listener and MIDI are up about a second before the engine can run
+    /// them), with their message and time, run in order by `wire`, held as an operator meant them: GO and BACK as their
+    /// net count (GO +1, BACK −1, at most one press either way, none for a net 0: two GOs pressed because nothing
+    /// happened would skip a cue); otherwise the last of each kind (go-to, show lock, show mode, timecode enable,
+    /// project load). A go-to drops the GO/BACK count held before it (presses after it count from there and run after
+    /// it); a project load drops the cue commands held before it. At most six entries. DMX queue only.
+    private var early: [(command: OSCCommand, message: OSCMessage?, at: TimeInterval)] = []
+    private var presses = 0
+    private var heldLogged = false
+
+    private static func kind(_ command: OSCCommand) -> Int {
+        switch command {
+        case .cueGo, .cueBack: 0
+        case .cueGoto: 1
+        case .showLock: 2
+        case .showMode: 3
+        case .timecodeEnable: 4
+        case .projectLoad: 5
+        case .setParameter, .setMedia, .retrigger: 6  // never held: they go to the resolvers
+        }
+    }
+
+    private func hold(_ command: OSCCommand, _ message: OSCMessage?, at now: TimeInterval) {
+        if !heldLogged {
+            heldLogged = true
+            logger.info("OSC/MIDI command held until the engine is ready", metadata: ["command": "\(command)"])
+        }
+        let kind = Self.kind(command)
+        // a load drops every held cue command, a go-to the held GO/BACK count: presses after it count from there
+        early.removeAll { Self.kind($0.command) == kind || (kind == 5 && Self.kind($0.command) <= 1) || (kind == 1 && Self.kind($0.command) == 0) }
+        switch command {
+        case .cueGo, .cueBack:
+            presses += command == .cueGo ? 1 : -1
+            guard presses != 0 else { return }
+            let net: OSCCommand = presses > 0 ? .cueGo : .cueBack
+            early.append((net, message.map { _ in OSCMessage(net == .cueGo ? "/fanous/cue/go" : "/fanous/cue/back") }, now))
+        case .projectLoad, .cueGoto:
+            presses = 0
+            early.append((command, message, now))
+        default:
+            early.append((command, message, now))
+        }
+    }
+
+    /// Hands cue, show and timecode commands to `handler` from now on, first those that came before it (any thread; it
+    /// is set on the DMX queue, which reads it). A held cue command that came after a held project load goes to
+    /// `afterLoad` instead, which runs it after the load (the engine queues it behind the revert).
+    public func wire(
+        onCommand handler: @escaping @Sendable (OSCCommand) -> Void, afterLoad: (@Sendable (OSCCommand) -> Void)? = nil
+    ) {
+        queue.async { [self] in
+            onCommand = handler
+            var loaded = false
+            for (command, message, at) in early {
+                if let message { log(message, at: at, sweeps: false) }
+                if loaded, Self.kind(command) <= 1 { (afterLoad ?? handler)(command) } else { handler(command) }
+                if case .projectLoad = command { loaded = true }
+            }
+            early = []
+            presses = 0
+        }
+    }
 
     /// `message`: the OSC message the command came from, logged for `live.osc.recent` when the command reaches a
     /// fixture or is handed to the engine (which may still refuse it, as before B176).
@@ -245,7 +308,11 @@ public final class DMXStore: @unchecked Sendable {
             }
         default:
             if onCommand != nil, let message { log(message, at: now, sweeps: false) }
-            if let onCommand { onCommand(command) } else { logger.info("OSC command not wired", metadata: ["command": "\(command)"]) }
+            if let onCommand {
+                onCommand(command)
+            } else {
+                hold(command, message, at: now)
+            }
             return
         }
         // a parameter is a fader: a sweep on one address holds one row; media select and retrigger are single presses

@@ -43,6 +43,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Engine: a DMX packet and the DMX tick allocate nothing on the DMX queue once the universe and its sources are known, HTP merges included (43–45 per packet and 385 per tick before) (B307) (PR #557)
 - Engine: a tick no longer waits on the preview locks a subscribe or unsubscribe holds; it reads subscriber counts and the streamer list it took last (B309 follow-up) (PR #550)
 - Engine: Freeze takes its canvas copy from a spare made ahead instead of making one on the render thread, and a frozen output with nothing to hold draws black, never live (B315) (PR #558)
+- OSC: a cue, show or timecode command that arrives in the second the engine is still starting runs once the engine has wired its handler instead of being dropped; GO and BACK as their net count, MIDI cue actions too (B326) (PR #525)
 - Web: vite 8.3.8 → 8.4.0 (rolldown 1.3.4); same bundle size, smaller source map (PR #505)
 - Engine: a layer's file stays marked until its first frames decode, and while one decode call runs past a second, so a file that stops the engine there twice is listed as unreadable (B440) (PR #522)
 - Engine: at most 8 preview streamers of either codec (the canvas one counted); past it a new target and size shares the nearest stream of its target or its canvas, else is refused with `tooManyStreams` (B301) (PR #520)
