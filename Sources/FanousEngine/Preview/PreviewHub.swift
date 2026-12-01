@@ -180,6 +180,9 @@ public final class PreviewHub: @unchecked Sendable {
                         var moved = sub
                         moved.fallback = choice.canvas  // told in the new streamer's `stream` description (B96)
                         streamer.subscribe(moved)
+                        // ponytail: the streamer it left may go here, and the room that frees reaches only the fallbacks
+                        // after it in this pass; an earlier one waits for the next release. A second pass when this
+                        // `release` shrinks `all`, if a viewer is seen stuck on a fallback with room free
                         release(&all)
                         return false
                     }

@@ -3961,7 +3961,7 @@ server → client   binary frames: [u8 kind][u32 streamId][payload]   kind 1 = H
   (`canvas:<id>`; a layer's canvas, an output's first slice's), else it is
   refused to JPEG on its own streamer: the `sub` reply says `codec: "jpeg"`,
   fps 5, and the browser shows its JPEG frames at once ("JPEG 5 fps · … ·
-  H.264 encoders busy") on that subscription (an `error` reply would leave
+  H.264 encoders busy", since B301 "H.264 streams busy") on that subscription (an `error` reply would leave
   it on "no preview"). The hub remembers these subscribers; when an
   unsubscribe or a closed connection releases an encoder it moves them,
   oldest first and up to the limit, to their own (target, class) on a global
