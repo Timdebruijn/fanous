@@ -58,7 +58,7 @@ public enum OSCAddressMap {
             switch (parts.count, parts[1]) {
             case (2, "go"): return .cueGo
             case (2, "back"): return .cueBack
-            case (2, "goto"): return args.first?.asDouble.flatMap { $0.isFinite ? .cueGoto($0) : nil }
+            case (2, "goto"): return args.first.flatMap(cueNumber).map { .cueGoto($0) }
             case (3, _): return parts[2] == "go" ? Double(parts[1]).flatMap { $0.isFinite ? .cueGoto($0) : nil } : nil
             default: return nil
             }
@@ -80,6 +80,17 @@ public enum OSCAddressMap {
 
     /// `Int(Double)` traps on NaN/inf/huge values, and OSC arrives unauthenticated: non-finite becomes 0, the rest is clamped.
     static func safeInt(_ d: Double) -> Int { d.isFinite ? Int(d.clamped(-1e9, 1e9)) : 0 }
+
+    /// A cue number from an OSC argument: an `f` through its shortest text, so 2.1 sent as Float32 is cue 2.1, not
+    /// 2.0999999046… (B324); every other number as it came. Cue numbers match exactly (`CueList.index(ofNumber:)`).
+    static func cueNumber(_ argument: OSCArgument) -> Double? {
+        let number: Double?
+        switch argument {
+        case .float32(let value): number = Double("\(value)")
+        default: number = argument.asDouble
+        }
+        return number.flatMap { $0.isFinite ? $0 : nil }
+    }
 
     static func parameterCommand(_ fixture: FixtureRef, _ key: String, _ args: [OSCArgument]) -> OSCCommand? {
         guard let spec = ChannelMap.specs(for: fixture.mode).first(where: { $0.id.key == key }),

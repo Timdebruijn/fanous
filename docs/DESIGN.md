@@ -57,7 +57,9 @@ so no offline Metal toolchain is needed to build or run.
 - `fanousd` is registered as a **LaunchAgent** via `SMAppService.agent(plistName:)`
   from the shell's first launch. It runs in the logged-in user's session (a
   LaunchDaemon cannot reach the WindowServer, so it cannot drive displays).
-  `KeepAlive` restarts it within ~1 s after a crash; `RunAtLoad` starts it at
+  `KeepAlive` restarts it after a crash: at once, or 10 s after its last start
+  when it ran less than that (launchd's default `ThrottleInterval`; the plist
+  sets none, not measured here); `RunAtLoad` starts it at
   login. Auto-login is a deployment choice for unattended machines, not a
   requirement: the user starts `Fanous.app` like any app, the app starts the
   agent if it is not running. macOS asks once to allow the agent under
@@ -145,6 +147,23 @@ on every display link. Budgets are measured, not assumed (§13).
   mapping/output state) → outputs back within the boot time of the engine
   (target < 3 s on the reference machine; measured in Phase 8 soak tests).
   Playback positions are not restored; DMX re-establishes state immediately.
+- A stuck engine (B283): a watchdog thread looks every 0.5 s at the frame
+  loop (the compositor's tick count: while a driver runs it ticks at least
+  once a second, a display that gives no drawable included, B275) and at the
+  control queue (a block it posts when the last one ran). The frame loop is
+  watched from its first tick, and not while `OutputCoordinator` stops and
+  starts drivers (`driversChanging`); after that the new drawable loop ticks
+  within one period plus `nextDrawable()`'s 1 s. Time the watchdog did not
+  observe (a look later than one period: a debugger, SIGSTOP, a starved
+  thread; it runs at `.userInteractive`) is moved out of every count, so a
+  pause is no stall and a late look keeps what was seen. A loop that stands
+  still is logged at 2 s and every 10 s after, and once when it moves again.
+  Ending the engine (a prepared line written with `write(2)` to stderr and
+  appended to `fanousd.log`, then `abort()`, so launchd starts it again and a
+  crash report holds every thread's stack) is off unless
+  `settings.json` sets `watchdog.exitAfterSeconds` (5 s or more): ending the
+  engine during a show is the owner's call. Armed from the end of `start()`
+  until `stop()` begins.
 
 ### 2.4 Phase 8 as built (2026-10-24)
 
@@ -192,7 +211,19 @@ on every display link. Budgets are measured, not assumed (§13).
 - Shell: the Engine menu shows "Engine <version> running · service installed"
   (or the approval/not-installed state) when opened, and offers Start,
   Restart and Stop Engine (stop = `SMAppService.unregister`, since a KeepAlive
-  agent only stays down when its registration goes).
+  agent only stays down when its registration goes). At launch and on Start
+  Engine the app registers an installed service afresh (which restarts the
+  engine) only when `/healthz` did not answer within 10 s and `launchctl print`
+  shows no engine process (`state = not running`, or exit 78 whatever the
+  state line; B282) and the engine's `flock` on `engine.lock` is free (the
+  app tries it without waiting and lets go at once). A job it cannot read
+  with the lock free is left alone at launch, with the sheet "Fanous cannot
+  tell whether the engine runs" and the menu "Engine state unknown", and
+  registered afresh on an explicit Start Engine. An engine that runs without
+  answering (a process in the job, or the lock held) is left running: the
+  menu reads "Engine running (pid n) but not answering on port 8443"
+  ("Engine running but not answering on port 8443" without a pid) and a
+  sheet "The engine runs but does not answer" (B183).
 - Bundle: `scripts/bundle.sh` signs with the hardened runtime and
   `scripts/entitlements.plist` (microphone for LTC, camera for capture
   devices), writes the microphone, camera and local-network usage strings and
@@ -830,8 +861,9 @@ three existing modes and their footprints alone.
   status bar. Hold-vs-release is a project setting (per universe, §6.5a). An
   Art-Net standby's packets keep the universe alive (B306), so it is not lost
   while the standby streams and the owner is silent.
-- The server answers `ArtPoll` with `ArtPollReply` (name, IP, port
-  addresses; unicast back to the poller, one reply per Net/Sub-Net group of
+- The server answers `ArtPoll` with `ArtPollReply` (name; IP, BindIp and MAC
+  of the interface whose subnet holds the poller, the longest mask when
+  several do, else the first non-loopback one, B166; port addresses; unicast back to the poller, one reply per Net/Sub-Net group of
   four ports). It sends no sACN universe discovery in v1 as it only
   receives; E1.31 universe discovery packets it receives are ignored (not
   parsed).
@@ -1526,11 +1558,16 @@ route (`{folder: 0, file, syphon: "App/Server"}`) is gone since 2026-11-06:
 screen) is skipped with a warning.
 `Syphon/SyphonCatalog.swift` follows Syphon's directory (an unconnected
 `SyphonInput` for its announce/update/retire notifications, which need the
-main run loop) and gives each new server the lowest free number; a server that goes keeps
+main run loop). Since B343 (owner decision 2026-12-01) a server gets a number only when it
+is picked: `syphon.number {server}` (programmer, refused under show lock and in show mode, not undoable) gives a running server
+listed in `live.syphon.unnumbered` the lowest free number in the project, which the catalog adopts; until then
+no layer, cue or console can select it, since all of them select by number. Numbers a project already has are
+kept. A server that goes keeps
 its number (`running` false), one that returns with
-the same app and server name takes it again, a rename keeps it, past 20 a new
-server gets none (`live.syphon.unnumbered`). Identity while running is the directory's UUID, so two
-servers with one name (two engines' canvases) get a number each and connect
+the same app and server name takes it again, a rename keeps it, past 20 a pick
+is refused. Identity while running is the directory's UUID, so two
+servers with one name (two engines' canvases) that have a number each (from before B343: a second one
+cannot be picked while the first has a number) connect
 to the right one (`SyphonInput.connect(uuid:)`); the engine's own canvas
 server is left out. Since B340 the canvas is announced in the Syphon
 directory only by an engine with the network on; every other server is private
@@ -1570,7 +1607,8 @@ number the value lacks is dropped (so undo, redo and a loaded version free numbe
 too), a running server always keeps its number, an entry on it is dropped and
 written back, a new entry with a running server's name on another number is
 dropped (it would take that server to the lower number at the next restart), and
-a freed number goes at once to a server waiting past the 20.
+a freed number waits for the next pick (B343: `syphon.number`; before, it went at
+once to a server waiting past the 20).
 
 Since B73 step 1b: `Media/LiveCatalog.swift`, `LiveCatalog(.syphon, …)`; the B61/B69 notes above keep the old names as history.
 
@@ -1628,8 +1666,10 @@ by kind so a console operator can tell them apart:
 | 21–28 | whole displays (the Mac's own, a second Mac's HDMI into a capture card is a capture device) | `screens: {"21": {uuid, name}}` |
 | 29–32 | windows of other apps (slides in a window, a lyrics app): later, see below | `windows: {"29": {app, title}}` |
 
-Numbers are given the way Syphon servers get theirs (B61, B69): the lowest
-free number of the range when the engine first sees the device, kept in the
+Numbers are kept the way Syphon servers keep theirs (B61, B69), but given
+without a pick: cameras and displays get the lowest free number of the range
+when the engine first sees the device (a Syphon server only when it is
+picked, B343), kept in the
 project, back by identity (`AVCaptureDevice.uniqueID`, `CGDisplay` UUID)
 after a restart, freed by `capture.forget {file?}` (programmer, undoable,
 refused for a running device and under show lock), `gone` until seen again.
@@ -4161,7 +4201,12 @@ server → client   binary frames: [u8 kind][u32 streamId][payload]   kind 1 = H
   queue (the streamer is made outside the lock, like `attach`'s), in one
   step under the lock: off the fallback, onto the new streamer, whose
   `stream` description and first key frame come with its first frame (as
-  after a rebuild). Measured: description 53 ms after the close, longest gap
+  after a rebuild). Oldest first is checked at that step (B253): a viewer
+  does not move while an older waiting one could, and the walk repeats after
+  a move, so room that appears in the middle of a walk (another release, its
+  own move) goes to the oldest; an older viewer whose streamer cannot be made
+  holds no one back. A new `sub` can still take a free encoder before the
+  walk runs. Measured: description 53 ms after the close, longest gap
   between frames 63 ms. The browser keeps a refused subscription (no JPEG
   re-subscribe while its frames come) and switches to its H.264 decoder when
   that description comes (B86), or re-subscribes as JPEG after 5 s without
@@ -4340,9 +4385,13 @@ arrows (±1 fine, ±10 coarse with Shift, ±0.1 with Alt).
   configuration travels as a `stream` text message (base64 avcC) whenever the
   parameter sets change.
 - Documents: `project` (schema, name, showLock, layerCount, patch, policy,
-  library.root, ui) autosaved to `project.json` 2 s after the last command,
-  and a change not yet saved is written at the start and again at the end of a
-  clean stop (B243; a crash or a kill still loses up to 2 s);
+  library.root, ui) autosaved to `project.json` 2 s after the last command
+  but at most 10 s after the first unsaved one, a failed save kept and tried
+  again 10 s later (B322), and a change not yet saved is written at the start
+  and again at the end of a clean stop (B243; a crash or a kill still loses up
+  to 10 s); just before the last flush the store closes: every later command
+  is refused (`stopping`) and every engine correction dropped, so no change
+  can commit after it (B244);
   `live` (engine, metrics, dmx, layers, ingest, library, clients, security)
   rebuilt at 10 Hz and diffed, so one patch per 100 ms carries only changes.
   Commands are diffed into forward/inverse patches (`StateStore`), which gives
@@ -4381,7 +4430,9 @@ arrows (±1 fine, ±10 coarse with Shift, ±0.1 with Alt).
   library, ingest, the channel map, metrics, `/healthz`, the session and
   login/logout, and it mutates state itself (`POST /api/ingest`, its
   cancel/remove, `PUT /api/upload/…`, `POST /api/library/folder`,
-  `POST /api/library/rescan`, login/logout); REST has no Origin
+  `POST /api/library/rescan`, login/logout). Since B171 the folder, ingest
+  and upload routes are refused under show lock too (409 with the
+  `showLocked` text); cancel, remove and rescan are not. REST has no Origin
   check, so its CSRF protection is the `SameSite=Strict` cookie. The full
   route table with roles is `docs/user/reference/api.md`.
 - The protocol sketch above omits `role` in `hello` (read; default
@@ -5132,7 +5183,7 @@ diffs the map against what each was last sent on a 50 ms tick: per address at
 most 20 messages/s, latest wins, at most 200 messages per subscriber per tick
 (rotating). The tick runs only while a confirmed subscriber or a fixed target
 with a prefix under `/fanous` exists, and only after `Engine.start` finished.
-Every cue go invalidates `/fanous/cue` so it is re-sent unchanged. Output is OSC
+Every cue go, back or go-to that is taken invalidates `/fanous/cue` so it is re-sent unchanged (a refused one sends nothing, B324). Output is OSC
 bundles with timetag 1 (a real timestamp would be delayed by a receiver whose
 clock runs behind) packed under 1 200 bytes. A subscriber whose port is its
 source port, and the fixed target once it sends from that port, are answered on
@@ -5864,7 +5915,9 @@ differs from the text above:
   mixed pair decodes the other's packets (no decode errors) and keeps the
   behaviour of its own version as a slave.
 - `live.sync` carries packet totals (`packetsIn`, `packetsOut`,
-  `packetsDropped` since B123, `decodeErrors`) and the machine id instead of `packetsPerSecond`; the UI
+  `packetsDropped` since B123, `decodeErrors`, `sameIdPackets` since B179: packets with this machine's id from a
+  source port other than this engine's sender, so another Mac with a copied `install-uuid`; discarded, counted and
+  logged once a minute) and the machine id instead of `packetsPerSecond`; the UI
   shows the totals. A master's `name` is shown for masters on this machine only.
 - The two-engine check of §23.5 is manual (`docs/DEVELOPMENT.md`); the bench
   numbers are printed by `SyncCompositorTests`, which asserts no allocation.

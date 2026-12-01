@@ -15,7 +15,7 @@ import Testing
 
 extension ShowCommands.Hooks {
     /// Hooks that do nothing: the commands alone.
-    static let noop = Self(go: {}, back: {}, goto: { _ in }, showMode: { _ in [] }, acknowledge: { _, _ in }, runReadiness: {})
+    static let noop = Self(go: { true }, back: { true }, goto: { _ in true }, showMode: { _ in [] }, acknowledge: { _, _ in }, runReadiness: {})
 }
 
 /// A show mode that persists to `url` from the start, as `Engine.start` sets it.
@@ -83,7 +83,7 @@ struct ShowControlTests {
         let (store, _) = testStore(project: fixed)
         ShowCommands.register(
             on: store,
-            hooks: ShowCommands.Hooks(go: {}, back: {}, goto: { _ in }, showMode: { _ in nil }, acknowledge: { _, _ in }, runReadiness: {}))
+            hooks: ShowCommands.Hooks(go: { true }, back: { true }, goto: { _ in true }, showMode: { _ in nil }, acknowledge: { _, _ in }, runReadiness: {}))
         _ = try store.execute("cue.set", args: ["id": .string(ids[0]), "cue": ["number": 1, "name": "A2"]], role: .programmer).get()
         _ = try store.execute("cue.remove", args: ["id": .string(ids[1])], role: .programmer).get()
         #expect(ShowCommands.cueList(from: store.project).cues.map(\.name) == ["A2", "C", "D"])
@@ -717,7 +717,8 @@ struct ShowControlTests {
         ShowCommands.register(
             on: store,
             hooks: ShowCommands.Hooks(
-                go: { fired.withLock { $0.append("go") } }, back: { fired.withLock { $0.append("back") } }, goto: { number in fired.withLock { $0.append("goto \(number)") } },
+                go: { fired.withLock { $0.append("go") }; return true }, back: { fired.withLock { $0.append("back") }; return true },
+                goto: { number in fired.withLock { $0.append("goto \(number)") }; return true },
                 showMode: { _ in ["power"] }, acknowledge: { id, on in fired.withLock { $0.append("\(on ? "ack" : "unack") \(id)") } }, runReadiness: { fired.withLock { $0.append("run") } }))
         let id = try store.execute(
             "cue.add",
@@ -822,7 +823,11 @@ struct ShowControlTests {
         #expect(running.status.withLock { $0.error } != nil, "the input runs, waiting for its source")
         engine.stop()
         #expect(running.status.withLock { $0.error } == nil, "stop() stopped the running input")
-        try set("/device", "B360 other")  // what opens the input changed after the stop
+        // what opens the input changed after the stop: a command is refused there (B244), so the change reaches the apply
+        // as one committed just before the store closed would
+        var changed = store.project
+        try changed.set("B360 other", at: "/timecode/device")
+        engine.projectChanged(changed)
         #expect(engine.mtc == nil, "an input was started after the stop")
     }
 
@@ -1366,7 +1371,7 @@ struct ShowControlTests {
             }
             engine.showMode.onChange = { [weak self] on in self?.changes.withLock { $0.append(on) } }
             ShowCommands.register(on: store, hooks: ShowCommands.Hooks(
-                go: { [weak self] in self?.gos.add(1, ordering: .relaxed) }, back: {}, goto: { _ in },
+                go: { [weak self] in self?.gos.add(1, ordering: .relaxed); return true }, back: { true }, goto: { _ in true },
                 showMode: { [weak self] in self?.engine.setShowMode($0) }, acknowledge: { _, _ in }, runReadiness: {}))
         }
         func done(sourceLocation: SourceLocation = #_sourceLocation) {
@@ -1605,6 +1610,164 @@ struct ShowControlTests {
         #expect(savedName() == "newer", "an older document landed after the flush")
     }
 
+    /// B244: after `stop()` no project change commits, so none can land after its last flush and be lost at the exit
+    /// that follows. The four ways in, each on its own stopped engine and started after the stop here (in the field each
+    /// needs a command in the same few milliseconds as the stop): a command on a WebSocket or REST connection still open
+    /// (`store.execute`), an OSC/MIDI command already past the `commandsStopped` gate (`runCommand`), an OSC project load
+    /// on the versions queue, and the MIDI map id correction `projectChanged` sends to a global queue. Before, each
+    /// committed (the revision rose with the 2 s save still pending).
+    @Test func noProjectChangeCommitsAfterTheStop() async throws {
+        let lines = HTTPSServerLogTests.Lines()
+        func stopped() throws -> (Engine, StateStore) {
+            let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+            let store = StateStore(project: testProject(layers: 2, outputs: 0), logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
+            engine.store = store
+            store.onProjectChanged = { [engine] in engine.projectChanged($0) }
+            engine.projectFile = tempFile("b244-project", ext: "json")
+            let versions = ProjectVersions(directory: try tempDir("b244-versions"), logger: testLogger)
+            versions.registerCommands(on: store)
+            engine.versions = versions
+            var other = store.project
+            try other.set("other", at: "/name")
+            _ = try versions.save(other, name: "other", automatic: false)
+            engine.stop()
+            return (engine, store)
+        }
+
+        let (websocket, store1) = try stopped()
+        defer { websocket.autosave?.cancel() }
+        if case .success = store1.execute("show.lock", role: .programmer) { Issue.record("a WebSocket command ran after the stop") }
+        #expect(store1.rev == 0, "a WebSocket command committed after the stop")
+
+        let (osc, store2) = try stopped()
+        defer { osc.autosave?.cancel() }
+        osc.runCommand(.showLock(true), on: store2)
+        #expect(store2.rev == 0, "an OSC command already running committed after the stop")
+
+        let (load, store3) = try stopped()
+        defer { load.autosave?.cancel() }
+        load.runCommand(.projectLoad("other"), on: store3)
+        load.versionsQueue.sync {}
+        #expect(store3.rev == 0, "an OSC project load committed after the stop")
+
+        let (midi, store4) = try stopped()
+        defer { midi.autosave?.cancel() }
+        var withMap = store4.project
+        try withMap.set(["map": [["kind": "note", "channel": 1, "number": 60]]], at: "/midi")
+        midi.projectChanged(withMap)  // sends the id correction to a global queue
+        let refused = { @Sendable in lines.all.withLock { $0 }.contains { $0.hasPrefix("project change refused: the engine stopped") && $0.contains("/midi/map") } }
+        #expect(await waitUntil { refused() || store4.rev != 0 }, "the MIDI id correction never ran")
+        #expect(store4.rev == 0, "the MIDI id correction committed after the stop")
+    }
+
+    /// B244 review: a command after `close()` is refused before its `prepare` runs, so no side effect of it (a version
+    /// file, show-mode checks) happens for a command the client is told was not applied.
+    @Test func aClosedStoreRunsNoPrepare() {
+        let store = StateStore(project: [:], logger: testLogger)
+        let prepared = Atomic<Bool>(false)
+        store.register(CommandSpec(name: "project.snapshot", role: .programmer, mutatesConfig: false, undoable: false, summary: "", prepare: { args in
+            prepared.store(true, ordering: .relaxed)
+            return args
+        }) { _, _ in nil })
+        store.close()
+        guard case .failure(let error) = store.execute("project.snapshot", role: .programmer) else {
+            Issue.record("ran after close")
+            return
+        }
+        #expect(error.code == "stopping")
+        let ran = prepared.load(ordering: .relaxed)
+        #expect(!ran, "prepare ran after close")
+    }
+
+    /// B322: a change a second for 30 s (a held fader) is saved while it lasts, at most `autosaveLimit` (10 s) after the
+    /// first unsaved change; the old debounce restarted at every change and saved nothing until the stream stopped. The
+    /// clock is the engine's `uptime`, set by the test; a save that is due runs on the feed queue at once.
+    @Test func aStreamOfChangesIsSavedWhileItLasts() {
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        let file = tempFile("b322-stream", ext: "json")
+        engine.projectFile = file
+        defer { engine.autosave?.cancel() }
+        let clock = Mutex<TimeInterval>(1000)
+        engine.uptime = { clock.withLock { $0 } }
+        let savedName = { (try? JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: file)))?["name"]?.string }
+        engine.projectChanged(["name": "t0", "showLock": false])  // the first save is at once (B240's test)
+        engine.feedQueue.sync {}
+        var saves: [String] = []
+        for t in 1...30 {
+            clock.withLock { $0 = 1000 + TimeInterval(t) }
+            engine.projectChanged(["name": .string("t\(t)"), "showLock": false])
+            engine.feedQueue.sync {}
+            if let name = savedName(), name != (saves.last ?? "t0") { saves.append(name) }
+        }
+        #expect(saves.count >= 2, "a stream of changes was not saved while it lasted: \(saves)")
+        #expect(saves.last.flatMap { Int($0.dropFirst()) }.map { $0 >= 20 } == true, "the last save is over 10 s old: \(saves)")
+    }
+
+    /// B322: a save that fails (its folder is missing: a full disk or an unwritable folder fails the same way) keeps the
+    /// document, and a flush after the folder is back writes it; a newer change replaces it, and the newest is written.
+    /// The old save dropped the document, so the folder coming back wrote nothing until the next change.
+    @Test func aFailedSaveKeepsTheNewestDocument() throws {
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        let folder = tempFile("b322-failed")
+        let file = folder.appending(path: "project.json")
+        engine.projectFile = file
+        defer { engine.autosave?.cancel() }
+        let savedName = { (try? JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: file)))?["name"] }
+        engine.projectChanged(["name": "first", "showLock": false])  // at once, and it fails
+        engine.feedQueue.sync {}
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        engine.flushProjectSave()
+        #expect(savedName() == "first", "the document of the failed save was dropped")
+        try FileManager.default.removeItem(at: folder)
+        engine.projectChanged(["name": "locked", "showLock": true])  // a lock change: at once, and it fails
+        engine.feedQueue.sync {}
+        engine.projectChanged(["name": "newer", "showLock": true])
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        engine.flushProjectSave()
+        #expect(savedName() == "newer", "the newest document was not written")
+    }
+
+    /// B322: a save that keeps failing logs "autosave failed" at the first failure, then at most once a minute with the
+    /// failed saves since the line before, and "autosave works again" at the first save that works; the clock is the
+    /// test's. Before, every failed save logged (every 10 s with the retry: 8,600 lines a day) and nothing said it ended.
+    @Test func aSaveThatKeepsFailingLogsOnceAMinute() throws {
+        let lines = HTTPSServerLogTests.Lines()
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
+        let clock = Mutex<TimeInterval>(1000)
+        engine.uptime = { clock.withLock { $0 } }
+        let folder = tempFile("b322-log")
+        engine.projectFile = folder.appending(path: "project.json")
+        defer { engine.autosave?.cancel() }
+        engine.projectChanged(["name": "first", "showLock": false])  // at once, and it fails
+        engine.feedQueue.sync {}
+        for t in [10.0, 20, 30, 61] {  // the retries, run here by flushes at the test's times
+            clock.withLock { $0 = 1000 + t }
+            engine.flushProjectSave()
+        }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        engine.flushProjectSave()
+        let autosave = lines.all.withLock { $0 }.filter { $0.hasPrefix("autosave") }.map { line in
+            guard let error = line.range(of: " error="), let count = line.range(of: " failedSince=") else { return line }
+            return String(line[..<error.lowerBound] + line[count.lowerBound...])  // the error text is the OS's
+        }
+        #expect(autosave == ["autosave failed failedSince=1", "autosave failed failedSince=4", "autosave works again"])
+    }
+
+    /// B322: a failed save is tried again by itself after `autosaveLimit` (shortened here), without a newer change or a
+    /// flush; the old code never tried it again.
+    @Test func aFailedSaveIsRetried() async throws {
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        engine.autosaveLimit = 0.05
+        let folder = tempFile("b322-retry")
+        let file = folder.appending(path: "project.json")
+        engine.projectFile = file
+        defer { engine.autosave?.cancel() }
+        engine.projectChanged(["name": "first", "showLock": false])  // at once, and it fails
+        engine.feedQueue.sync {}
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        #expect(await waitUntil { FileManager.default.fileExists(atPath: file.path) }, "the failed save was not tried again")
+    }
+
     /// B198: `1, 0, 1` ends on, also when it arrives while an entry runs; a `1` during that entry is dropped (it answers
     /// for it). The store's `show.mode` only records here, so show mode is not really entered.
     @Test func showModeOnOffOnDuringARunningEntryEndsOn() async throws {
@@ -1653,11 +1816,61 @@ struct ShowControlTests {
         }
         let store = StateStore(project: [:], logger: testLogger)
         ShowCommands.register(on: store, hooks: ShowCommands.Hooks(
-            go: {}, back: {}, goto: { _ in }, showMode: { [weak engine] in engine?.setShowMode($0) }, acknowledge: { _, _ in }, runReadiness: {}))
+            go: { true }, back: { true }, goto: { _ in true }, showMode: { [weak engine] in engine?.setShowMode($0) }, acknowledge: { _, _ in }, runReadiness: {}))
         for _ in 0..<40 { engine.runCommand(.showMode(true), on: store) }
         engine.runCommand(.cueGo, on: store)  // accepted: no line
         let refused = lines.all.withLock { $0 }.filter { $0.hasPrefix("OSC/MIDI command refused") }
         #expect(refused == ["OSC/MIDI command refused code=notReady command=/fanous/show/mode 1 reason=readiness: outputs, spotlight"])
+    }
+
+    /// B324: GO past the last cue, BACK before the first and GOTO a number the list lacks fired nothing and answered ok.
+    /// Now they are refused (`notFound`) and queue nothing; one that fires is taken as before.
+    @Test func cueActionsThatWouldFireNothingAreRefused() async throws {
+        let runner = CueRunner(dmx: DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger))
+        defer { runner.stop() }
+        let store = StateStore(project: [:], logger: testLogger)
+        ShowCommands.register(on: store, hooks: ShowCommands.Hooks(
+            go: { runner.go() }, back: { runner.back() }, goto: { runner.goto($0) }, showMode: { _ in nil }, acknowledge: { _, _ in }, runReadiness: {}))
+        func run(_ name: String, _ args: JSONValue = [:]) -> CommandError? {
+            if case .failure(let error) = store.executeUnqueued(name, args: args, role: .operator) { error } else { nil }
+        }
+        // the runner has run everything handed to it: what a GO finds is settled
+        func settled(at current: Double?) async -> Bool {
+            await waitUntil { runner.status.withLock { $0.current == current && $0.count == 2 } && runner.waiting.load(ordering: .relaxed) == 0 }
+        }
+        let cues = [Cue(number: 1, fadeTime: 0), Cue(number: 2.5, fadeTime: 0)]
+        runner.replace(list: CueList(cues: cues))
+        #expect(await settled(at: nil))
+        #expect(run("cue.back") == CommandError("notFound", "no previous cue"), "nothing is current")
+        #expect(run("cue.goto", ["number": 7]) == CommandError("notFound", "no cue 7"))
+        #expect(run("cue.goto", ["number": 2.5]) == nil)
+        #expect(await settled(at: 2.5))
+        #expect(run("cue.go") == CommandError("notFound", "no next cue"), "the last cue is current")
+        #expect(run("cue.back") == nil)
+        #expect(await settled(at: 1))
+        #expect(run("cue.back") == CommandError("notFound", "no previous cue"), "the first cue is current")
+        #expect(run("cue.go") == nil)
+        #expect(await settled(at: 2.5))
+        #expect(run("cue.goto", ["number": 1234567.5]) == CommandError("notFound", "no cue 1234567.5"))
+        // a cue added after the current last one: a GO right behind the list edit is taken, never refused
+        runner.replace(list: CueList(cues: cues + [Cue(number: 3, fadeTime: 0)]))
+        #expect(runner.go())
+        #expect(await waitUntil { runner.status.withLock { $0.current == 3 } })
+    }
+
+    /// B324: a refused OSC `/fanous/project/load` (here: no such version) logged a line per message, outside the
+    /// throttle, and never reached the OSC panel. Now it is throttled and shown like any other refused command.
+    @Test func aRefusedOSCProjectLoadIsThrottledAndShown() {
+        let lines = HTTPSServerLogTests.Lines()
+        let logger = Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) }
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: logger)
+        let store = StateStore(project: [:], logger: testLogger)
+        for _ in 0..<40 { engine.runCommand(.projectLoad("Doors"), on: store) }
+        engine.versionsQueue.sync {}  // every load has been looked up
+        let warnings = lines.all.withLock { $0 }.filter { $0.contains("project") && $0.contains("Doors") }
+        #expect(warnings == ["OSC/MIDI command refused code=notFound command=/fanous/project/load Doors reason=no project version Doors"])
+        #expect(engine.refusedLive()["command"] == "/fanous/project/load Doors" && engine.refusedLive()["code"] == "notFound")
+        #expect(Engine.oscSpelling(.cueGoto(7)) == "/fanous/cue/goto 7" && Engine.oscSpelling(.cueGoto(2.5)) == "/fanous/cue/goto 2.5", "as the guide quotes it")
     }
 
     /// B210: the live document carries the last refused command for the OSC panel. A 40-message burst changes it once

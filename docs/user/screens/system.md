@@ -122,7 +122,7 @@ badge appears when a poll fails.
 | Part | Does |
 |---|---|
 | Machine | This Mac's name and the first 8 characters of its machine id (hover for all of it) |
-| Packets | in · out · decode errors, counting live |
+| Packets | in · out · decode errors, counting live; in red "*n* with this machine id" when another Mac sends with this Mac's id (a copied `install-uuid`: [Multi-server sync](../multi-server.md#when-the-slave-does-not-follow)) |
 | Masters here | The Sync groups this Mac is the Sync master of, with the layer |
 | Conflicts | Sync groups in which another Mac also sends a Sync master; the lower machine id wins |
 | **Interface**, **Port**, **Target**, **Apply** | The settings, saved on this Mac, not in the project; programmer, refused while the show is locked and in show mode. Interface: "any" (the default) or an interface that can broadcast and multicast. Port: 1–65535, 8002 by default, the same on every Mac of the show. Target: `broadcast` (the default) or one address, `10.0.0.12` or `10.0.0.12:8003`. Apply is greyed until something changed |

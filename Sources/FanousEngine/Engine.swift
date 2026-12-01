@@ -175,12 +175,23 @@ public final class Engine: @unchecked Sendable {
     /// never started (a test) removes no marker (B242).
     var restartPendingFile: URL?
     /// B243: the last project document no save has written yet, with its lock state and file. A save takes it out on the
-    /// feed queue, so each document is written at most once and never after a newer one.
-    private let unsavedProject = Mutex<(document: JSONValue, showLock: Bool, file: URL)?>(nil)
+    /// feed queue, so each document is written at most once and never after a newer one. `since`: the uptime of the
+    /// first change it holds (B322).
+    private let unsavedProject = Mutex<(document: JSONValue, showLock: Bool, file: URL, since: TimeInterval)?>(nil)
+    /// B322: the longest a change waits for its save while changes keep coming (each one restarts the 2 s debounce), and
+    /// the wait before a failed save is tried again. Shortened by a test only.
+    var autosaveLimit: TimeInterval = 10
+    /// B322: the uptime clock that limit reads; replaced by a test only.
+    var uptime: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    /// B322: a retry of a failed save is queued; feed queue only, so a disk that keeps failing has one retry at a time.
+    private var saveRetryQueued = false
+    /// B322: when "autosave failed" was last logged and the failed saves since (feed queue only): a disk that keeps
+    /// failing logs once a minute, not at every retry.
+    private var saveFailureLogged: (at: TimeInterval, since: Int)?
     /// B23: project versions; their file work (start, show mode, 10-minute timer, OSC load) runs on `versionsQueue`.
-    private var versions: ProjectVersions?
+    var versions: ProjectVersions?
     private var versionTimer: DispatchSourceTimer?
-    private let versionsQueue = DispatchQueue(label: "org.fanous.versions", qos: .utility)
+    let versionsQueue = DispatchQueue(label: "org.fanous.versions", qos: .utility)
     /// Versions queue only: the last OSC project load, so a repeat of the same version within the window is ignored.
     private var lastOSCLoad: (id: String, at: TimeInterval)?
     static let oscLoadRepeatWindow: TimeInterval = 2
@@ -211,7 +222,7 @@ public final class Engine: @unchecked Sendable {
         let logger = Logger(label: "protocol")
         let store = StateStore(project: [:], logger: logger)
         ProjectDocument.registerCommands(on: store, auth: RoleAuth(settingsURL: nil, shellTokenURL: nil, logger: logger))
-        ShowCommands.register(on: store, hooks: ShowCommands.Hooks(go: {}, back: {}, goto: { _ in }, showMode: { _ in nil }, acknowledge: { _, _ in }, runReadiness: {}))
+        ShowCommands.register(on: store, hooks: ShowCommands.Hooks(go: { true }, back: { true }, goto: { _ in true }, showMode: { _ in nil }, acknowledge: { _, _ in }, runReadiness: {}))
         ControlCommands.register(on: store, hooks: ControlCommands.Hooks(set: { _, _, _ in }, release: { _ in }, keep: { _ in }))
         MIDICommands.register(on: store, learn: { _, _ in })
         ProjectVersions(directory: AppPaths.versionsDirectory, logger: logger).registerCommands(on: store)
@@ -422,6 +433,7 @@ public final class Engine: @unchecked Sendable {
                 Set((self?.liveCatalogs ?? []).flatMap(\.entries).filter(\.running).map(\.file))  // the ranges do not overlap
             },
             liveNow: { [weak self] kind in (self?.liveCatalogs ?? []).first { $0.kind == kind }.map { ProjectDocument.liveValue($0.entries) } },
+            syphonUnnumbered: { [weak self] in self?.render?.syphonCatalog.unnumberedEntries ?? [] },
             authorizeCamera: { [weak self] in
                 let loader = self?.render?.loader, catalog = self?.render?.captureCatalog
                 CaptureInput.requestAccess { _ in
@@ -497,9 +509,8 @@ public final class Engine: @unchecked Sendable {
         ShowCommands.register(
             on: store,
             hooks: ShowCommands.Hooks(
-                // every go re-sends the cue state to OSC subscribers, also when it lands on the same cue
-                go: { cues.go(); oscFeedback?.invalidate(prefix: "/fanous/cue") }, back: { cues.back(); oscFeedback?.invalidate(prefix: "/fanous/cue") },
-                goto: { cues.goto($0); oscFeedback?.invalidate(prefix: "/fanous/cue") },
+                go: { Self.fired(cues.go(), oscFeedback) }, back: { Self.fired(cues.back(), oscFeedback) },
+                goto: { Self.fired(cues.goto($0), oscFeedback) },
                 showMode: { [weak self] on in self?.setShowMode(on) ?? nil },
                 acknowledge: { [weak self] id, on in try self?.acknowledgeReadiness(id, on) },
                 runReadiness: { [weak self] in self?.runReadiness() }))
@@ -554,6 +565,12 @@ public final class Engine: @unchecked Sendable {
         savedShowLock.withLock { $0 = project["showLock"]?.bool ?? false }
         applyTimecodeSettings(ShowCommands.timecodeSettings(from: project))
         store.onProjectChanged = { [weak self] document in self?.projectChanged(document) }
+        // B377: on the feed queue, so it cannot land between two of the timer's publishes in the wrong order; not once
+        // `stop` began (a client joining then would build against stopping parts and correct the project after the last flush)
+        store.refreshLive = { [weak self] in
+            guard let self, !self.commandsStopped.load(ordering: .relaxed) else { return }
+            self.feedQueue.sync { self.publishLive(force: true) }
+        }
         let caps: JSONValue = [
             "schema": .number(Double(StateServer.schema)), "version": .string(FanousVersion.string), "chip": .string(SystemInfo.chipName),
             "maxLayers": 32, "fps": .number(fps),
@@ -572,7 +589,7 @@ public final class Engine: @unchecked Sendable {
                     streamer.freezePool = pool
                     return streamer
                 },
-                shape: { [weak self] target in self?.previewShape(target) })
+                shape: { [weak self] target in self?.previewShape(target) }, logger: logger)
             preview.canvasTexture = { [unowned compositor = render.compositor] id in compositor.tickCanvas(id) }
             // live layer thumbnails (B29): an atlas pass every 250 ms while a `thumbs` subscriber or a CITP layer stream wants them
             // (optional: without it `thumbs` is refused with noPreview and the engine runs on)
@@ -776,14 +793,42 @@ public final class Engine: @unchecked Sendable {
         let server = try HTTPSServer(port: options.port, identity: identity, webRoot: options.webRoot, loopbackOnly: !options.network, logger: logger) {
             routes.handle($0)
         }
-        // large uploads stream to _incoming/ before the route runs (role checked before the body is accepted)
-        server.upload = ({ routes.uploadTarget($0) }, { request, file in ingestAPI.handle(request, uploadedFile: file) })
+        // large uploads stream to _incoming/ before the route runs (role and show lock checked before the body is accepted)
+        server.upload = ({ routes.uploadTarget($0) }, { request, file in routes.uploaded(request, file: file) })
         server.upgradeRoute = { request in stateServer.upgrade(request) }
         if options.network { server.bonjour(name: SystemInfo.hostName) }
         logger.info("engine start", metadata: ["step": "https listener"])
         server.start()
         self.server = server
+        startWatchdog(compositor: render?.compositor, control: store.queue)
         showMode.quietLog()  // a resumed show mode: warnings and errors only from here (B42)
+    }
+
+    /// B283: logs a frame loop or control queue that stopped moving; ends the engine only when settings.json sets
+    /// `watchdog.exitAfterSeconds` (5 s or more). Armed until `stop()` begins, which ends its thread.
+    private func startWatchdog(compositor: Compositor?, control: DispatchQueue) {
+        var exitAfter = MachineSettings.load(from: AppPaths.settingsFile).watchdog?.exitAfterSeconds  // RoleAuth logs the file's problems
+        if let seconds = exitAfter, !(seconds >= 5 && seconds.isFinite) {
+            logger.warning("settings.json: watchdog.exitAfterSeconds below 5 s ignored; the watchdog only logs", metadata: ["value": "\(seconds)"])
+            exitAfter = nil
+        }
+        var loops: [(name: String, beat: () -> UInt64?)] = [("control queue", Watchdog.beat(of: control))]
+        // While a driver runs it ticks at least once a second, also with no bound output (headless) and on a display that
+        // gives no drawable (B275), so a still tick count is a stuck loop. Not watched before the first tick (the drivers
+        // start after `start()` returns) nor while the coordinator stops and starts them; after that the new drawable
+        // loop's first tick comes within one period plus `nextDrawable()`'s 1 s, under the 2 s warning.
+        if let compositor {
+            loops.insert(
+                ("frame loop", {
+                    let ticks = compositor.ticks.load(ordering: .relaxed)
+                    return ticks == 0 || compositor.driversChanging.load(ordering: .relaxed) > 0 ? nil : UInt64(truncatingIfNeeded: ticks)
+                }), at: 0)
+        }
+        Watchdog(
+            loops: loops, exitAfter: exitAfter, armed: { [weak self] in self?.commandsStopped.load(ordering: .relaxed) == false }, logger: logger,
+            logFile: AppPaths.logs.appending(path: "fanousd.log")
+        ).start()
+        logger.info("watchdog", metadata: ["exitAfter": "\(exitAfter.map { "\($0) s" } ?? "off")"])
     }
 
     /// An output's pixels: its region, else its display's size, else 1920×1080 (the UI's `outputSize`).
@@ -878,13 +923,14 @@ public final class Engine: @unchecked Sendable {
     private func startSync(compositor: Compositor) {
         let settings = MachineSettings.load(from: AppPaths.settingsFile).sync ?? SyncSettings()  // RoleAuth logs its problems
         let machine = UUID(uuidString: Self.installUUID()) ?? UUID()
-        let receiver = SyncReceiver(machine: machine, logger: logger)
+        // the sender first: its port is bound in init, so the receiver knows its own echo from the first packet (B179)
+        let sender = SyncSender(machine: machine, settings: settings, network: options.network, logger: logger)
+        let receiver = SyncReceiver(machine: machine, ownPort: sender.sourcePort, logger: logger)
         do {
             try startReceiving(receiver, settings)
         } catch {
             logger.error("sync port in use; not receiving sync packets", metadata: ["port": "\(settings.port)", "error": "\(error)"])
         }
-        let sender = SyncSender(machine: machine, settings: settings, network: options.network, logger: logger)
         sender.start()
         compositor.sync = (receiver, sender)
         syncReceiver = receiver
@@ -957,7 +1003,8 @@ public final class Engine: @unchecked Sendable {
     private func syncCounters() -> (json: [String: JSONValue], text: String)? {
         guard let receiver = syncReceiver, let sender = syncSender else { return nil }
         let (i, o, d, e) = (receiver.packetsIn.load(ordering: .relaxed), sender.packetsOut.load(ordering: .relaxed), sender.packetsDropped.load(ordering: .relaxed), receiver.decodeErrors.load(ordering: .relaxed))
-        return (["packetsIn": .number(Double(i)), "packetsOut": .number(Double(o)), "packetsDropped": .number(Double(d)), "decodeErrors": .number(Double(e))], "sync: packets in \(i)  out \(o)  dropped \(d)  decode errors \(e)")
+        let same = receiver.sameIdPackets.load(ordering: .relaxed)
+        return (["packetsIn": .number(Double(i)), "packetsOut": .number(Double(o)), "packetsDropped": .number(Double(d)), "decodeErrors": .number(Double(e)), "sameIdPackets": .number(Double(same))], "sync: packets in \(i)  out \(o)  dropped \(d)  decode errors \(e)  same id \(same)")
     }
 
     /// B198: the DMX and MIDI queues hand a command over and go on; it runs on `commandQueue` after the ones before it,
@@ -1004,25 +1051,27 @@ public final class Engine: @unchecked Sendable {
         case .timecodeEnable(let on): name = "timecode.enable"; result = store.execute(name, args: ["on": .bool(on)], role: .operator)
         case .projectLoad(let key):
             // B35: a named version (or a version id); off the DMX and feed queues, the lookup reads the versions directory
-            let logger = logger
             versionsQueue.async { [weak self] in
                 guard let self else { return }
+                // B324: a refusal goes through the throttle and the OSC panel like any other command's
                 guard let id = self.versions?.resolve(key) else {
-                    logger.warning("OSC project load: no such version", metadata: ["version": "\(key)"])
+                    self.report(command, name: "project.load", .failure(CommandError("notFound", "no project version \(key)")))
                     return
                 }
                 // a console repeating the message (or a bundle sent twice) loads once
                 let now = ProcessInfo.processInfo.systemUptime
                 if let last = self.lastOSCLoad, last.id == id, now - last.at < Self.oscLoadRepeatWindow { return }
                 self.lastOSCLoad = (id, now)
-                if case .failure(let error) = store.execute("project.revert", args: ["id": .string(id)], role: .programmer) {
-                    logger.warning("OSC project load refused", metadata: ["version": "\(key)", "code": "\(error.code)", "reason": "\(error.message)"])
-                }
+                self.report(command, name: "project.load", store.execute("project.revert", args: ["id": .string(id)], role: .programmer))
             }
             return
         default: return
         }
-        // B193: nothing else says why a listed command did nothing; the throttle keeps a 40 Hz repeat to a line per window
+        report(command, name: name, result)
+    }
+
+    /// B193: nothing else says why a listed command did nothing; the throttle keeps a 40 Hz repeat to a line per window.
+    private func report(_ command: OSCCommand, name: String, _ result: Result<CommandResult, CommandError>) {
         guard case .failure(let error) = result else {
             refusals.withLock { $0.accepted(name) }  // B210: accepted now, so a next refusal of it is a new one
             return
@@ -1054,16 +1103,23 @@ public final class Engine: @unchecked Sendable {
         return ["command": .string(r.command), "code": .string(r.code), "reason": .string(r.reason), "at": .number(r.at)]
     }
 
+    /// A cue action the runner queued re-sends the cue state to OSC subscribers, also when it lands on the same cue.
+    private static func fired(_ queued: Bool, _ feedback: OSCFeedbackServer?) -> Bool {
+        if queued { feedback?.invalidate(prefix: "/fanous/cue") }
+        return queued
+    }
+
     /// A show-control command as its OSC message, for the log (MIDI cue actions map to the same commands).
     static func oscSpelling(_ command: OSCCommand) -> String {
         let p = OSCAddressMap.prefix
         switch command {
         case .cueGo: return "\(p)/cue/go"
         case .cueBack: return "\(p)/cue/back"
-        case .cueGoto(let n): return "\(p)/cue/goto \(n)"
+        case .cueGoto(let n): return "\(p)/cue/goto \(CueList.text(n))"
         case .showLock(let on): return "\(p)/show/lock \(on ? 1 : 0)"
         case .showMode(let on): return "\(p)/show/mode \(on ? 1 : 0)"
         case .timecodeEnable(let on): return "\(p)/timecode/enable \(on ? 1 : 0)"
+        case .projectLoad(let key): return "\(p)/project/load \(key)"
         default: return "\(command)"
         }
     }
@@ -1762,7 +1818,8 @@ public final class Engine: @unchecked Sendable {
         return true
     }
 
-    /// Control queue: re-applies the patch when it changed and schedules the autosave (2 s after the last change).
+    /// Control queue: re-applies the patch when it changed and schedules the autosave (2 s after the last change, at most
+    /// `autosaveLimit` after the first unsaved one).
     /// Internal: a test starts a library root switch with it (B200).
     func projectChanged(_ document: JSONValue) {
         oscFacts(from: document)
@@ -1860,28 +1917,63 @@ public final class Engine: @unchecked Sendable {
         autosave?.cancel()
         guard let projectFile else { return }  // never started: no file to write (B240)
         let showLock = document["showLock"]?.bool ?? false
-        unsavedProject.withLock { $0 = (document, showLock, projectFile) }
+        let now = uptime()
+        let since = unsavedProject.withLock { unsaved in
+            let since = unsaved?.since ?? now
+            unsaved = (document, showLock, projectFile, since)
+            return since
+        }
         let work = DispatchWorkItem { [weak self] in self?.saveUnsavedProject() }
         autosave = work
+        // 2 s after the last change, but no later than `autosaveLimit` after the first unsaved one, so a stream of changes
+        // (a held fader, a mapping drag) is saved too (B322)
+        let delay = min(2, since + autosaveLimit - now)
         // a crash must not unlock a locked show: a lock change is written now, on the same serial queue as the
         // debounced saves, so an older document cannot land after it
-        if showLock != savedShowLock.withLock({ $0 }) {
+        if showLock != savedShowLock.withLock({ $0 }) || delay <= 0 {
             feedQueue.async(execute: work)
         } else {
-            feedQueue.asyncAfter(deadline: .now() + 2, execute: work)
+            feedQueue.asyncAfter(deadline: .now() + delay, execute: work)
         }
     }
 
     /// Feed queue: writes the project document no save has written yet, if there is one (B243).
     private func saveUnsavedProject() {
-        guard let (document, showLock, file) = unsavedProject.withLock({ unsaved in
+        guard let (document, showLock, file, _) = unsavedProject.withLock({ unsaved in
             defer { unsaved = nil }
             return unsaved
         }) else { return }
         do {
             try ProjectDocument.save(document, to: file)
             savedShowLock.withLock { $0 = showLock }
-        } catch { logger.error("autosave failed", metadata: ["error": "\(error)"]) }
+            if saveFailureLogged != nil {
+                saveFailureLogged = nil
+                logger.notice("autosave works again")
+            }
+        } catch {
+            let now = uptime()
+            if let logged = saveFailureLogged, now - logged.at < 60 {
+                saveFailureLogged = (logged.at, logged.since + 1)
+            } else {
+                // the first failure, then once a minute with the failed saves since the line before
+                logger.error("autosave failed", metadata: ["error": "\(error)", "failedSince": "\(saveFailureLogged.map { $0.since + 1 } ?? 1)"])
+                saveFailureLogged = (now, 0)
+            }
+            // B322: kept for a retry unless a newer change came in meanwhile (its own save writes that one); its limit
+            // counts from now, so a full disk is tried every `autosaveLimit`, not at every change
+            let kept = unsavedProject.withLock { unsaved in
+                guard unsaved == nil else { return false }
+                unsaved = (document, showLock, file, now)
+                return true
+            }
+            if kept, !saveRetryQueued {
+                saveRetryQueued = true
+                feedQueue.asyncAfter(deadline: .now() + autosaveLimit) { [weak self] in
+                    self?.saveRetryQueued = false
+                    self?.saveUnsavedProject()
+                }
+            }
+        }
     }
 
     /// B243: writes the change the 2 s autosave has not written yet now, after any save in flight; the debounced save
@@ -2030,14 +2122,15 @@ public final class Engine: @unchecked Sendable {
         ]
     }
 
-    private func publishLive() {
+    /// `force`: also while no client is connected (`StateStore.refreshLive`, B377).
+    private func publishLive(force: Bool = false) {
         guard let dmx, let store, let auth, let ingest, let library else { return }
         // before the client check: a headless show driven by a console records its Syphon numbers too (B69)
         for catalog in liveCatalogs {
             Self.recordLiveNumbers(catalog, into: store, applied: liveInProject.withLock { $0[catalog.kind] } ?? [:])
         }
-        // nobody to tell; a client that connects gets the full live document in its welcome and a fresh one within 100 ms
-        guard store.clientCount > 0 else { return }
+        // nobody to tell; a client that connects first refreshes it for its welcome (`StateStore.refreshLive`)
+        guard force || store.clientCount > 0 else { return }
         let facts = currentHostFacts()
         let summary = metrics.summary(seconds: 1, now: CACurrentMediaTime())
         let snapshot = library.snapshot
@@ -2298,12 +2391,11 @@ public final class Engine: @unchecked Sendable {
         osc?.stop()
         oscFeedback?.stop()
         dmx?.stop()
-        // B243: the last flush, once the live feed, the library queue, the listener and queued OSC/MIDI commands change the
-        // project no more; the control-queue turn lets a change being committed finish first, so its document is the one
-        // written. Not covered (B244): a command on a WebSocket or REST connection still open (`server.stop()` cancels the
-        // listener only), a command already running (B198), an OSC project load on the versions queue and the MIDI map id
-        // correction, when they commit after this turn
-        store?.queue.sync {}
+        // B243: the last flush. B244: the store is closed first, so nothing commits after it: a command on a WebSocket or
+        // REST connection still open (`server.stop()` cancels the listener only), an OSC/MIDI command already running
+        // (B198), an OSC project load on the versions queue and the MIDI map id correction are refused from here. A change
+        // being committed finishes first, so its document is the one written.
+        store?.close()
         flushProjectSave()
         logger.info("fanousd stopped")
     }

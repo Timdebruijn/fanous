@@ -582,7 +582,8 @@ public enum ProjectDocument {
     /// `applySync`: restarts the sync sender and receiver with saved settings; throws when the port cannot be bound.
     /// `liveRunning`: the numbers of the live inputs running now, of every catalog (B69: only the others can be
     /// forgotten). `liveNow`: a catalog's numbering as it would be written back (`liveValue`), nil without one; a
-    /// renumber is refused while the project lags behind it (B137). `authorizeCamera`, `authorizeScreen`, `authorizeMicrophone`: ask for the camera permission, screen
+    /// renumber is refused while the project lags behind it (B137). `syphonUnnumbered`: the running Syphon servers without
+    /// a number (`syphon.number`, B343). `authorizeCamera`, `authorizeScreen`, `authorizeMicrophone`: ask for the camera permission, screen
     /// recording or the microphone permission LTC needs (`capture.authorize`).
     /// `displayModes`: the current mode of each connected display by UUID (a wall output's pixel size, §9.9).
     /// `showPreset`: the Compare lease of `output.show` (output ids, preset number; 0 ends it), kept on the DMX queue.
@@ -595,6 +596,7 @@ public enum ProjectDocument {
         applyAudio: @escaping @Sendable (_ audio: AudioOutputSettings, _ deviceNamed: Bool) -> Void = { _, _ in },
         liveRunning: @escaping @Sendable () -> Set<Int> = { [] },
         liveNow: @escaping @Sendable (LiveCatalog.Kind) -> JSONValue? = { _ in nil },
+        syphonUnnumbered: @escaping @Sendable () -> [LiveCatalog.Entry] = { [] },
         authorizeCamera: @escaping @Sendable () -> Void = {},
         authorizeScreen: @escaping @Sendable () -> Void = {},
         authorizeMicrophone: @escaping @Sendable () -> Void = {},
@@ -797,6 +799,34 @@ public enum ProjectDocument {
                     return nil
                 })
         }
+        // B343: a Syphon server gets a number only when it is picked. Not undoable: the catalog keeps a running server's
+        // number whatever the project says (`LiveCatalog.adopt`), so an undo would only be written back; Forget frees the
+        // number once the server stops. Refused in show mode as a renumber is: a layer or console cue parked on the free
+        // number would go live on the output at the press (until the owner decides otherwise, B546).
+        store.register(
+            CommandSpec(
+                name: "syphon.number", role: .programmer, undoable: false,
+                summary: "Give a running Syphon server that has no number the lowest free one (folder 0, 150–169); `server` as `live.syphon.unnumbered` names it. A console selects a server by number, so one nobody numbered cannot be selected. Refused in show mode.",
+                argsType: "{ server: string }"
+            ) { project, args in
+                guard let label = args["server"]?.string else { throw CommandError.invalidArgs("args: { server }") }
+                guard !showModeOn() else { throw CommandError("showMode", "numbers are not changed in show mode; leave show mode first") }
+                let numbers = liveNumbers(.syphon, from: project)
+                // also a second server with the same app and name (two engines' canvases): the catalog could not tell them
+                // apart and would drop the new number again (`LiveCatalog.adopt`)
+                if let numbered = numbers.first(where: { $0.label == label }) { throw CommandError.invalidArgs("Syphon server \(label) is number \(numbered.file) already") }
+                guard let server = syphonUnnumbered().first(where: { $0.label == label }) else {
+                    throw CommandError.invalidArgs("no running Syphon server \(label) without a number")
+                }
+                // the catalog's numbers too: after an undo or a loaded version, before the write-back, the project can lack a
+                // running server's number, which is not free (as `syphon.renumber`'s liveChanged guard)
+                let held = liveNow(.syphon).map { liveNumbers(.syphon, from: ["syphon": $0]) } ?? []
+                guard let file = LiveCatalog.picking(server, in: numbers + held)?.last?.file else {
+                    throw CommandError.invalidArgs("all 20 Syphon numbers (150–169) are taken; forget a server that is not running first")
+                }
+                try project.set(liveValue(numbers + [LiveCatalog.Entry(kind: .syphon, file: file, source: server.source, name: server.name)]), at: "/syphon")
+                return .number(Double(file))
+            })
         store.register(
             CommandSpec(
                 name: "capture.authorize", role: .programmer, undoable: false,

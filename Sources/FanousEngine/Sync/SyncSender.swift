@@ -84,6 +84,12 @@ final class SyncSender: @unchecked Sendable {
     let packetsOut = Atomic<Int>(0)
     /// Packets the non-blocking socket could not take at once (B123).
     let packetsDropped = Atomic<Int>(0)
+    /// The local port every packet leaves from, bound in `init` so the receiver knows it before the first packet (B179):
+    /// it tells its own broadcast echo by it. 0: the socket could not be made or bound, and nothing is sent.
+    let sourcePort: UInt16
+    /// Non-blocking (B123), SO_BROADCAST, bound to 0.0.0.0:`sourcePort`; -1 when that failed. Closed in `deinit` (the
+    /// sender thread holds the sender until it ends).
+    private let fd: Int32
     private let network: Bool
     private let logger: Logger
     private let running = Atomic<Bool>(false)
@@ -98,15 +104,36 @@ final class SyncSender: @unchecked Sendable {
         self.network = network
         self.logger = logger
         slots = TripleBuffer { SyncSlot(machine: machine) }
+        (fd, sourcePort) = Self.boundSocket()
+        if fd < 0 { logger.error("sync socket failed; not sending", metadata: ["errno": "\(errno)"]) }
     }
 
-    /// Once; a second call does nothing (the slot has one reader).
-    func start() {
-        guard running.compareExchange(expected: false, desired: true, ordering: .relaxed).exchanged else { return }
-        let fd = UDPSend.socket()  // non-blocking (B123)
-        guard fd >= 0 else { return logger.error("sync socket failed; not sending", metadata: ["errno": "\(errno)"]) }
+    deinit { if fd >= 0 { close(fd) } }
+
+    /// The sending socket on the port the first send would have picked, taken now (B179); (-1, 0) on failure, errno set.
+    private static func boundSocket() -> (Int32, UInt16) {
+        let fd = UDPSend.socket()
+        guard fd >= 0 else { return (-1, 0) }
         var on: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &on, socklen_t(MemoryLayout<Int32>.size))
+        var any = sockaddr_in()
+        any.sin_family = sa_family_t(AF_INET)
+        let bound = withUnsafePointer(to: &any) { p in
+            p.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        guard bound == 0, let port = UDPSend.localPort(fd), port != 0 else {
+            let error = errno
+            close(fd)
+            errno = error
+            return (-1, 0)
+        }
+        return (fd, port)
+    }
+
+    /// Once; a second call does nothing (the slot has one reader). Without a socket (`init` logged why) nothing is sent.
+    func start() {
+        guard fd >= 0, running.compareExchange(expected: false, desired: true, ordering: .relaxed).exchanged else { return }
+        let fd = self.fd
         let thread = Thread { [self] in loop(fd) }
         thread.name = "org.fanous.sync.send"
         thread.qualityOfService = .userInteractive
@@ -126,7 +153,6 @@ final class SyncSender: @unchecked Sendable {
     }
 
     private func loop(_ fd: Int32) {
-        defer { close(fd) }
         var buffer: [UInt8] = []
         buffer.reserveCapacity(SyncPacket.maxSize)
         var lastTick: UInt32?

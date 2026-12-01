@@ -30,7 +30,7 @@ Everything below is in `~/Library/Application Support/Fanous/` (mode 0700).
 |---|---|---|
 | `project.json` | The project: patch, layer count, Who controls, canvases, outputs, walls, presets, cues, timecode and MIDI settings, universe settings | Saved 2 s after the last change, and at once when the engine stops normally (Stop Engine, Stop Engine and Quit, Restart Engine, logout); after a crash, a force quit or a power cut the last 2 s of changes can be lost. A show-lock change is written at once. A file that does not read as a project is copied to `project.json.unreadable-<time>` and the engine runs the newest version in `versions/` that can be restored, saved over `project.json`; without space for the copy the kept name is a hard link, the same file as `project.json` until a save succeeds (do not edit `project.json` in place until then). When that save fails the damaged file stays `project.json` until a later save succeeds, and a start before that falls back again. With no such version the file is moved to that name and the engine starts with the standard patch. When the file cannot be kept aside at all, the engine saves no change to `project.json` (versions are still made). `project.json.notice` holds the readiness text until the item Project file read at start is acknowledged, also after a repair by hand ([troubleshooting](../troubleshooting.md#the-project-is-gone-after-a-restart)). A MIDI map entry written by hand without an id, and a cue without a UUID id or with one an earlier cue already has, gets an id when the project loads; the file has it from the next save on. A number in a readable file that no command would accept stays in the file; the engine ignores it where it would be used (a patch address where the fixture does not fit in the universe maps nothing, a trigger hour past 2147483647 never fires) or the command that meets it refuses |
 | `versions/<time>-<name>.json` | Project versions | Automatic at every engine start (not at a start that fell back to a version), on entering show mode, every 10 minutes after a change (only when the project differs from the newest version) and before a revert; the newest 50 automatic ones are kept. Named versions never expire. See System › Project versions |
-| `settings.json` | Machine settings (mode 0600) | `passwords` (hashed, per role), `sync` (interface, port, target), `oscFeedback` (fixed OSC target), `audio` (`device`: the output device's UID, absent or null for the system default; `offsetMs`: sound against picture, −200 to +200 ms, positive plays the sound later, for a projector or LED processor that delays the picture; both set on Outputs › Audio, or read at start). Unknown fields are kept. The engine rewrites it; see the hand-edit rule below |
+| `settings.json` | Machine settings (mode 0600) | `passwords` (hashed, per role), `sync` (interface, port, target), `oscFeedback` (fixed OSC target), `audio` (`device`: the output device's UID, absent or null for the system default; `offsetMs`: sound against picture, −200 to +200 ms, positive plays the sound later, for a projector or LED processor that delays the picture; both set on Outputs › Audio, or read at start), `watchdog` (`exitAfterSeconds`: see below). Unknown fields are kept. The engine rewrites it; see the hand-edit rule below |
 | `shell-token` | The app window's programmer token (mode 0600) | 64 hex characters, made at first start. The app opens the UI with it, so the window is always programmer |
 | `install-uuid` | This install's identity | The CITP server id and the sync machine id |
 | `engine.lock` | One engine per user | Holds the engine's pid; a second `fanousd` refuses to start |
@@ -59,9 +59,32 @@ use until the next start, which would leave every role open. A hand edit of
 {
   "passwords": { "programmer": { "salt": "…", "hash": "…", "iterations": 600000 } },
   "sync": { "interface": "any", "port": 8002, "target": "broadcast" },
-  "oscFeedback": { "host": "192.168.1.20", "port": 9000, "prefix": "/fanous/cue" }
+  "oscFeedback": { "host": "192.168.1.20", "port": 9000, "prefix": "/fanous/cue" },
+  "watchdog": { "exitAfterSeconds": 30 }
 }
 ```
+
+**The watchdog.** While the engine runs it logs a warning when its frame
+loop or its control queue has not moved for 2 seconds, again every 10
+seconds while it stays stuck, and once when it moves again ([the picture is
+frozen](../troubleshooting.md#the-picture-is-frozen)). The frame loop is
+watched from its first frame on, and not while outputs are rebound or the
+canvases change. It does nothing else unless `watchdog.exitAfterSeconds` is
+set (read at start; values under 5 are ignored with a warning in the log):
+then a loop stuck that long ends the engine, like a crash. The log then
+ends with the warnings and the line `fanousd watchdog: the frame loop has
+not moved for 30 s: abort` (or `the control queue`, and your number; this
+line has no time stamp), and macOS keeps a crash report of `fanousd` in
+`~/Library/Logs/DiagnosticReports`. It loses what a
+crash loses: changes made in the last 2 seconds before the autosave,
+playback positions (clips start from their first frame, except layers that
+chase timecode) and the iPad logins; show mode comes back on. macOS starts
+the engine again at once, or 10 seconds after its last start if it had run
+for less than that. A long but healthy hold of the control queue counts as
+a stall too: loading a big project or restoring a version holds it, and the
+warning lines during such a load show how long. Set the bound well above
+the longest of those on your machine; 30 seconds or more, since a stall
+shorter than that is better waited out than turned into a restart.
 
 **Backing up a show.** Copy `project.json`, `versions/` and `settings.json`
 (passwords, sync, OSC feedback and the audio offset), and the library: the project and the

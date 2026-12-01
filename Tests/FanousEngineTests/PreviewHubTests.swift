@@ -740,6 +740,68 @@ import Testing
         #expect(!lone.jpeg && lone.streamer !== hub.canvas && lone.streamer.width == 1280)
     }
 
+    /// B253: an encoder released while a rebalance walks goes to the oldest waiting viewer, not to a younger one the walk
+    /// reaches after the release. Driven step by step: the rebalances run when the test says, and b leaves right after the
+    /// walk found f blocked and before it reached g.
+    @Test func aReleaseDuringAWalkGoesToTheOldestFallback() throws {
+        let r = try LimitRig(), rig = r.rig, hub = rig.hub
+        let pending = Mutex<[@Sendable () -> Void]>([])
+        hub.schedule = { work in pending.withLock { $0.append(work) } }
+        let (a, b, c, d) = (rig.connection(), rig.connection(), rig.connection(), rig.connection())
+        let (e, f, g) = (rig.connection(), rig.connection(), rig.connection())
+        #expect(rig.streamer("canvas", width: nil, a) === hub.canvas)
+        let output1 = try #require(rig.streamer("output:1", width: 640, b))
+        _ = try #require(rig.streamer("output:2", width: 640, c))
+        _ = try #require(rig.streamer("canvas:2", width: 640, d))
+        #expect(rig.streamer("output:1", width: 320, e) === output1, "fallback: output:1 at 640")
+        #expect(rig.streamer("output:4", width: 960, f) === hub.canvas, "fallback: canvas 1")
+        let refused = try #require(rig.served("canvas:3", width: 640, g))
+        #expect(refused.jpeg)
+
+        hub.remove(connection: c)  // rebalance A: e gets output:1 at 320, f finds the limit again
+        hub.stepped = { sub in
+            guard sub.connection === f else { return }
+            hub.stepped = nil
+            hub.remove(connection: b)  // output:1 at 640 goes with its last viewer: rebalance B
+        }
+        var ran = 0
+        while let work = pending.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) {
+            work()
+            ran += 1
+        }
+        #expect(ran == 2, "A, then B")
+        #expect(rig.hub.keys.contains(.init(target: "output:1", width: 320)), "e moved")
+        #expect(rig.hub.keys.contains(.init(target: "output:4", width: 960)), "f, older than g, got the encoder b freed")
+        #expect(!hub.canvas.subscriberList.contains { $0.connection === f })
+        #expect(refused.streamer.subscriberList.contains { $0.connection === g && $0.jpeg }, "g still waits on JPEG")
+        #expect(hub.encoders == 4)
+        #expect(hub.fallbackCount == 1)
+    }
+
+    /// B253: an older waiting viewer whose own streamer cannot be made (a layer the project does not have, which
+    /// `configure` refuses) holds no younger one back: the younger takes the released encoder in the same rebalance. A guard
+    /// test: it passes on the code before B253 by design (nothing held anyone back then) and fails without the fix's
+    /// `stuck` note (the younger would wait behind the older for good).
+    @Test func anOlderViewerThatCannotMoveHoldsNoOneBack() throws {
+        let r = try LimitRig(), rig = r.rig, hub = rig.hub
+        let pending = Mutex<[@Sendable () -> Void]>([])
+        hub.schedule = { work in pending.withLock { $0.append(work) } }
+        let (a, b, c, d) = (rig.connection(), rig.connection(), rig.connection(), rig.connection())
+        let (old, young) = (rig.connection(), rig.connection())
+        #expect(rig.streamer("canvas", width: nil, a) === hub.canvas)
+        _ = try #require(rig.streamer("output:1", width: 640, b))
+        _ = try #require(rig.streamer("output:2", width: 640, c))
+        _ = try #require(rig.streamer("canvas:2", width: 640, d))
+        #expect(rig.streamer("layer:9", width: 640, old) === hub.canvas, "fallback: canvas 1")
+        #expect(rig.streamer("output:4", width: 960, young) === hub.canvas, "fallback: canvas 1")
+        hub.remove(connection: c)
+        let work = try #require(pending.withLock { $0.popLast() })
+        work()
+        #expect(hub.keys.contains(.init(target: "output:4", width: 960)), "the younger viewer moved")
+        #expect(hub.canvas.subscriberList.contains { $0.connection === old }, "the older one stays on its fallback")
+        #expect(hub.fallbackCount == 1)
+    }
+
     /// B96: a viewer put on its canvas's stream at the limit is told so in the `sub` reply and in its subscriber (its
     /// `stream` descriptions carry it), also in the canvas's shape (output:4 is 160×90 like canvas 1); a fallback to its
     /// own target at another size is not; the move to its own stream clears it.

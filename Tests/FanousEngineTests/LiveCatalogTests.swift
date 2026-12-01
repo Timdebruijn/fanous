@@ -124,10 +124,10 @@ extension LiveCatalogTests {
         let pair = LiveCatalog(.capture, numbers: [Self.numbered(1, "a", "Cam Link 4K", model: "m")])
         pair.update(running: [Self.device("b", "Cam Link 4K", model: "m"), Self.device("c", "Cam Link 4K", model: "m")])
         #expect(pair.entries.map(\.source) == ["a", "b", "c"] && pair.entry(file: 1)?.running == false)
-        // Syphon has no model: never a fallback
+        // Syphon has no model: never a fallback (and no number for a server nobody picked, B343)
         let syphon = LiveCatalog(.syphon, numbers: [LiveCatalog.Entry(kind: .syphon, file: 150, source: "App", name: "Out")])
         syphon.update(running: [LiveCatalog.Entry(kind: .syphon, file: 0, source: "Other", name: "Out", runtimeID: "x")])
-        #expect(syphon.entries.map(\.source) == ["App", "Other"])
+        #expect(syphon.entries.map(\.source) == ["App"] && syphon.entry(file: 150)?.running == false && syphon.unnumbered == ["Other/Out"])
     }
 
     /// A device another app has open is running and `inUse` (Continuity Camera in FaceTime); the flag follows the device,
@@ -378,9 +378,10 @@ extension LiveCatalogTests {
     /// Twins (two Syphon servers with one app and name) stay where they are; another server moves all the same (review
     /// of PR #211: before, any twin kept every running server in place and the write-back undid the renumber).
     @Test func adoptMovesOthersWhileTwinsStay() {
-        let catalog = LiveCatalog(.syphon)
+        // numbered before B343 (twins could each get one then): kept
+        let catalog = LiveCatalog(.syphon, numbers: [syphonServer(150, "Other", name: ""), syphonServer(151, "fanousd", name: "Canvas"), syphonServer(152, "fanousd", name: "Canvas")])
         catalog.update(running: [SyphonTests.info("Other", "", "o"), SyphonTests.info("fanousd", "Canvas", "x"), SyphonTests.info("fanousd", "Canvas", "y")])
-        #expect(catalog.entries.map(\.file) == [150, 151, 152])
+        #expect(catalog.entries.map(\.file) == [150, 151, 152] && catalog.entry(file: 152)?.runtimeID == "y")
         let value = catalog.entries.map { LiveCatalog.Entry(kind: .syphon, file: $0.source == "Other" ? 155 : $0.file, source: $0.source, name: $0.name) }
         #expect(catalog.adopt(value))
         #expect(catalog.entry(file: 155)?.runtimeID == "o" && catalog.entry(file: 151)?.runtimeID == "x" && catalog.entry(file: 152)?.runtimeID == "y")
@@ -469,5 +470,61 @@ extension LiveCatalogTests {
         #expect(renumber(152, 3).failureCode == "invalidArgs")
         _ = try renumber(152, 155).get()
         #expect(ProjectDocument.liveNumbers(.syphon, from: store.project).map(\.file) == [150, 151, 155])
+    }
+
+    /// `syphon.number` (B343): the operator's pick gives a running server without a number the lowest free one, in the
+    /// project, which the engine hands to the catalog; existing numbers stay. Refused for a name nobody announced, one
+    /// numbered already (also a second server with that app and name), a full range, under show lock and below
+    /// programmer; not undoable (the catalog keeps a running server's number whatever an undo writes).
+    @Test func syphonNumberPicksTheLowestFreeNumber() throws {
+        let catalog = LiveCatalog(.syphon, numbers: [syphonServer(151, "Kept", name: "")])
+        let (resolume, other) = (SyphonTests.info("Resolume", "Out", "a"), SyphonTests.info("Other", "", "b"))
+        catalog.update(running: [resolume, other, SyphonTests.info("Kept", "", "k")])
+        let showMode = Mutex(false)
+        let (store, _) = testStore(outputs: 0) {
+            ProjectDocument.registerCommands(
+                on: $0, auth: $1, showModeOn: { showMode.withLock { $0 } },
+                liveNow: { kind in kind == .syphon ? ProjectDocument.liveValue(catalog.entries) : nil }, syphonUnnumbered: { catalog.unnumberedEntries })
+        }
+        store.correct(at: "/syphon") { ProjectDocument.liveValue(catalog.entries) }  // the write-back of the start
+        func number(_ server: String, role: Role = .programmer) -> Result<CommandResult, CommandError> {
+            let result = store.execute("syphon.number", args: ["server": .string(server)], role: role)
+            catalog.adopt(ProjectDocument.liveNumbers(.syphon, from: store.project))  // as the engine's projectChanged does
+            return result
+        }
+        #expect(catalog.unnumbered == ["Resolume/Out", "Other"])
+        #expect(number("Resolume/Out", role: .operator).failureCode == "forbidden")
+        // in show mode, as a renumber: a layer or a console cue parked on 150 would go live at the press
+        showMode.withLock { $0 = true }
+        #expect(number("Resolume/Out").failureCode == "showMode" && catalog.entry(file: 150) == nil)
+        showMode.withLock { $0 = false }
+        #expect(try number("Resolume/Out").get().value == 150)
+        #expect(catalog.entry(file: 150)?.runtimeID == "a" && catalog.entry(file: 151)?.label == "Kept")
+        #expect(try number("Other").get().value == 152, "151 is taken")
+        #expect(syphonFiles(store) == [150, 151, 152] && catalog.unnumbered.isEmpty)
+        #expect(store.historyDepth.undo == 0)
+        #expect(number("Other").failureCode == "invalidArgs", "numbered already")
+        // a number the catalog holds and the project lacks (an undo before the write-back) is not free
+        catalog.update(running: [resolume, other, SyphonTests.info("Kept", "", "k"), SyphonTests.info("Late", "", "l")])
+        store.correct(at: "/syphon") { ProjectDocument.liveValue(catalog.entries.filter { $0.file != 150 }) }
+        #expect(try store.execute("syphon.number", args: ["server": "Late"], role: .programmer).get().value == 153, "150 still runs Resolume")
+        catalog.adopt(ProjectDocument.liveNumbers(.syphon, from: store.project))
+        store.correct(at: "/syphon") { ProjectDocument.liveValue(catalog.entries) }  // the write-back
+        #expect(syphonFiles(store) == [150, 151, 152, 153])
+        #expect(number("Nobody/Here").failureCode == "invalidArgs")
+        // a second canvas with a numbered one's app and name: the catalog could not tell them apart
+        catalog.update(running: [resolume, other, SyphonTests.info("Kept", "", "k"), SyphonTests.info("Resolume", "Out", "a2")])
+        #expect(catalog.unnumbered == ["Resolume/Out"] && number("Resolume/Out").failureCode == "invalidArgs")
+        // full: the 21st pick is refused and names the way out
+        store.correct(at: "/syphon") { ProjectDocument.liveValue((150...169).map { syphonServer($0, "App", name: "S\($0)") }) }
+        catalog.adopt(ProjectDocument.liveNumbers(.syphon, from: store.project))
+        catalog.update(running: [SyphonTests.info("New", "", "n")])
+        guard case .failure(let full) = number("New") else { Issue.record("a pick on a full range was taken"); return }
+        #expect(full.message == "all 20 Syphon numbers (150–169) are taken; forget a server that is not running first")
+        // under show lock, like Forget and Number
+        store.correct(at: "/syphon") { [:] }
+        catalog.adopt([])
+        _ = try store.execute("show.lock", role: .programmer).get()
+        #expect(number("New").failureCode == "showLocked")
     }
 }

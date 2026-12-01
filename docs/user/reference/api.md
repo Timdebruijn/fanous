@@ -61,17 +61,20 @@ and the TLS fingerprint from programmer.
 | `/api/gdtf` | any | none | `Fanous.gdtf` for the console |
 | `/api/channel-map.md`, `/api/channel-map.json` | any | none | The channel map as Markdown or JSON (`footprints`, `modes`, `fixtures`; per fixture mode: name, key, channel, bits, default, group, unit, bands) |
 | `/api/library` | any | none; full from operator | `{root, rootExists, folders: [{number, name, path, items: [{folder, file, name, path, kind, status, reason, metadata, thumbnail, modified, size}]}], scannedAt, fileCount, invalidCount}`; `kind` is movie, still, sequence or other, `status` playable, needsTranscode, invalid, unreadable or probing, `thumbnail` the file name for `/api/thumbnail/` or null until made. Below operator the root is empty and the paths relative |
-| `/api/library/rescan` | POST | operator | Rescans the disk 0.5 s later, once for a burst of requests and file changes; 202 "rescan scheduled". A rescan that finds a change gives the live document a new `library.scannedAt` |
-| `/api/library/folder` | POST | programmer | `{"number": 1–255, "name": "…"}` makes `NNN_name` under the root; 200 with the name, 409 when the number exists |
+| `/api/library/rescan` | POST | operator | Rescans the disk 0.5 s later, once for a burst of requests and file changes, and probes the files cached as unreadable again, except those the engine stopped on twice (in show mode once show mode is left); 202 "rescan scheduled". A rescan that finds a change gives the live document a new `library.scannedAt` |
+| `/api/library/folder` | POST | programmer | `{"number": 1–255, "name": "…"}` makes `NNN_name` under the root; 200 with the name, 409 when the number exists or the show is locked |
 | `/api/thumbnail/<name>.jpg` | any | none | A thumbnail, `name` from the library item; 404 when there is none; cached a day |
 | `/api/ingest` | GET | operator | The ingest jobs: `{id, source, destination, kind, state, originalsDirectory, deleteSource, createdAt, finishedAt}` each, plus `originalMovedTo` when a transcode in place moves the original to `_originals/` (the path it goes to), `interruptedRuns` (1 or 2) when the engine stopped while the job ran (at 2 the job is failed), `note` on a done job whose original was left in place after an engine stop (the job then stays until removed), and, for a moment, `outputWritten: true` between the result taking its name and the job being saved as done (seconds when the original moves to another volume) |
-| `/api/ingest` | POST | programmer | `{"source": "<absolute path>", "folder": 1–255, "file"?, "name"?, "codec"?, "fps"?, "keepOriginal"?}`: queues a transcode; `codec` is `prores4444`, `prores422hq`, `prores422`, `hap`, `hapalpha`, `hapq` or `hapalphaonly` (unknown falls back to ProRes 422 HQ, or 4444 for a sequence); `fps` 1–240 applies to a folder source (an image sequence); a still is kept as it is. `keepOriginal` is true unless you say false, and false deletes the source after success. 202 with the job, 404 when the source is missing, 409 when the folder is full |
-| `/api/ingest/<id>/cancel`, `/api/ingest/<id>/remove` | POST | programmer | 200 "cancelled" or "removed"; 404 for a malformed id |
-| `/api/upload/<folder>/<name>` | PUT | programmer | The body is the file: it lands in `_incoming` and is queued into the folder with the next free number, without the original kept; 202 with the job |
+| `/api/ingest` | POST | programmer | `{"source": "<absolute path>", "folder": 1–255, "file"?, "name"?, "codec"?, "fps"?, "keepOriginal"?}`: queues a transcode; `codec` is `prores4444`, `prores422hq`, `prores422`, `hap`, `hapalpha`, `hapq` or `hapalphaonly` (unknown falls back to ProRes 422 HQ, or 4444 for a sequence); `fps` 1–240 applies to a folder source (an image sequence); a still is kept as it is. `keepOriginal` is true unless you say false, and false deletes the source after success. 202 with the job, 404 when the source is missing, 409 when the folder is full or the show is locked |
+| `/api/ingest/<id>/cancel`, `/api/ingest/<id>/remove` | POST | programmer | 200 "cancelled" or "removed"; 404 for a malformed id. Also while the show is locked |
+| `/api/upload/<folder>/<name>` | PUT | programmer | The body is the file: it lands in `_incoming` and is queued into the folder with the next free number, without the original kept; 202 with the job, 409 while the show is locked (a body over 1 MiB is refused before it is read, with 413 "body too large") |
 
 Reads need no login except `/api/logs` (programmer) and `GET /api/ingest`
 (operator); every POST and PUT needs programmer except login and logout
-(none) and rescan (operator).
+(none) and rescan (operator). While the show is locked, `POST
+/api/library/folder`, `POST /api/ingest` and `PUT /api/upload/…` answer
+409 with the WebSocket's `showLocked` text, "the show is locked; unlock it
+first (programmer)"; cancel, remove and rescan are not refused.
 
 ## WebSocket
 
@@ -166,8 +169,10 @@ device's `uid`, `name`, `channels`, `default`; `output` with `device`,
 `offsetMs`, `state` `default`, `connected` or `missing`, and `error`),
 `capture`, `syphon`, `citp`,
 `sync`, `library`, `ingest`, `versions`, `system`, `engine`, `security`,
-`metrics`, `layers` and the DMX parts. It is rebuilt every 100 ms and sent
-every 50 ms, so a fixture value arrives about 10 times a second.
+`metrics`, `layers` and the DMX parts. It is rebuilt every 100 ms while a
+client is connected (a `welcome` while none is gets one built for it, whose
+`clients.count` leaves out the joining client) and
+sent every 50 ms, so a fixture value arrives about 10 times a second.
 
 ### Revisions and reconnecting
 
@@ -201,9 +206,10 @@ Error codes in an
 `showLocked` (the command changes the configuration and the show is
 locked), `showMode` (refused in show mode), `notReady` (show mode blocked
 by readiness items), `invalidArgs`, `nothingToUndo`, `historyConflict`,
-`notFound`, `corrupt`, `liveChanged`, `ingestBusy`, `failed`,
-`badMessage`. In a message: `badMessage`, `helloFirst`, `schema`,
-`authRequired`, `badStream`, `noPreview`, `badTarget`, `tooManyStreams`.
+`notFound`, `corrupt`, `liveChanged`, `ingestBusy`, `failed`, `stopping`
+(the engine is stopping; the command was not applied), `badMessage`. In a
+message: `badMessage`, `helloFirst`, `schema`, `authRequired`, `badStream`,
+`noPreview`, `badTarget`, `tooManyStreams`.
 
 Undo and redo are global: 500 steps, and edits of the same path from the
 same connection within a second are one step. Commands marked not undoable
@@ -229,8 +235,8 @@ while the show is locked. A fixture is written `Layer n`, `Master`,
 | `cue.add` | `number, name, fade?, values?, trigger?, follow?` | Adds a cue and returns its id. A value is `{fixture, parameter, raw, fade?}` with `parameter` an OSC key and `raw` 0 to the parameter's maximum; `fade` and `follow` are seconds; the trigger is `hh:mm:ss:ff@rate`, each field one or two digits without a sign, `:` before the frames (also at drop frame) and nothing after the rate, with the rate written `24`, `25`, `29.97df`, `29.97ndf` or `30` (`29.97 DF` and `29.97 NDF` work too; case and spaces in the rate do not matter), 25 without `@rate`. Without `number` the cue is number 0. A trigger in another form ("trigger is hh:mm:ss:ff@rate, …"), a trigger field out of range (hours over 23, minutes or seconds over 59, frames at or above the rate, a 29.97df frame number that drop frame skips) or a number in use (0 included) fails with `invalidArgs` | programmer | refused | yes |
 | `cue.set` | `id, cue` | Replaces a cue by id; `cue` is the stored shape `{id, number, name, fade, values, trigger, follow}`, checked like `cue.add` | programmer | refused | yes |
 | `cue.remove` | `id` | Removes a cue and releases what it held | programmer | refused | yes |
-| `cue.go`, `cue.back` | none | The next or previous cue | operator | allowed | no |
-| `cue.goto` | `number` | That cue | operator | allowed | no |
+| `cue.go`, `cue.back` | none | The next or previous cue; `notFound` ("no next cue", "no previous cue") while the last cue (for `cue.back` the first, or none) is current | operator | allowed | no |
+| `cue.goto` | `number` | That cue; `notFound` ("no cue 7") when no cue has the number | operator | allowed | no |
 | `fixture.set` | `fixture, parameter, raw` | Sets a parameter from the UI | programmer | refused | no |
 | `fixture.release` | `fixture?` | Drops the UI and MIDI values of one fixture, or all | programmer | allowed | no |
 | `fixture.keep` | `fixture` | Restarts the 10-minute expiry of a fixture's UI values | programmer | refused | no |
@@ -265,6 +271,7 @@ while the show is locked. A fixture is written `Layer n`, `Master`,
 | `show.mode` | `on` | Enters or leaves show mode; refused with the blocking items. `on: true` while show mode is on does nothing | operator | allowed | no |
 | `sync.set` | `interface?, port?, target?` | The sync settings; refused in show mode | programmer | refused | no |
 | `syphon.forget` | `file?` | Frees a Syphon number (150–169) | programmer | refused | yes |
+| `syphon.number` | `server` | Gives a running Syphon server without a number (`server` as `live.syphon.unnumbered` spells it, "App/Server") the lowest free number and answers it; refused when all 20 are taken or the server has one, and in show mode | programmer | refused | no |
 | `syphon.renumber` | `file, to` | Moves a Syphon server to another number; refused in show mode | programmer | refused | yes |
 | `timecode.set` | `path, value` | `/source` (`off`, `ltc`, `mtc`), `/device`, `/channel` (0-based), `/offset` (frames), `/freewheel` (s), `/layerOffsets/<n>` (frames; `<n>` is the layer number as written, `3`, and a new `03` is refused; one a project already holds is kept) | programmer | refused | yes |
 | `timecode.enable` | `on` | The timecode switch | operator | allowed | no |

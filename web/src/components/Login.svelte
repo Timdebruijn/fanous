@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026 Tim de Bruijn -->
 <!-- Additional terms under GPLv3 §7 apply: see LICENSE-ADDITIONAL-TERMS.md -->
 <script lang="ts">
-  import { app, client } from '../lib/state.svelte';
+  import { app, client, rememberRole } from '../lib/state.svelte';
   import type { Role } from '../lib/protocol';
 
   // Role login (DESIGN.md §11.1): a password per role, a session cookie, then a fresh hello over the socket.
@@ -34,6 +34,7 @@
     try {
       const response = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role, password }) });
       if (response.status === 204) {
+        rememberRole(role);
         reconnect();
         onclose();
       } else if (response.status === 429) {
@@ -50,6 +51,7 @@
 
   async function logout() {
     await fetch('/api/logout', { method: 'POST' }).catch(() => {});
+    rememberRole('');
     reconnect();
     onclose();
   }

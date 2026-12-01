@@ -101,3 +101,26 @@ describe('FanousClient resync (B304)', () => {
     client.close();
   });
 });
+
+describe('FanousClient hello (B184)', () => {
+  it('reads the role to ask for at every connect, so a login changes what the next hello asks for', () => {
+    const sent: string[] = [];
+    const sockets: WebSocket[] = [];
+    const make = () => {
+      const socket = { readyState: WebSocket.OPEN, send: (text: string) => sent.push(text), close() {} } as unknown as WebSocket;
+      sockets.push(socket);
+      return socket;
+    };
+    let stored: 'operator' | 'programmer' = 'programmer';
+    const options = { url: 'wss://test/ws', clientId: 't', socket: make, get role() { return stored; } };
+    const client = new FanousClient(options, { onDocs() {}, onPatch() {}, onState() {} });
+    client.connect();
+    sockets[0]!.onopen?.(new Event('open'));
+    stored = 'operator';  // a login as operator, then the reconnect Login does
+    client.close();
+    client.connect();
+    sockets[1]!.onopen?.(new Event('open'));
+    expect(sent.map((text) => JSON.parse(text).role)).toEqual(['programmer', 'operator']);
+    client.close();
+  });
+});

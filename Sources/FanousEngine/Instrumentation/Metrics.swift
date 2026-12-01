@@ -53,8 +53,13 @@ public struct StaleRun: Sendable, Codable, Equatable {
 
 public final class MetricsRing: @unchecked Sendable {
     public let capacity: Int
-    private var records: [FrameRecord]
-    private let writeIndex = Atomic<Int>(0)
+    /// Four atomic words per record (B331): the render thread stores them and readers load them, so a reader never races
+    /// the tick (an `Array` property written on the render thread and read by `recent()` was a data race, ThreadSanitizer
+    /// measured) and nothing is copied or allocated on either side. Words 0–2 are stored once per record; word 3 (GPU
+    /// time, late, complete) is patched by `complete` in one store, so a reader sees it whole, before or after.
+    private let words: UnsafeMutablePointer<Atomic<UInt64>>
+    /// Records written so far: stored (releasing) after the record's words, loaded (acquiring) before a reader reads them.
+    private let written = Atomic<Int>(0)
 
     /// Since start, for soak tests (`/metrics`): frames presented, display-link ticks missed, late presents.
     public let totalFrames = Atomic<Int>(0)
@@ -65,37 +70,74 @@ public final class MetricsRing: @unchecked Sendable {
 
     public init(capacity: Int = 16_384) {
         self.capacity = capacity
-        records = Array(repeating: FrameRecord(), count: capacity)
+        words = .allocate(capacity: capacity * 4)
+        for i in 0..<capacity * 4 { (words + i).initialize(to: Atomic(0)) }  // all zero: `FrameRecord()`
     }
 
-    /// Render thread: stores the record, returns its slot for later GPU patching.
+    deinit {
+        words.deinitialize(count: capacity * 4)
+        words.deallocate()
+    }
+
+    private static func gpuWord(_ gpuMicros: UInt32, late: Bool, complete: Bool) -> UInt64 {
+        UInt64(gpuMicros) | (late ? 1 << 32 : 0) | (complete ? 1 << 33 : 0)
+    }
+
+    /// Render thread only (one writer): stores the record, returns its slot for later GPU patching.
     public func write(_ record: FrameRecord) -> Int {
-        let index = writeIndex.wrappingAdd(1, ordering: .relaxed).oldValue
-        records[index % capacity] = record
+        let index = written.load(ordering: .relaxed)
+        let slot = index % capacity
+        // a reader that loads any word below sees `written` at `index` or later after its acquiring fence, so it knows
+        // the record it overwrites (index − capacity) may be torn
+        atomicMemoryFence(ordering: .releasing)
+        let w = words + slot * 4
+        w[0].store(record.target.bitPattern, ordering: .relaxed)
+        w[1].store(UInt64(record.cpuMicros) | UInt64(record.dmxToPhotonMicros) << 32, ordering: .relaxed)
+        w[2].store(
+            UInt64(record.missed) | UInt64(record.textureMisses) << 16 | UInt64(record.staleFrames) << 32 | (record.idle ? 1 << 48 : 0),
+            ordering: .relaxed)
+        w[3].store(Self.gpuWord(record.gpuMicros, late: record.late, complete: record.complete), ordering: .relaxed)
+        written.store(index + 1, ordering: .releasing)
         totalFrames.wrappingAdd(1, ordering: .relaxed)
         if record.missed > 0 { totalMissed.wrappingAdd(Int(record.missed), ordering: .relaxed) }
         if record.staleFrames > 0 { totalStaleFrames.wrappingAdd(Int(record.staleFrames), ordering: .relaxed) }
-        return index % capacity
+        return slot
     }
 
     /// Render thread, a few ticks after `write`: fills in GPU timing.
     public func complete(slot: Int, gpuMicros: UInt32, late: Bool) {
-        records[slot].gpuMicros = gpuMicros
-        records[slot].late = late
-        records[slot].complete = true
+        words[slot * 4 + 3].store(Self.gpuWord(gpuMicros, late: late, complete: true), ordering: .relaxed)
         if late { totalLate.wrappingAdd(1, ordering: .relaxed) }
     }
 
-    /// Records written in the last `seconds` (by target time), oldest first.
+    /// Records written in the last `seconds` (by target time), oldest first. Without the record the writer may be
+    /// overwriting meanwhile (B331): the oldest of a full ring, and every record it lapped during a slow copy.
     public func recent(seconds: Double, now: Double) -> [FrameRecord] {
-        let written = writeIndex.load(ordering: .relaxed)
-        let n = min(capacity, written)
+        let end = written.load(ordering: .acquiring)
+        let start = max(0, end - capacity)
         var out: [FrameRecord] = []
-        out.reserveCapacity(n)
-        for i in (written - n)..<written {
-            let r = records[i % capacity]
-            if r.target >= now - seconds { out.append(r) }
+        out.reserveCapacity(end - start)
+        for i in start..<end {
+            let w = words + (i % capacity) * 4
+            let (w1, w2, w3) = (w[1].load(ordering: .relaxed), w[2].load(ordering: .relaxed), w[3].load(ordering: .relaxed))
+            var r = FrameRecord()
+            r.target = Double(bitPattern: w[0].load(ordering: .relaxed))
+            r.cpuMicros = UInt32(truncatingIfNeeded: w1)
+            r.dmxToPhotonMicros = UInt32(truncatingIfNeeded: w1 >> 32)
+            r.missed = UInt16(truncatingIfNeeded: w2)
+            r.textureMisses = UInt16(truncatingIfNeeded: w2 >> 16)
+            r.staleFrames = UInt16(truncatingIfNeeded: w2 >> 32)
+            r.idle = w2 & (1 << 48) != 0
+            r.gpuMicros = UInt32(truncatingIfNeeded: w3)
+            r.late = w3 & (1 << 32) != 0
+            r.complete = w3 & (1 << 33) != 0
+            out.append(r)
         }
+        atomicMemoryFence(ordering: .acquiring)
+        // record k overwrites record k − capacity, and every k whose words the copy may have seen is at most `written` now
+        let overwritten = written.load(ordering: .relaxed) - capacity + 1 - start
+        if overwritten > 0 { out.removeFirst(min(overwritten, out.count)) }
+        out.removeAll { $0.target < now - seconds }
         return out
     }
 
