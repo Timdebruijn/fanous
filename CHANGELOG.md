@@ -12,7 +12,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 - Engine + web: the audio output device is chosen on the Outputs screen's new Audio tab, with the A/V offset
   (`audio.set`, settings.json `audio.device`); a chosen device that is not connected plays nothing and fails the
-  readiness item Audio device connected (B4) (PR #NNN)
+  readiness item Audio device connected (B4) (PR #528)
 
 - Web: svelte-check 4.7.8 → 4.7.9; TypeScript 7 still outside its peer range (B247) (PR #507)
 - Web: svelte 5.59.1 → 5.59.2, runtime fixes (stale derived after a disconnect, effect flushing) (PR #506)
