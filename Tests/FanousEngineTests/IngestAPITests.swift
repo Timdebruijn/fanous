@@ -118,7 +118,7 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: hidden.path), "a hidden file was taken")
     }
 
-    /// B158: a queue file that cannot be decoded, or cannot be read (here a folder in its place), leaves the queue empty
+    /// B158: a queue file that cannot be decoded, or cannot be read (mode 000, in the test's own folder), leaves the queue empty
     /// but not clean: the jobs it held are unknown, so nothing in `_incoming` is taken, at that start and at the next
     /// (the file went aside as `.corrupt`; before, the next start found no queue file and took every lost job's copy).
     /// One that cannot be set aside either (a `.corrupt` already there) is never saved over: a job queued meanwhile does
@@ -127,10 +127,12 @@ import Testing
         for broken in ["corrupt", "unreadable", "unreadable, set aside before"] {
             let root = try tempDir("ingest-unclean")
             let queueFile = root.appending(path: "queue.json")
-            if broken == "corrupt" {
-                try Data("not json".utf8).write(to: queueFile)
-            } else {
-                try FileManager.default.createDirectory(at: queueFile, withIntermediateDirectories: true)
+            try Data(broken == "corrupt" ? "not json".utf8 : "[]".utf8).write(to: queueFile)
+            if broken != "corrupt" { try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: queueFile.path) }
+            defer {  // readable again, wherever it went, so the temp folder can be cleaned
+                for file in [queueFile, queueFile.appendingPathExtension("corrupt")] {
+                    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+                }
             }
             if broken == "unreadable, set aside before" { try Data("older".utf8).write(to: queueFile.appendingPathExtension("corrupt")) }
             let library = LibraryIndex(root: root, cacheDirectory: root.appending(path: "cache"), logger: testLogger)
@@ -147,8 +149,8 @@ import Testing
                 if start == 1 { queue.enqueue(IngestJob(source: root.appending(path: "other.mov"), destination: root.appending(path: "001_other.mov"), kind: .still)) }
             }
             if broken == "unreadable, set aside before" {
-                var isDirectory: ObjCBool = false
-                #expect(FileManager.default.fileExists(atPath: queueFile.path, isDirectory: &isDirectory) && isDirectory.boolValue, "the unreadable queue file was saved over")
+                let mode = (try? FileManager.default.attributesOfItem(atPath: queueFile.path))?[.posixPermissions] as? Int
+                #expect(mode == 0, "the unreadable queue file was saved over")
             }
         }
         let (api, library) = try Self.api()
