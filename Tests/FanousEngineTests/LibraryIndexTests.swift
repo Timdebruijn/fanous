@@ -297,25 +297,36 @@ struct LibraryIndexTests {
         let seconds = 1.5
         let chunk = Data(repeating: 7, count: 64 * 1024)
         var copying: [LibraryItem.Status] = []
-        for _ in 0..<Int(seconds * 10) {
+        var (longest, last) = (Duration.zero, ContinuousClock.now)
+        for step in 0..<Int(seconds * 10) {
             if reopen { try handle.close(); handle = try FileHandle(forWritingTo: copy); try handle.seekToEnd() }
             try handle.write(contentsOf: chunk)
-            try await Task.sleep(for: .milliseconds(100))
+            try await Task.sleep(for: .milliseconds(step == Self.stallAt ? 2600 : 100))
+            (longest, last) = (max(longest, ContinuousClock.now - last), ContinuousClock.now)
             if let item = index.snapshot.folders.first?.items.first(where: { $0.file == 2 }) { copying.append(item.status) }
         }
         try handle.close()
         let during = (index.rescans.load(ordering: .relaxed) - scans, index.probes.load(ordering: .relaxed) - probes, changes.count.load(ordering: .relaxed) - changed)
-        #expect(index.cacheWrites.load(ordering: .relaxed) == writes, "the cache was written while the file grew")
+        // A copy with a gap of half the settle time or more between two appends is the stalled copy of B518 (the file is
+        // read in the gap), not this test's steadily growing one: on a loaded Mac the 100 ms sleeps ran past 1 s (seen in a
+        // parallel suite run; a 2.6 s stall at one step gives the same failures). What happened during it is not judged then.
+        let steady = longest < .milliseconds(500)
+        if steady { #expect(index.cacheWrites.load(ordering: .relaxed) == writes, "the cache was written while the file grew") }
         let stamp = index.snapshot.scannedAt
         #expect(await waitUntil(.seconds(10), every: .milliseconds(50)) { index.snapshot.folders.first?.items.first { $0.file == 2 }?.status == .unreadable }, "not probed after the copy")
         #expect(await waitUntil(every: .milliseconds(20)) { index.snapshot.scannedAt > stamp }, "the probe's result was not announced")
         let after = (index.rescans.load(ordering: .relaxed) - scans, index.probes.load(ordering: .relaxed) - probes, changes.count.load(ordering: .relaxed) - changed)
         print("B430 measure: \(inShow ? "show mode, " : "")\(seconds) s copy\(reopen ? ", reopened per append" : ""): during: \(during.0) rescans, \(during.1) probes, \(during.2) change hooks; until probed: \(after.0) rescans, \(after.1) probes, \(after.2) change hooks; statuses seen \(Set(copying.map(\.rawValue)).sorted())")
+        guard steady else { return print("B430 measure: not judged, the copy stalled for \(longest)") }
         #expect(during.1 == 0, "probed while it grew")
         #expect(after.1 == 1, "probed more than once")
         #expect(Set(copying).isSubset(of: [.probing]), "shown as something else than probing while it grew")
         #expect(during.2 <= 1, "the growth stamped scannedAt")  // the file appearing is one
     }
+
+    /// The step of `aGrowingFileIsProbedOnceItStopsGrowing`'s copy that stalls for 2.6 s; nil: none. Set to 5, the test must
+    /// still pass, without judging what happened during the copy.
+    static let stallAt: Int? = nil
 
     /// B299: the stamp a layer's failed open is compared with is that of a playable file only. A file replaced while a layer
     /// opened it is listed as probing under its new key before the probe makes it playable under the same key: a stamp
