@@ -9,6 +9,8 @@
 # (B371: a movie picture whose frame is not its clock's) outside the restart windows within an allowance of
 # STALE_PER_CHANGE per change the Art-Net generator can make (one per layer every 3 s at most: a new file, play mode or
 # dissolve; a reverse or bounce mode turns the direction, which held about ring capacity + 2 = 10 frames before B293).
+# A gross gate, not a measurement: a return to the pre-B293 turn behaviour would still pass it; it catches a stale picture
+# that lasts (B364). The first real soak on the current code (B333) sets the number.
 # Late presents (a frame shown one vsync late) are listed as warnings: DESIGN.md §18 counts dropped frames.
 #   scripts/soak.sh [HOURS=8] [LAYERS=4]   env: LABEL=org.fanous.engine (launchd label), PORT=8443,
 #   KILL_EVERY_S=7200 (0 = never), MEM_GROWTH_MB=100, RESTART_S=3, STALE_PER_CHANGE=10, FILES=4, OUT=docs/benchmarks
