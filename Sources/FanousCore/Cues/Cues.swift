@@ -54,15 +54,12 @@ public struct CueList: Codable, Equatable, Sendable {
 
     public mutating func remove(id: UUID) { cues.removeAll { $0.id == id } }
 
-    /// The cue with this number; else the one cue whose number is the same as a Float32, since an OSC `f` argument
-    /// arrives rounded (2.1 as 2.0999999046…, B324). Two such cues: neither.
-    public func index(ofNumber number: Double) -> Int? {
-        if let exact = cues.firstIndex(where: { $0.number == number }) { return exact }
-        let near = cues.indices.filter { Float(cues[$0].number) == Float(number) }
-        return near.count == 1 ? near[0] : nil
-    }
+    /// The cue with exactly this number (an OSC `f` argument is made exact before: `OSCAddressMap.cueNumber`).
+    public func index(ofNumber number: Double) -> Int? { cues.firstIndex { $0.number == number } }
 
-    /// A cue number as the web UI's cue list prints it (`formatNumber`): up to three decimals, no trailing zeros.
+    /// A cue number as the web UI's cue list prints it (`formatNumber`): up to three decimals, no trailing zeros; except
+    /// an exact tie in the fourth decimal (2.0625: "2.062" here, "2.063" there) and numbers from 1e21 up (all digits here,
+    /// an exponent there). A number below 0.0005 reads "0", so a goto to 0.0004 is refused as "no cue 0".
     public static func text(_ number: Double) -> String {
         guard number.isFinite else { return "—" }
         var text = String(format: "%.3f", number)
