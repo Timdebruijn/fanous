@@ -301,6 +301,26 @@ struct LibraryIndexTests {
         #expect(during.2 <= 1, "the growth stamped scannedAt")  // the file appearing is one
     }
 
+    /// B299: the stamp a layer's failed open is compared with is that of a playable file only. A file replaced while a layer
+    /// opened it is listed as probing under its new key before the probe makes it playable under the same key: a stamp
+    /// taken while it was probing must differ from the playable one, or the failed open is never retried.
+    @Test func aFileStampsOnlyWhilePlayable() async throws {
+        let root = try tempDir("fanous-library")
+        let file = root.appending(path: "001_Show/001_a.png")
+        try Self.png(file)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: file.path)
+        let index = LibraryIndex(root: root, cacheDirectory: try tempDir("fanous-library-cache"), logger: testLogger)
+        index.rescan()  // not started: listed, not probed
+        let key = MediaKey(folder: 1, file: 1)
+        #expect(index.item(key)?.status == .probing)
+        let whileProbing = index.playableStamp(key)
+        index.start()
+        defer { index.stop() }
+        #expect(await waitUntil(every: .milliseconds(20)) { index.resolve(key) != nil })
+        #expect(index.playableStamp(key) != nil)
+        #expect(whileProbing != index.playableStamp(key), "a stamp taken while probing equals the playable one")
+    }
+
     /// A 2×2 PNG: enough for the still probe to call it playable.
     static func png(_ url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)

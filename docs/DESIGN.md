@@ -344,10 +344,11 @@ display link's `targetTimestamp`:
   selection waits for the layer's open in flight. Until a file's playback is
   handed over, the loader's books (the live input a layer shows, its status)
   stay on what the layer shows, and a library change reopens a missing
-  number only on a layer whose selection is what it shows; a live input the
-  layer shows that comes back, or whose permission comes, is opened again
-  also while the layer's file has not come, and the file's open is left
-  alone (B366). A layer stops waiting after 2 s: its status
+  number or a failed open only on a layer whose selection is what it shows
+  and with no open in flight (B299); a live input the layer shows that comes
+  back, or whose permission comes, is opened again also while the layer's
+  file has not come, and the file's open is left alone (B366). A layer stops
+  waiting after 2 s: its status
   keeps describing the picture and gains "M/N file is not answering", and it
   takes its next selection; that text stays over the picture's own errors (a
   decode error, "not running") until a hand-over, the layer leaving that
@@ -358,7 +359,11 @@ display link's `targetTimestamp`:
   counts. An answer is played only when it is the layer's newest open and the
   layer still wants its key; otherwise it is dropped before a decoder is made.
   A given-up open that later fails replaces that error with its own and
-  keeps the picture; one that fails within the 2 s cuts to black (B299).
+  keeps the picture; one that fails within the 2 s cuts to black and is
+  opened again, once per change, when the library lists its number as playable under
+  another path, date or size (its cache key, B299): a file that fails as it
+  is is never retried in a loop, and a file listed as unreadable (stopped
+  twice, B348) is not opened.
   Capture, screen, Syphon and generator opens, and stopping retired
   playbacks, stay on the loader thread. The layers of one cue each switch
   when their own first frame is ready; there is no barrier across layers.

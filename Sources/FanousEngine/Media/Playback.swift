@@ -483,6 +483,9 @@ public final class MediaLoader: @unchecked Sendable {
     /// Why a library number `resolver` has no file for is refused, when the engine says more than "no file" (B348: a file
     /// the engine stopped in twice while decoding it).
     public var refusal: (@Sendable (MediaKey) -> String?)?
+    /// The library's stamp of the playable file a number resolves to (its cache key: path, mtime, size), nil when it lists
+    /// none or it is not playable: a failed open is opened again when it changes (B299).
+    public var fileStamp: (@Sendable (MediaKey) -> String?)?
 
     /// A movie's or a still's file as an open thread hands it to the loader thread (B277): no decoder made yet.
     enum OpenedFile: @unchecked Sendable {
@@ -522,8 +525,8 @@ public final class MediaLoader: @unchecked Sendable {
     /// `tried`: a marker was asked for the long call in work (none comes after the library's stop or a root switch: asked once);
     /// `long`: the playback had a long call.
     private var watches: [(decoder: LayerDecoder, marker: LibraryIndex.DecodeMarker, since: ContinuousClock.Instant, held: Bool, tried: Bool, long: Bool, hang: LibraryIndex.DecodeMarker?)] = []
-    /// Loader thread: the open each layer waits for; nil when none, or given up.
-    private var opening: [(id: Int, key: MediaKey, url: URL, deadline: ContinuousClock.Instant)?]
+    /// Loader thread: the open each layer waits for; nil when none, or given up. `stamp`: `fileStamp` when it started (B299).
+    private var opening: [(id: Int, key: MediaKey, url: URL, deadline: ContinuousClock.Instant, stamp: String?)?]
     /// Loader thread: the id of each layer's newest open (file or not). An answer is played only when its id is the
     /// newest and the layer still wants its key, so neither an older open nor one the layer has moved away from (a
     /// selection still waiting for a slot) replaces the last selection.
@@ -544,6 +547,9 @@ public final class MediaLoader: @unchecked Sendable {
     private var waiting: [Waiting?]
     /// Loader thread: the last hand-over of the layer was no playback (B363: Clear error opens such a selection again).
     private var blank: [Bool]
+    /// Loader thread: the last hand-over of the layer was a failed open of a library file, with `fileStamp` when that open
+    /// started ("" when it had none); a library change that gives the file another stamp opens it again (B299).
+    private var failedStamp: [String?]
     typealias Answer = (layer: Int, id: Int, key: MediaKey, url: URL, result: Result<OpenedFile, Error>)
     /// What the open threads hand back. They hold this box, not the loader, so a thread stuck on a gone volume keeps no
     /// stopped loader alive; after the stop it hands nothing back.
@@ -575,6 +581,7 @@ public final class MediaLoader: @unchecked Sendable {
         shown = Array(repeating: 0, count: layers.count)
         waiting = Array(repeating: nil, count: layers.count)
         blank = Array(repeating: true, count: layers.count)
+        failedStamp = Array(repeating: nil, count: layers.count)
         openFile = { url, audio in
             if StillSource.extensions.contains(url.pathExtension.lowercased()) { return .still(try StillSource.load(url: url, device: device)) }
             let source = try blockingAwait(priority: .userInitiated) { try await MovieSource.open(url: url, device: device, poolSize: ringCapacity + 1) }  // one spare for the held frame (B386)
@@ -615,7 +622,8 @@ public final class MediaLoader: @unchecked Sendable {
         /// (a file the new root lacks shows "missing"). Generators, scene entries and "none" are left alone.
         public static let library = Changes(rawValue: 1 << 4)
         /// The library changed (a scan, a probe that made a file playable): layers showing "missing" whose folder/file
-        /// now resolves open it. Cheap when nothing is missing; signalled on every library change.
+        /// now resolves open it, and so do layers whose open of it failed once the file has another stamp (B299). Cheap
+        /// when nothing is missing or failed; signalled on every library change.
         public static let missingLibrary = Changes(rawValue: 1 << 5)
     }
     private let pendingChanges = Atomic<UInt8>(0)
@@ -681,9 +689,18 @@ public final class MediaLoader: @unchecked Sendable {
                 for i in loaded.indices {
                     let key = MediaKey(packed: loaded[i])
                     guard !key.isNone, key.folder != 0, media[key] == nil else { continue }
-                    // a missing number is retried only where it is what the layer shows (B277: not a file that has not come)
-                    if all || (loaded[i] == shown[i] && layers[i].mediaStatus.withLock { $0.kind == "missing" } && resolver?(key) != nil) {
+                    if all {
                         loaded[i] = .max  // never a packed key: opened again below
+                        continue
+                    }
+                    // a missing number, or a failed open whose file the library now stamps otherwise (B299: replaced, re-saved,
+                    // done copying; a file that fails as it is is not opened again on every change), is retried only where it
+                    // is what the layer shows, with no open in flight (B277: not a file that has not come, not twice), and only
+                    // when the number resolves (not a file listed as unreadable, B348's stopped twice among them)
+                    guard loaded[i] == shown[i], opening[i] == nil, resolver?(key) != nil else { continue }
+                    if failedStamp[i].map({ $0 != fileStamp?(key) ?? "" }) ?? layers[i].mediaStatus.withLock({ $0.kind == "missing" }) {
+                        failedStamp[i] = nil  // once per change: a retry that fails takes the stamp of then
+                        loaded[i] = .max
                     }
                 }
             }
@@ -747,8 +764,8 @@ public final class MediaLoader: @unchecked Sendable {
                 }
                 if layer.clearErrorRequested.exchange(false, ordering: .relaxed) {
                     // B363: Clear error empties the status's error. A selection is opened again only where the layer shows
-                    // nothing for it (B299: a failed open is otherwise retried only when the selection changes; a missing
-                    // number; a live source absent at its open): a live input that went away keeps its last frame, a
+                    // nothing for it (B299: a failed open is otherwise retried only when the selection or the file changes; a
+                    // missing number; a live source absent at its open): a live input that went away keeps its last frame, a
                     // playing movie with decode errors (B342) is not cut to its start, and a selection that has not come
                     // (B277) starts no second open on the same volume.
                     let failed = layer.mediaStatus.withLock { status in
@@ -824,6 +841,7 @@ public final class MediaLoader: @unchecked Sendable {
     private func hand(_ playback: LayerPlayback?, of key: UInt32, to layer: Int) {
         shown[layer] = key
         blank[layer] = playback == nil
+        failedStamp[layer] = nil
         layers[layer].pending.withLock { box in
             box.playback?.stop()  // replaced before the compositor took it
             box.set = true
@@ -836,7 +854,7 @@ public final class MediaLoader: @unchecked Sendable {
         lastID += 1
         let id = lastID
         newest[layer] = id
-        opening[layer] = (id, key, url, .now + openDeadline)
+        opening[layer] = (id, key, url, .now + openDeadline, fileStamp?(key))
         openThreads += 1
         let audio = mixer.map { layer * 2 + 1 < $0.channels.count } ?? false
         let openFile = openFile, answers = answers, wake = wake, marking = marking
@@ -879,6 +897,7 @@ public final class MediaLoader: @unchecked Sendable {
             let i = answer.layer
             openThreads -= 1
             let givenUp = opening[i]?.id != answer.id
+            let stamp = givenUp ? nil : opening[i]?.stamp
             if !givenUp { opening[i] = nil }
             guard answer.id == newest[i], layers[i].wanted.load(ordering: .relaxed) == answer.key.packed else {
                 if answer.id == newest[i] {
@@ -897,6 +916,12 @@ public final class MediaLoader: @unchecked Sendable {
             let playback = autoreleasepool { finish(answer.key, layer: i, url: answer.url, answer.result) }
             (syphonOpen[i], captureOpen[i]) = (nil, nil)
             hand(playback, of: answer.key.packed, to: i)
+            // B299: the stamp of when the open started: a file replaced (and probed) while it ran has another one now, and the
+            // library change that said so was passed over while the open was in flight, so the next pass compares again
+            if playback == nil, answer.key.folder != 0, media[answer.key] == nil {
+                failedStamp[i] = stamp ?? ""
+                changed(.missingLibrary)
+            }
         }
     }
 

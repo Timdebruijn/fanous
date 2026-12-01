@@ -248,6 +248,11 @@ public final class LibraryIndex: @unchecked Sendable {
         snapshot.folders.first { $0.number == key.folder }?.items.first { $0.file == key.file && $0.status != .invalid }
     }
 
+    /// B299: the cache key (path, mtime, size) of the file numbered `key` while it is playable; nil while it is not (being
+    /// probed, unreadable, gone). A layer's failed open is opened again when it changes: a file replaced while its open ran
+    /// is listed as probing first, and its stamp then must not equal the one it has once it plays.
+    public func playableStamp(_ key: MediaKey) -> String? { item(key).flatMap { $0.status == .playable ? Self.cacheKey($0) : nil } }
+
     /// The still numbered `key` for an image mask (DESIGN.md §9.10 item 5), also while it is probed again after a save,
     /// when `resolve` has none (the mask reads the file itself, and its stamp sees the change); nil when there is none or
     /// it is not a still, or the engine stopped twice while reading it (B267: a mask is decoded at every start).
