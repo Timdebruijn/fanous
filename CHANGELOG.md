@@ -11,7 +11,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 ## Unreleased
 
 - Engine: a HAP R file with the registered codec type `Hap7` (as Vidvox's tools write it) plays and gets a thumbnail;
-  before, the library listed it as needing a transcode ("Hap7 is not ProRes or HAP"); `HapR` still plays (PR #N)
+  before, the library listed it as needing a transcode ("Hap7 is not ProRes or HAP"); `HapR` still plays (PR #578)
 - Engine: each command buffer in flight has its own uniform set, so a headless or offscreen tick under GPU load no longer draws with a later tick's uniforms (B314) (PR #537)
 - Engine: two closures in the audio mixer no longer use `$0` inside a `defer`, which Swift 6.3 on the CI runner does not
   compile (main's CI could not build since PR #528; Swift 6.4 accepts it) (PR #561)
