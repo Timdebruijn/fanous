@@ -51,14 +51,18 @@ public final class CueRunner: @unchecked Sendable {
         }
     }
 
-    public func go() { queue.async { [self] in act { $0.go(at: CACurrentMediaTime()) } } }
-    public func back() { queue.async { [self] in act { $0.back(at: CACurrentMediaTime()) } } }
-    public func goto(_ number: Double) { queue.async { [self] in act { $0.goto(number: number, at: CACurrentMediaTime()) } } }
+    public func go() { queue.async { [self] in act { $0.go(at: CACurrentMediaTime(), shown: shown) } } }
+    public func back() { queue.async { [self] in act { $0.back(at: CACurrentMediaTime(), shown: shown) } } }
+    public func goto(_ number: Double) { queue.async { [self] in act { $0.goto(number: number, at: CACurrentMediaTime(), shown: shown) } } }
 
     /// From the timecode clock (any thread): fires cues whose trigger was crossed.
     public func timecode(_ timecode: Timecode, running: Bool = true) {
-        queue.async { [self] in act { $0.timecode(timecode, at: CACurrentMediaTime(), running: running) } }
+        queue.async { [self] in act { $0.timecode(timecode, at: CACurrentMediaTime(), running: running, shown: shown) } }
     }
+
+    /// B446: where a fire's fades start (`DMXStore.fadeStarts`): one short sync on the DMX queue per fire (which runs after
+    /// the cue values this queue sent before), never per fade step.
+    private func shown(_ values: [CueValue]) -> [UInt16?] { dmx.fadeStarts(values.map { ($0.fixture, $0.parameter) }) }
 
     private func act(_ body: (inout CueEngine) -> Void) {
         guard !stopped else { return }
@@ -79,7 +83,7 @@ public final class CueRunner: @unchecked Sendable {
     }
 
     private func tick() {
-        let (outputs, changed) = engine.withLock { e in (e.tick(at: CACurrentMediaTime()), e.changed) }
+        let (outputs, changed) = engine.withLock { e in (e.tick(at: CACurrentMediaTime(), shown: shown), e.changed) }
         // B288: a tick that changes nothing (a timecode frame, a GO's held values) restamps nothing
         if !changed.isEmpty || outputs != sent {
             dmx.setCue(outputs, changed: changed)

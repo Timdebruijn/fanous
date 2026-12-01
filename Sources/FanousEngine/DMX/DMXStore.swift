@@ -496,6 +496,24 @@ public final class DMXStore: @unchecked Sendable {
         queue.sync { resolvers[fixture]?.resolved(parameter).raw }
     }
 
+    /// Where a cue's fades start (B446), in one sync: under ltp what the parameter shows (a console that moved it since
+    /// included), under the other policies the internal slot's value (the cue's own, or the UI, OSC or MIDI value that
+    /// replaced it): a console above the cue under htp is no level of the cue list's, and a fade from it would hold that
+    /// level after the console is pulled down. nil (the cue list's own value then): no such fixture, or nothing holds the
+    /// parameter (under ltp neither an internal source nor a console). A new resolver gets the cue values first
+    /// (`applyPatch`), so the slot holds the cue's value unless a UI, OSC or MIDI value replaced it.
+    public func fadeStarts(_ keys: [(FixtureRef, ParameterID)]) -> [UInt16?] {
+        queue.sync {
+            keys.map { fixture, parameter in
+                resolvers[fixture].flatMap { resolver in
+                    guard resolver.policy == .ltp else { return resolver.internalValue(parameter) }
+                    let resolved = resolver.resolved(parameter)
+                    return resolved.source == .none ? nil : resolved.raw
+                }
+            }
+        }
+    }
+
     /// Compare (`output.show`): `preset` on outputs `ids` for 5 s from now, or 0 to end it.
     public func show(_ ids: [Int], preset: Int) {
         queue.async { [self] in show(ids, preset: preset, at: Self.now) }

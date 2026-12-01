@@ -102,6 +102,9 @@ public struct FixtureResolver: Sendable {
 
     public func resolved(_ id: ParameterID) -> ResolvedValue { resolved(index: ChannelMap.index(of: id)) }
 
+    /// The value an internal source (cue, UI, OSC, MIDI) holds for `id`, whatever the policy; nil when none does.
+    public func internalValue(_ id: ParameterID) -> UInt16? { internalRaw[ChannelMap.index(of: id)] }
+
     /// Whether an internal source holds `id`, whatever the policy.
     public func hasInternal(_ id: ParameterID) -> Bool { internalRaw[ChannelMap.index(of: id)] != nil }
 
