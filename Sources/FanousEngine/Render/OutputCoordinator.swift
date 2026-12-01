@@ -237,6 +237,7 @@ public final class OutputCoordinator {
             b.window.close()
         }
         bound.removeAll()
+        compositor.secondaryOutputs.store(false, ordering: .relaxed)
         compositor.outputSet = nil
         if !(joined && forgetDrawnSet()) { logger.warning("a render thread did not stop within 1 s; a tick may still be in flight") }
     }
@@ -285,6 +286,8 @@ public final class OutputCoordinator {
                 guard let screen = NSScreen.screens.first(where: { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == displayID })
                 else {
                     logger.warning("display has no screen", metadata: ["display": "\(display.name)"])
+                    // listed but not drawable yet (a hot-plug window): its outputs show as lost until a rebind finds the screen
+                    for id in ids { statuses.append(OutputStatus(id: id, state: .lost, display: display.name, width: 0, height: 0, hz: 0, isMaster: false)) }
                     continue
                 }
                 window = OutputWindow(screen: screen, device: context.device)
@@ -329,10 +332,13 @@ public final class OutputCoordinator {
                 bound[displayID] = Bound(window: window, display: display, set: set, secondary: secondary)
             }
         }
-        if newMaster == nil, headless == nil {
+        compositor.secondaryOutputs.store(bound.values.contains { $0.secondary != nil }, ordering: .relaxed)
+        // nothing ticks the compositor: no bound output, or a master display without a screen yet (a hot-plug window: it
+        // gets no window and no driver until a later rebind finds its screen; that rebind's master takes over from here)
+        if masterDriver == nil, headless == nil {
             compositor.outputSet = nil
             headless = HeadlessDriver(fps: fps, compositor: compositor)
-            logger.info("no bound output: headless compositor")
+            logger.info(newMaster == nil ? "no bound output: headless compositor" : "the master display has no screen yet: headless compositor")
         }
         for id in binding.lost {
             let config = outputs.first { $0.id == id }

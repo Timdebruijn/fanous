@@ -54,7 +54,7 @@ public final class Compositor: @unchecked Sendable {
     /// driver's first tick must not draw the previous driver's set when its first try finds the lock busy (B309 review),
     /// nor touch the `held` of a set another display's thread may now adopt as its `previous`.
     func forgetTickOutputSet() { tickOutputSet = nil }
-    /// Engine only: with nothing consuming the canvas (no drawable, preview, Syphon client or CITP stream) a tick
+    /// Engine only: with nothing consuming the canvas (no drawable, secondary display, preview, Syphon client or CITP stream) a tick
     /// still runs hand-off, clocks, audio and decoder requests, but encodes no GPU work. Off by default (tests read back).
     nonisolated(unsafe) public var skipsIdleWork = false
     /// True while a browser preview or CITP console wants canvas frames.
@@ -370,8 +370,13 @@ public final class Compositor: @unchecked Sendable {
     }
 
     private func needsPixels(drawable: CAMetalDrawable?) -> Bool {
-        !skipsIdleWork || drawable != nil || offscreenOutput != nil || previewWanted?() == true || canvasPublishedWanted?() == true
+        !skipsIdleWork || drawable != nil || offscreenOutput != nil || secondaryOutputs.load(ordering: .relaxed) || previewWanted?() == true
+            || canvasPublishedWanted?() == true
     }
+
+    /// Secondary displays present the latest canvas (set by the coordinator at every rebind): a headless tick renders it
+    /// for them, as when the master display has no screen yet the headless driver ticks in its place.
+    public let secondaryOutputs = Atomic<Bool>(false)
 
     /// Canvas 1 as completed by the previous tick (for previews and other outputs).
     public var latestCanvas: MTLTexture { targets[0].textures[(canvasIndex + 2) % 3] }

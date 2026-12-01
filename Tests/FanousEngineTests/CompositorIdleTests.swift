@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Tim de Bruijn
 // Additional terms under GPLv3 §7 apply: see LICENSE-ADDITIONAL-TERMS.md
 
+import AppKit
 import FanousCore
 import Foundation
 import Logging
@@ -267,6 +268,55 @@ struct CompositorIdleTests {
         #expect(stuck.stop(timeout: 2), "the stray exits")
         try coordinator.setCanvases(.init(fps: 60, canvases: [.init(id: 1, width: Self.width, height: Self.height)]))
         #expect(coordinator.drawnSetForgets > before, "the stray joined: the reconfigure forgets")
+    }
+
+    /// An output bound to a display that has no `NSScreen` yet (a hot-plug window: the display is listed, its screen not)
+    /// makes that display the clock master, which then gets no window and no driver. Before, nothing ticked the compositor
+    /// at all (clocks, audio, preview, Syphon) until the next rebind; the headless driver now runs until a master driver does.
+    @MainActor @Test func aMasterDisplayWithoutAScreenLeavesTheHeadlessDriverTicking() async throws {
+        let rig = try Rig(idleWork: false, offscreen: false)
+        let compositor = rig.compositor
+        let absent = DisplayInfo(  // an id no NSScreen has: no window is opened
+            id: 0x7EAD_BEEF, uuid: "no-screen", name: "No screen", pixelWidth: 1920, pixelHeight: 1080, scale: 1, hz: 60, isMain: false, isBuiltin: false,
+            modes: [])
+        let coordinator = OutputCoordinator(compositor: compositor, context: rig.context, fps: 60, displays: [absent], logger: testLogger)
+        var output = OutputConfig(id: 1)
+        output.display = DisplayIdentity(uuid: "no-screen", name: "No screen")
+        var statuses: [OutputStatus] = []
+        coordinator.onStatus = { statuses = $0 }
+        coordinator.apply(outputs: [output], clockMaster: 1)
+        defer { coordinator.stop() }
+        let start = compositor.ticks.load(ordering: .relaxed)
+        #expect(await waitUntil { compositor.ticks.load(ordering: .relaxed) >= start + 5 }, "the compositor ticks without a master window")
+        #expect(statuses.map(\.state) == [.lost] && statuses.first?.display == "No screen", "its output shows as lost, not missing: \(statuses)")
+    }
+
+    /// A headless tick with nothing watching skips the canvas; while secondary displays are bound (they present the latest
+    /// canvas, and with a screenless master the headless driver ticks for them) it renders.
+    @Test func boundSecondaryDisplaysMakeAHeadlessTickRender() throws {
+        let rig = try Rig(idleWork: true, offscreen: false)
+        rig.tick(3)
+        let idle = rig.compositor.idleTicks.load(ordering: .relaxed)
+        #expect(idle > 0, "nothing watches: idle")
+        rig.compositor.secondaryOutputs.store(true, ordering: .relaxed)
+        rig.tick(3, from: 3)
+        #expect(rig.compositor.idleTicks.load(ordering: .relaxed) == idle, "a secondary display presents the canvas: rendered")
+    }
+
+    /// AppKit can list a hot-plugged display's screen after CoreGraphics' callbacks settled; its own notification then
+    /// reports the change, but only when the set of screens differs (it is also sent for the menu bar and the Dock).
+    @MainActor @Test func aScreenListChangeAfterTheCallbacksIsReported() async throws {
+        let manager = DisplayManager(logger: testLogger)
+        var reports = 0
+        manager.onChange = { _ in reports += 1 }
+        manager.start()
+        defer { manager.stop() }
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(reports == 0, "the same screens: no rebind")
+        manager.lastScreens = []  // a screen appeared since the last report
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        #expect(await waitUntil { reports == 1 }, "a different screen set: reported once, after the 300 ms settle")
     }
 
     /// B31: the headless loop of an output coordinator without displays keeps running through a canvas change, at the

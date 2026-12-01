@@ -573,7 +573,7 @@ public final class Engine: @unchecked Sendable {
             render.compositor.previewTap = { canvas, commandBuffer, target, live in
                 preview.tap(canvas: canvas, commandBuffer: commandBuffer, target: target, live: live)
             }
-            // no GPU work for a canvas nobody sees: no output window, preview, Syphon client or CITP stream
+            // no GPU work for a canvas nobody sees: no output window (master or secondary), preview, Syphon client or CITP stream
             render.compositor.skipsIdleWork = true
             render.compositor.previewWanted = { preview.wantsFrames }
             stateServer.preview = preview
