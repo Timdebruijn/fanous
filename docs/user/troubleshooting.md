@@ -278,9 +278,9 @@ The Media screen's ingest queue shows the reason under the job.
 
 | The job reads | Do |
 |---|---|
-| "AVFoundation cannot open .webm files" (or `.mkv`, `.wmv`, …) | macOS has no reader for that container. Convert the file on another machine and import the result. The imported copy waits in `_incoming/` in the library root: **Remove** the job deletes it |
+| "AVFoundation cannot open .webm files" (or `.mkv`, `.wmv`, …) | macOS has no reader for that container. Convert the file on another machine and import the result. The imported copy waits in `_incoming/` in the library root. Removing the job deletes it. |
 | "Cannot Open" | A damaged file in a container macOS reads (`.mov`, `.mp4`, `.m4v`): export it again |
-| "cannot read the source: unknown duration" (or "unknown frame rate", "frame rate above 1000 fps") | The movie's header gives no usable length or frame rate, or claims more than 1000 frames per second (a damaged or badly written file): export it again and import the result. The imported copy waits in `_incoming/` in the library root: **Remove** the job deletes it |
+| "cannot read the source: unknown duration" (or "unknown frame rate", "frame rate above 1000 fps") | The movie's header gives no usable length or frame rate, or claims more than 1000 frames per second (a damaged or badly written file): export it again and import the result. The imported copy waits in `_incoming/` in the library root. Removing the job deletes it. |
 
 ## The picture is frozen
 
