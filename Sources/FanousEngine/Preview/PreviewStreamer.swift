@@ -49,7 +49,10 @@ public final class PreviewStreamer: @unchecked Sendable {
     private var layerUniforms: MTLBuffer?
     private var layerRing = 0
     private let parameters: TripleBuffer<ParameterSnapshotSlot>
-    private let mappedUniforms: MTLBuffer
+    /// One per preview frame that may be on the GPU (`maxInFlight`, B314): a tap writes the next while earlier frames may
+    /// still read theirs.
+    private let mappedUniforms: [MTLBuffer]
+    private var mappedRing = 0
     private let context: MetalContext
     private let logger: Logger
     let queue = DispatchQueue(label: "org.fanous.preview", qos: .utility)  // tests block it (B302)
@@ -119,8 +122,10 @@ public final class PreviewStreamer: @unchecked Sendable {
     public init(context: MetalContext, width: Int, height: Int, fps: Double, canvasFPS: Double, parameters: TripleBuffer<ParameterSnapshotSlot>, logger: Logger) throws {
         self.context = context
         self.parameters = parameters
-        guard let mapped = context.device.makeBuffer(length: Compositor.mappedUniformsLength, options: .storageModeShared) else { throw RenderError.pipeline("preview mapped uniforms") }
-        mappedUniforms = mapped
+        mappedUniforms = try (0..<Self.maxInFlight).map { _ in
+            guard let mapped = context.device.makeBuffer(length: Compositor.mappedUniformsLength, options: .storageModeShared) else { throw RenderError.pipeline("preview mapped uniforms") }
+            return mapped
+        }
         self.width = width & ~1
         self.height = height & ~1
         self.fps = fps
@@ -154,7 +159,7 @@ public final class PreviewStreamer: @unchecked Sendable {
         descriptor.usage = [.renderTarget, .shaderRead]
         descriptor.storageMode = .private
         guard let texture = context.device.makeTexture(descriptor: descriptor),
-            let uniforms = context.device.makeBuffer(length: Compositor.uniformStride * 6, options: .storageModeShared)
+            let uniforms = context.device.makeBuffer(length: Compositor.uniformStride * 2 * Self.maxInFlight, options: .storageModeShared)
         else { throw RenderError.pipeline("layer preview texture") }
         texture.label = "layer preview"
         layerPass.colorAttachments[0].texture = texture
@@ -245,7 +250,7 @@ public final class PreviewStreamer: @unchecked Sendable {
                 skipped.wrappingAdd(1, ordering: .relaxed)
                 return
             }
-            layerRing = (layerRing + 1) % 3
+            layerRing = (layerRing + 1) % Self.maxInFlight  // one uniform slot per preview frame that may be on the GPU (B314)
             canvas = layerTexture
         }
         // Freeze holds the output preview too (B107); before the render encoder, as `holdFrozen` blits
@@ -297,9 +302,10 @@ public final class PreviewStreamer: @unchecked Sendable {
             // the tick's slot back to the writer while the tick still draws from it (B71)
             let snapshot = parameters.current()
             OutputPass.draw(
-                set, canvas: { $0 == canvasID ? canvas : canvases?($0) }, encoder: encoder, context: context, uniforms: mappedUniforms,
+                set, canvas: { $0 == canvasID ? canvas : canvases?($0) }, encoder: encoder, context: context, uniforms: mappedUniforms[mappedRing],
                 master: snapshot.masterControl == .blackout ? 0 : snapshot.master, masterPattern: snapshot.testPattern, outputs: snapshot.outputs,
                 keystones: [], presets: [], morphs: [], now: target)  // the edited mapping, without keystone, preset or morph, so the editor's handles stay where the drag lands (§9.10 item 3); `target` for a pattern lease's end (B102)
+            mappedRing = (mappedRing + 1) % Self.maxInFlight
         } else {
             encoder.setRenderPipelineState(context.outputPipeline)
             encoder.setFragmentBuffer(uniforms, offset: 0, index: 0)

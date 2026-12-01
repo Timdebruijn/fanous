@@ -70,10 +70,15 @@ public final class Compositor: @unchecked Sendable {
     /// Written by `prepare` for the layer being prepared.
     private var syncStatus = LayerSyncStatus()
     let mappedUniformBuffers: [MTLBuffer]
-    /// The one of `mappedUniformBuffers` the next output pass writes. It moves every tick, not with the canvas: a preset
-    /// morph changes the uniforms on a tick that reuses the canvas, while the previous tick's pass may still read them.
-    /// Three, as the clock-master display's three drawables bound the frames in flight (`DrawableLoopDriver`).
-    private var mappedIndex = 0
+    /// The uniform set (layer, output and mapped uniforms) the next tick writes. It moves with every committed tick, not
+    /// with the canvas: a preset morph changes the mapped uniforms on a tick that reuses the canvas, while an earlier
+    /// tick's pass may still read them. `uniformSets` of each (B314): the CPU writes a set again only after every buffer
+    /// that read it has completed.
+    private var uniformIndex = 0
+    /// The committed buffers that may be in flight (`inFlight`, 8: the tick waits for the oldest only beyond that) plus the
+    /// tick's own. With three sets, as before B314, a headless or offscreen tick under GPU load rewrote the uniforms of the
+    /// buffer three ticks back before the GPU had read them; the display paths were safe behind their three drawables.
+    static let uniformSets = 9
     /// 256 bytes per draw: 64 slice or test-pattern draws across the outputs of one display, then the edit overlays' own
     /// slots (`OutputPass.overlaySlots`).
     static let mappedUniformsLength = 256 * (64 + OutputPass.overlaySlots)
@@ -196,7 +201,7 @@ public final class Compositor: @unchecked Sendable {
         /// The tick that committed it (`ticks`): its movie pictures go back to their decoders only once it completed (B405).
         var tick = 0
     }
-    private var inFlight = [InFlight](repeating: InFlight(), count: 8)
+    private var inFlight = [InFlight](repeating: InFlight(), count: Compositor.uniformSets - 1)
     private var nextInFlight = 0
     /// Ticks that found all 8 entries unfinished and waited for the oldest (the GPU 8 buffers behind).
     public let completionWaits = Atomic<Int>(0)
@@ -221,15 +226,15 @@ public final class Compositor: @unchecked Sendable {
         outputPass.colorAttachments[0].loadAction = .dontCare
         outputPass.colorAttachments[0].storeAction = .store
         // two uniform slots per layer: the playing media and the outgoing one during a dissolve
-        uniformBuffers = try (0..<3).map { _ in
+        uniformBuffers = try (0..<Self.uniformSets).map { _ in
             guard let buffer = context.device.makeBuffer(length: Self.uniformStride * maxLayers * 2, options: .storageModeShared) else { throw RenderError.pipeline("uniforms") }
             return buffer
         }
-        outputUniformBuffers = try (0..<3).map { _ in
+        outputUniformBuffers = try (0..<Self.uniformSets).map { _ in
             guard let buffer = context.device.makeBuffer(length: 256, options: .storageModeShared) else { throw RenderError.pipeline("output uniforms") }
             return buffer
         }
-        mappedUniformBuffers = try (0..<3).map { _ in
+        mappedUniformBuffers = try (0..<Self.uniformSets).map { _ in
             guard let buffer = context.device.makeBuffer(length: Self.mappedUniformsLength, options: .storageModeShared) else { throw RenderError.pipeline("mapped uniforms") }
             return buffer
         }
@@ -542,7 +547,7 @@ public final class Compositor: @unchecked Sendable {
             encodeGenerators(commandBuffer, target: target)
             encodeScratch(commandBuffer)
             // one pass per canvas; each draws only the layers assigned to it (a canvas without any still clears)
-            let uniforms = uniformBuffers[canvasIndex]
+            let uniforms = uniformBuffers[uniformIndex]
             for (index, canvas) in targets.enumerated() {
                 // an empty canvas that is already black in all three textures is not cleared again
                 let empty = !drawItems.contains { $0.canvas == index }
@@ -586,16 +591,15 @@ public final class Compositor: @unchecked Sendable {
             if let set, let output = commandBuffer.makeRenderCommandEncoder(descriptor: outputPass) {
                 output.label = mappedOutputLabel as String
                 OutputPass.draw(
-                    set, canvas: { tickCanvas($0) }, encoder: output, context: context, uniforms: mappedUniformBuffers[mappedIndex],
+                    set, canvas: { tickCanvas($0) }, encoder: output, context: context, uniforms: mappedUniformBuffers[uniformIndex],
                     master: snapshot.masterControl == .blackout ? 0 : snapshot.master, masterPattern: snapshot.testPattern, outputs: snapshot.outputs,
                     keystones: snapshot.keystones, presets: snapshot.presets, morphs: snapshot.morphs, now: frame.target)
                 output.endEncoding()
-                mappedIndex = (mappedIndex + 1) % mappedUniformBuffers.count
             } else if let output = commandBuffer.makeRenderCommandEncoder(descriptor: outputPass) {
                 // the Master pattern at full level only here, without an output set (tests, fanous-bench); the engine's
                 // displays always have one (OutputCoordinator), so on stage patterns follow the Dimmer and Blackout
                 output.label = outputLabel as String
-                let buffer = outputUniformBuffers[canvasIndex]
+                let buffer = outputUniformBuffers[uniformIndex]
                 buffer.contents().assumingMemoryBound(to: OutputUniforms.self).pointee = {
                     var o = OutputUniforms()
                     o.size = SIMD2(Float(target.width), Float(target.height))
@@ -629,6 +633,7 @@ public final class Compositor: @unchecked Sendable {
         }
         inFlight[nextInFlight] = InFlight(buffer: commandBuffer, slot: slot, target: target, tick: tick)
         nextInFlight = (nextInFlight + 1) % inFlight.count
+        uniformIndex = (uniformIndex + 1) % Self.uniformSets  // this set's next writer is 9 commits away, beyond the 8 in flight
         if !reuse {
             completedCanvas.store(Self.packCompleted(index: canvasIndex, master: frame.masterIntensity), ordering: .releasing)
             canvasIndex = (canvasIndex + 1) % 3

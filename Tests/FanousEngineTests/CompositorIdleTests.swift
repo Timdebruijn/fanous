@@ -74,10 +74,11 @@ struct CompositorIdleTests {
         }
     }
 
-    /// B314: headless ticking runs at most two command buffers ahead of the GPU, as the three layer-uniform buffers (and the
-    /// mapped ones, and a capture source's three frames) need. The GPU is held by a command buffer that waits for an event;
-    /// each tick copies its canvas on its own command buffer. Before, the ring of 8 let tick 3 rewrite tick 0's uniforms
-    /// before the GPU had read them: tick 0's canvas came out at tick 3's intensity.
+    /// B314: headless ticking keeps up to 8 command buffers in flight, and each tick writes its own uniform set, so no set is
+    /// rewritten while a buffer that read it is still uncompleted. The GPU is held by a command buffer that waits for an
+    /// event; eight ticks run on without waiting, each copying its canvas on its own command buffer. Before, the uniforms
+    /// rotated through three sets: tick 3 rewrote tick 0's before the GPU had read them, and tick 0's canvas came out at
+    /// tick 3's intensity (as did every tick k at tick k + 3's, up to the last three).
     @Test func headlessTicksNeverRewriteUniformsTheGPUHasNotRead() async throws {
         let rig = try Rig(idleWork: false, offscreen: true)
         let device = rig.context.device
@@ -86,7 +87,7 @@ struct CompositorIdleTests {
         hold.encodeWaitForEvent(gate, value: 1)
         hold.commit()
         let bytesPerRow = Self.width * 8  // rgba16Float
-        let copies = try (0..<4).map { _ in try #require(device.makeBuffer(length: bytesPerRow * Self.height, options: .storageModeShared)) }
+        let copies = try (0..<8).map { _ in try #require(device.makeBuffer(length: bytesPerRow * Self.height, options: .storageModeShared)) }
         let ticked = Atomic<Int>(0)
         rig.compositor.canvasPublished = { canvas, buffer in
             guard let blit = buffer.makeBlitCommandEncoder() else { return }
@@ -95,7 +96,7 @@ struct CompositorIdleTests {
                 to: copies[ticked.load(ordering: .relaxed)], destinationOffset: 0, destinationBytesPerRow: bytesPerRow, destinationBytesPerImage: bytesPerRow * Self.height)
             blit.endEncoding()
         }
-        let intensities: [Float] = [0.25, 0.5, 0.75, 1]
+        let intensities: [Float] = (1...8).map { Float($0) / 8 }
         let (compositor, parameters) = (rig.compositor, rig.parameters)
         Thread {
             for (i, intensity) in intensities.enumerated() {
@@ -110,15 +111,15 @@ struct CompositorIdleTests {
         try await Task.sleep(for: .milliseconds(300))
         let whileHeld = ticked.load(ordering: .relaxed)
         gate.signaledValue = 1
-        await waitUntil { ticked.load(ordering: .relaxed) == 4 }
+        await waitUntil { ticked.load(ordering: .relaxed) == 8 }
         let done = try #require(rig.context.queue.makeCommandBuffer())
         done.commit()
         await done.completed()
-        // the centre's green, which the layer intensity scales (tick 3 at 100 % wrote its own uniforms last)
+        // the centre's green, which the layer intensity scales (tick 7 at 100 % wrote its own uniforms last)
         let greens = copies.map { Float($0.contents().assumingMemoryBound(to: Float16.self)[(Self.height / 2 * Self.width + Self.width / 2) * 4 + 1]) }
         print("B314: ticks done while the GPU was held: \(whileHeld), canvas greens \(greens)")
-        #expect(whileHeld == 2, "the third tick waits for the first buffer")
-        for (green, intensity) in zip(greens, intensities) { #expect(abs(green - greens[3] * intensity) < 0.01, "\(greens)") }
+        #expect(whileHeld == 8, "eight buffers in flight: no tick waited for the GPU")
+        for (green, intensity) in zip(greens, intensities) { #expect(abs(green - greens[7] * intensity) < 0.01, "\(greens)") }
     }
 
     /// A bottom-up frame (Syphon) is sampled with v0 and v1 swapped, and the crop sides swap with them.
