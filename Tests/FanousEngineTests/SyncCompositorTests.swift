@@ -190,9 +190,13 @@ struct SyncCompositorTests {
         let rig = try await Rig([.slave(group: 1)])
         let channel = LayerAudioChannel()
         rig.layers[0].current!.decoder!.audioChannel = channel
+        let source = RampSource()
         rig.inject(group: 1, position: 15)
         rig.tick()
         #expect(rig.status(0).state == .locked && channel.isActive)
+        channel.fill(source, wanted: 1.5)  // 10 fps: frame 15
+        AudioTests.pull(channel, frames: 480, wanted: 1.5)
+        #expect(abs(channel.nextFramePTS - 1.51) < 1e-6)
         for position in [25.0, 26, 27] {
             rig.inject(group: 1, position: position)
             rig.tick()
@@ -202,6 +206,11 @@ struct SyncCompositorTests {
         rig.inject(group: 1, position: 2)
         rig.tick()
         #expect(channel.isActive, "back in the file")
+        // and the sound lands on the clock again: the ring still holds 1.51 s on, so the producer drains it and reseeks
+        channel.fill(source, wanted: 0.2)
+        AudioTests.pull(channel, frames: 480, wanted: 0.2)
+        channel.fill(source, wanted: 0.2)
+        #expect(abs(channel.nextFramePTS - 0.2) < 1e-6, "\(channel.nextFramePTS)")
     }
 
     /// B320: the compositor computes the layer clock for the tick's target (the tick's nominal presentation time) and

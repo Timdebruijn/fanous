@@ -51,9 +51,11 @@ enum SlaveClock {
         clock.position = state == .locked ? min(span - 1, max(0, implied)) : wrap(predicted, span)
         clock.direction = entry.direction < 0 ? -1 : 1
         clock.finished = entry.finished
-        // held: the master's frame is not in this file (a loop's position runs over [lo − 11/24, hi + 13/24), B372: a
-        // master of the same length is never held, only clamped within its first or last frame)
-        let held = state == .locked && (implied < -LayerClock.lead || implied >= span - LayerClock.lead)
+        // held: the master's frame is not in this file. A loop's position runs over [lo − 11/24, hi + 13/24) of the
+        // master's frames (B372), here 11/24 × fps / masterFps slave frames: a master of the same duration is never held,
+        // only clamped within the first or last frame
+        let edge = LayerClock.lead * fps / Double(entry.fps)
+        let held = state == .locked && (implied < -max(LayerClock.lead, edge) || implied >= span - min(LayerClock.lead, edge))
         let jumped = state == .locked && implied >= 0 && implied <= span - 1 && jump > jumpMillis
         return (state, held ? 0 : fold(implied - predicted, span) * 1000 / fps, jumped, held)
     }
