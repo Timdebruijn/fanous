@@ -7,7 +7,7 @@ import type { PatchEntry, UniverseInfo, UniverseSettingsDoc } from './docs';
 import {
   FALLBACK_FIXTURES, advanceUniverse, blockStart, buildCells, buildPatch, cellLabel, compareUniverse, defaultPair, fixturesText, frameValues,
   groupSlots, interfaceOptions, layEntries, moveAfterLayers, paramAt, paramName, parseUniverseName, parseChannelMap, patchTarget, rangeText, rowStatus, rowSummary,
-  sheetFaults, sheetRows, sheetTSV, sheetUniverse, slotOf, standardStart, summarize, universeHealth, universeName, universeOptions, universeRows, universeSettings, validUniverse,
+  sheetFaults, sheetRows, sheetTSV, sheetUniverse, slotOf, standardStart, summarize, universeHealth, universeLimit, universeName, universeOptions, universeRows, universesRefusedText, universeSettings, validUniverse,
   type ChannelMap, type FixtureRow, type Group, type UniverseRow,
 } from './patch-screen';
 
@@ -85,6 +85,29 @@ describe('universe naming and lists', () => {
     expect(universeHealth({ ...base, ageSeconds: 4 }, 5).tone).toBe('yellow');
     expect(universeHealth({ ...base, ageSeconds: -1 })).toEqual({ tone: 'yellow', text: 'never seen' });
     expect(universeHealth(undefined).tone).toBe('yellow');
+  });
+
+  it('says on the universe what the engine caps did in the last minute (B347)', () => {
+    const base = { id: 'sacn:1', active: true, packets: 1200, source: 'MA3 (p100)', ageSeconds: 0 };
+    const limits = { sourcesRefused: 4985, sourcesReplaced: 1, sendersReplaced: 0, ageSeconds: 3.4 };
+    expect(universeLimit({ ...base, limits })).toEqual({
+      text: 'sACN source refused',
+      title: 'At most 16 sources per universe: 4985 packets of new sACN sources refused, 1 sACN source replaced by a higher priority since the engine started; the last 3 s ago',
+    });
+    expect(universeLimit({ ...base, limits: { ...limits, sourcesRefused: 0 } })?.text).toBe('sACN source replaced');
+    expect(universeLimit({ ...base, limits: { sourcesRefused: 0, sourcesReplaced: 0, sendersReplaced: 2, ageSeconds: 0 } })).toEqual({
+      text: 'over 16 Art-Net senders', title: 'At most 16 sources per universe: 2 Art-Net senders replaced since the engine started; the last 0 s ago',
+    });
+    expect(universeLimit({ ...base, limits: { ...limits, ageSeconds: 61 } })).toBeNull();
+    expect(universeLimit(base)).toBeNull();
+    // receiving, but a console was refused: yellow with the refusal; a lost universe stays red
+    expect(universeHealth({ ...base, limits })).toMatchObject({ tone: 'yellow', text: 'sACN source refused' });
+    expect(universeHealth({ ...base, active: false, ageSeconds: 2.6, limits })).toEqual({ tone: 'red', text: 'lost' });
+    expect(universesRefusedText({ packets: 5300, ageSeconds: 12.2 })).toBe('256-universe limit: 5300 packets of unpatched universes refused since the engine started; the last 12 s ago');
+    expect(universesRefusedText({ packets: 5300, ageSeconds: 60.5 })).toBeNull();
+    expect(universesRefusedText(undefined)).toBeNull();
+    const [row] = universeRows(buildFixtures([at('Layer 1', 'artnet:0.0.0', 1)], 1, null), [{ id: 'artnet:0.0.0', active: true, packets: 9, source: 'desk', ageSeconds: 0, limits }], []);
+    expect(row).toMatchObject({ state: 'sACN source refused', health: { tone: 'yellow', text: 'sACN source refused' } });
   });
 });
 

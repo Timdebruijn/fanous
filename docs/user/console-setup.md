@@ -394,6 +394,16 @@ flowchart TD
   While the backup streams the universe is never silent, so Hold on signal
   loss does not act. The Universes panel shows only the winning source: check
   that the backup is alive on the desk, not in Fanous.
+- **Many sources on one universe.** Fanous keeps 16 sACN sources per
+  universe. A 17th that has no higher priority than the weakest of the 16
+  (never the one in control) is turned away, and one with a higher priority
+  takes the weakest one's place. For a minute after it happens the universe's
+  pill reads **sACN source refused** or **sACN source replaced** in yellow,
+  also while another source keeps it receiving; its tooltip has the counts.
+  On Art-Net, 17 or more senders on one universe read **over 16 Art-Net
+  senders**: their packets still arrive, but their order is no longer checked.
+  Send each universe from the consoles that need it, not from every node on
+  the network.
 - **A backup on the other protocol.** Set the universe's Protocol to Art-Net
   + sACN. Art-Net counts as sACN priority 100 on the paired universe (`S 1`
   for `A 0.0.0`): give the sACN console a priority above 100 to make it the
@@ -411,7 +421,7 @@ flowchart TD
 ## Before the show
 
 - Every patched universe's pill in the status bar is green while the desk
-  runs; the Patch screen's Universes panel shows the winning sender and the
+  runs (not yellow with "sACN source refused" or "replaced"); the Patch screen's Universes panel shows the winning sender and the
   packet count.
 - The toolbar reads 0 collisions.
 - Pin a cell in the DMX monitor to see a channel's received value and what

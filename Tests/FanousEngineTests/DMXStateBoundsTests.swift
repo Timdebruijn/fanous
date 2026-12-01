@@ -236,4 +236,43 @@ struct DMXStateBoundsTests {
         store.queue.sync { store.receive(sacn: SACNData(cid: Self.desk, sourceName: "desk", universe: 5000, slots: [1]), at: 0.1) }
         #expect(store.snapshot(at: 0.1).universes.contains { $0.id == "sacn:5000" && $0.active })
     }
+
+    /// B347: the live document says what the caps did, on the universe they did it on, with counts since the start and the
+    /// seconds since the last one: a 17th sACN source at a priority not above the others is refused, a higher one replaces
+    /// the weakest, a 17th Art-Net sender replaces the oldest, and universes past the 256 held are refused. A universe the
+    /// caps left alone, and a store that refused nothing, carry no new key (the wire is unchanged for them). Before, only
+    /// the log line "DMX limits reached" said any of it.
+    @Test func theLiveDocumentSaysWhatTheCapsDid() throws {
+        let lines = HTTPSServerLogTests.Lines()
+        var patch = Patch.standard(layers: 1, outputs: 1, transport: .sacn)
+        patch.entries.append(PatchEntry(fixture: .layer(2), universe: UniverseID(.artnet, 0), address: 1))
+        let store = Self.store(patch, lines)
+        store.queue.sync {
+            store.receive(sacn: SACNData(cid: Self.desk, sourceName: "desk", priority: 100, universe: 1, slots: [77, 0]), at: 0)
+            store.receive(sacn: SACNData(cid: Self.desk, sourceName: "desk", priority: 100, universe: 2, slots: [77, 0]), at: 0)
+            store.tick(at: 0.1)
+        }
+        let quiet = try JSONValue(encoding: store.snapshot(at: 0.1))
+        #expect(quiet["universesRefused"] == nil)
+        #expect(quiet["universes"]?.array?.allSatisfy { $0["limits"] == nil } == true)
+        store.queue.sync {
+            for n in 1...15 { store.receive(sacn: SACNData(cid: Self.cid(n), sourceName: "node \(n)", priority: 50, universe: 1, slots: [1]), at: 0.5) }
+            for n in 16...20 { store.receive(sacn: SACNData(cid: Self.cid(n), sourceName: "late \(n)", priority: 50, universe: 1, slots: [1]), at: 0.6) }
+            store.receive(sacn: SACNData(cid: Self.cid(99), sourceName: "backup", priority: 90, universe: 1, slots: [1]), at: 0.7)
+            for n in 0..<17 { store.receive(artnet: ArtDmx(portAddress: 0, data: [1, 0]), from: "10.0.0.\(n)", at: 0.8) }
+            for universe in 100..<400 { store.receive(sacn: SACNData(cid: Self.cid(universe), sourceName: "burst", universe: UInt16(universe), slots: [1]), at: 0.9) }
+            store.tick(at: 1)
+        }
+        let snapshot = store.snapshot(at: 3)
+        let s1 = snapshot.universes.first { $0.id == "sacn:1" }?.limits
+        #expect(s1 == UniverseInfo.Limits(sourcesRefused: 5, sourcesReplaced: 1, sendersReplaced: 0, ageSeconds: 2))
+        #expect(snapshot.universes.first { $0.id == "artnet:0.0.0" }?.limits == UniverseInfo.Limits(sourcesRefused: 0, sourcesReplaced: 0, sendersReplaced: 1, ageSeconds: 2))
+        #expect(snapshot.universes.first { $0.id == "sacn:2" }?.limits == nil)
+        let refused = try #require(snapshot.universesRefused)
+        #expect(refused.packets > 0 && refused.ageSeconds == 2.1)
+        let wire = try JSONValue(encoding: snapshot)
+        #expect(wire["universesRefused"]?["packets"]?.int == refused.packets)
+        let s1Wire = wire["universes"]?.array?.first { $0["id"]?.string == "sacn:1" }
+        #expect(s1Wire?["limits"]?["sourcesRefused"]?.int == 5)
+    }
 }

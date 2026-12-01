@@ -221,10 +221,42 @@ export const HOLD_LABELS: Record<UniverseSettingsDoc['holdOnLoss'], string> = { 
 export interface Health {
   tone: 'green' | 'yellow' | 'red';
   text: string;
+  /** the longer text for the pill's tooltip, when there is more than `text` */
+  title?: string;
+}
+
+/** B347: what the engine's caps did on a universe is shown for this long after the last time (the log's "DMX limits
+ * reached in the last minute" has the same window). */
+export const LIMIT_WINDOW = 60;
+
+/**
+ * B347: "sACN source refused" (a 17th source at a priority not above the weakest of 16), "sACN source replaced" (a higher
+ * one took the weakest one's place) or "over 16 Art-Net senders", while the last one is at most `LIMIT_WINDOW` old; the
+ * title has the counts since the engine started. Null otherwise.
+ */
+export function universeLimit(info: UniverseInfo | undefined): { text: string; title: string } | null {
+  const l = info?.limits;
+  if (!l || l.ageSeconds > LIMIT_WINDOW) return null;
+  const text = l.sourcesRefused > 0 ? 'sACN source refused' : l.sourcesReplaced > 0 ? 'sACN source replaced' : 'over 16 Art-Net senders';
+  const counts = [
+    l.sourcesRefused > 0 ? `${plural(l.sourcesRefused, 'packet')} of new sACN sources refused` : '',
+    l.sourcesReplaced > 0 ? `${plural(l.sourcesReplaced, 'sACN source')} replaced by a higher priority` : '',
+    l.sendersReplaced > 0 ? `${plural(l.sendersReplaced, 'Art-Net sender')} replaced` : '',
+  ].filter(Boolean);
+  return { text, title: `At most 16 sources per universe: ${counts.join(', ')} since the engine started; the last ${Math.round(l.ageSeconds)} s ago` };
+}
+
+/** B347: "N packets of universes past 256 refused …" while the last one is at most `LIMIT_WINDOW` old, else null. */
+export function universesRefusedText(refused: { packets: number; ageSeconds: number } | undefined): string | null {
+  if (!refused || refused.ageSeconds > LIMIT_WINDOW) return null;
+  return `256-universe limit: ${plural(refused.packets, 'packet')} of unpatched universes refused since the engine started; the last ${Math.round(refused.ageSeconds)} s ago`;
 }
 
 /** active -> green, silent for at most the loss timeout or never seen -> yellow, lost after having received -> red (DESIGN §12: red = look now). */
 export function universeHealth(info: UniverseInfo | undefined, lossTimeout = 2.5): Health {
+  const limit = universeLimit(info);
+  // a lost universe stays red; otherwise the refusal is the news: a console refused looks like one that is silent
+  if (limit && !(info!.ageSeconds > lossTimeout && !info!.active)) return { tone: 'yellow', ...limit };
   if (info?.active) return { tone: 'green', text: `${plural(info.packets, 'packet')} · ${info.source}` };
   if (!info || info.ageSeconds < 0) return { tone: 'yellow', text: 'never seen' };
   if (info.ageSeconds <= lossTimeout) return { tone: 'yellow', text: `${info.ageSeconds.toFixed(1)} s` };
@@ -753,7 +785,7 @@ export function universeRows(
       : { text: 'not used', tone: 'faint' };
     let health = universeHealth(info, settings.lossTimeout);
     if (on.length === 0 && health.tone === 'red') health = { tone: 'yellow', text: 'quiet' };
-    const state = health.tone === 'green' ? 'receiving' : health.tone === 'red' ? 'lost' : health.text === 'never seen' ? 'never seen' : 'quiet';
+    const state = health.title ? health.text : health.tone === 'green' ? 'receiving' : health.tone === 'red' ? 'lost' : health.text === 'never seen' ? 'never seen' : 'quiet';
     return { id, settings, health, line, ...what, state };
   });
 }

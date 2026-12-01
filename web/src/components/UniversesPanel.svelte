@@ -3,7 +3,7 @@
 <!-- Additional terms under GPLv3 §7 apply: see LICENSE-ADDITIONAL-TERMS.md -->
 <script lang="ts">
   import { app, cmd, programmerLock } from '../lib/state.svelte';
-  import { HOLD_LABELS, PROTOCOL_LABELS, interfaceOptions, parseUniverseName, universeName, type UniverseRow } from '../lib/patch-screen';
+  import { HOLD_LABELS, PROTOCOL_LABELS, interfaceOptions, parseUniverseName, universeName, universesRefusedText, type UniverseRow } from '../lib/patch-screen';
 
   // The universes and their receive settings (B28, DESIGN §6.6). Settings belong to the universe, not to the fixtures on it.
   let { rows, open, onopen }: {
@@ -27,6 +27,7 @@
     <h2>Universes</h2>
     <span class="caption">tap one for its settings</span>
   </div>
+  {#if universesRefusedText(app.live.dmx.universesRefused)}<p class="caption warn refused">{universesRefusedText(app.live.dmx.universesRefused)}</p>{/if}
   {#each rows as u (u.id)}
     {@const expanded = u.id === open}
     <!-- a stable name without the live packet count ("A 0.0.0, Layers 1–8, receiving"); the pill and settings line describe it -->
@@ -35,7 +36,7 @@
       <span class="name mono">{universeName(u.id)}</span>
       <span class="fx" class:warn={u.tone === 'warn'} class:faint={u.tone === 'faint'}>{u.text}</span>
       <span class="meta" id="universe-meta-{u.id}">
-        <span class="pill pill-{u.health.tone}" title={u.health.text}><span class="dot"></span><span class="ellipsis">{u.health.text}</span></span>
+        <span class="pill pill-{u.health.tone}" title={u.health.title ?? u.health.text}><span class="dot"></span><span class="ellipsis">{u.health.text}</span></span>
         <span class="caption">{u.line}</span>
       </span>
     </button>
@@ -115,6 +116,7 @@
   .meta { grid-area: meta; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; }
   .pill { min-width: 0; max-width: 100%; }
   .warn { color: var(--yellow); }
+  .refused { margin: 0; padding: 0 16px 8px; }
   .settings { display: flex; flex-direction: column; gap: 12px; padding: 12px 16px 16px; border-bottom: 1px solid var(--line); box-shadow: inset 3px 0 0 var(--accent); }
   .fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 16px; }
   .fields .select { min-width: 140px; }

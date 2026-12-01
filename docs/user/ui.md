@@ -97,6 +97,14 @@ The universe pill:
   lost after time (2.5 s by default); or heard but not in the patch (the
   Patch screen's Universes panel then says "heard, nothing patched", often a
   universe one off from the one you patched).
+- **Yellow · sACN source refused**, **· sACN source replaced** or **· over
+  16 Art-Net senders**: packets arrive, but in the last minute the limit of
+  16 sources per universe turned a source away or let a higher priority take
+  a weaker one's place; the tooltip has the counts since the engine started
+  ([Console setup](console-setup.md#two-consoles)).
+- **Yellow 256-universe limit**, after the universe pills: Fanous holds 256
+  universes and turned unpatched ones away in the last minute
+  ([Known limitations](reference/known-limitations.md#consoles-and-protocols)).
 - **Red**: a patched universe that was heard and has been quiet for more
   than 2.5 s (the status bar uses that fixed time; the Patch screen's
   Universes panel uses the universe's own Signal lost after time). Its

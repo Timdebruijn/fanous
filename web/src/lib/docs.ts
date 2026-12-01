@@ -115,6 +115,17 @@ export interface UniverseInfo {
   packets: number;
   source: string;
   ageSeconds: number; // -1 = never seen
+  /** B347: what the engine's caps did on this universe since it started; absent when nothing */
+  limits?: UniverseLimits;
+}
+
+/** Packets of new sACN sources refused (16 per universe), sACN sources replaced by a higher priority, Art-Net senders
+ * replaced past 16, and the seconds since the last of them. */
+export interface UniverseLimits {
+  sourcesRefused: number;
+  sourcesReplaced: number;
+  sendersReplaced: number;
+  ageSeconds: number;
 }
 
 export interface LayerStatus {
@@ -246,6 +257,8 @@ export interface LiveDoc {
     internalValues: Record<string, { key: string; raw: number; source: string }[]>;
     /** Seconds until a fixture's UI values are released; only fixtures whose console is being received (B27). */
     uiExpiresIn: Record<string, number>;
+    /** B347: packets of universes refused past the 256 the engine holds, since it started; absent when none */
+    universesRefused?: { packets: number; ageSeconds: number };
   };
   layers: LayerStatus[];
   ingest: IngestJobDoc[];
