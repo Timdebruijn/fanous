@@ -93,14 +93,39 @@ import Testing
         #expect(!mixer.isRunning && counts.starts.load(ordering: .relaxed) == 0, "nothing opened, not the default either")
         #expect(mixer.lastError?.contains("not connected") == true && mixer.lastError?.contains(uid) == true)
         #expect(errors.load(ordering: .relaxed) == 1)
-        #expect(mixer.chosenDeviceMissing() == uid && mixer.deviceUID == uid)
+        #expect(mixer.deviceUID == uid)
 
         mixer.use(device: nil)  // the system default: opened at once, a channel is active
         #expect(await waitUntil { mixer.isRunning })
-        #expect(counts.starts.load(ordering: .relaxed) == 1 && mixer.lastError == nil && mixer.chosenDeviceMissing() == nil)
+        #expect(counts.starts.load(ordering: .relaxed) == 1 && mixer.lastError == nil)
         mixer.use(device: uid)  // while running: closed, and the missing device plays nowhere
         #expect(await waitUntil { !mixer.isRunning })
         #expect(counts.stops.load(ordering: .relaxed) == 1 && mixer.lastError != nil)
+        mixer.stop()
+    }
+
+    /// B4 review: a device switch or an offset change moves the heard time of a playing layer; every channel is told
+    /// to land on the clock at its next pull, or a step of 15 ms (inside the ±20 ms window) would stay for the clip.
+    /// An `audio.set` that names the same device builds the output again (a replugged device has a new CoreAudio id);
+    /// one that does not, leaves it.
+    @Test func aDeviceOrOffsetChangeRealignsAndANamedDeviceRebuilds() async throws {
+        let counts = Counts()
+        let mixer = Self.mixer(counts: counts)
+        mixer.channels[0].setState(wantedPTS: 0, active: true, volume: 1, pan: 0)
+        #expect(await waitUntil { mixer.isRunning })
+        _ = AudioTests.pull(mixer.channels[0], frames: 480, wanted: 0)  // takes the flag the start's offset may have set
+        #expect(!mixer.channels[0].realignPending)
+        mixer.offsetMs = 15
+        #expect(mixer.channels.allSatisfy { $0.realignPending }, "an offset change realigns every channel")
+        _ = AudioTests.pull(mixer.channels[0], frames: 480, wanted: 0.01)
+        mixer.offsetMs = 15
+        #expect(!mixer.channels[0].realignPending, "the same offset does not")
+        mixer.use(device: nil)  // unchanged, not named
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(counts.starts.load(ordering: .relaxed) == 1 && counts.stops.load(ordering: .relaxed) == 0 && !mixer.channels[0].realignPending)
+        mixer.use(device: nil, rebuild: true)  // `audio.set {device: null}`: built again
+        #expect(await waitUntil { counts.starts.load(ordering: .relaxed) == 2 })
+        #expect(counts.stops.load(ordering: .relaxed) == 1 && mixer.isRunning && mixer.channels[0].realignPending)
         mixer.stop()
     }
 }

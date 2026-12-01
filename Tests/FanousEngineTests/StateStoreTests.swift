@@ -435,9 +435,13 @@ extension StateStoreTests {
         let auth = RoleAuth(settingsURL: file, shellTokenURL: nil, iterations: 1000, logger: testLogger)
         try auth.setPassword("pw", for: .programmer)
         let store = StateStore(project: testProject(layers: 1, outputs: 1, libraryRoot: "/x"), logger: testLogger)
-        let showMode = Mutex(false), applied = Mutex<[AudioOutputSettings]>([])
+        let showMode = Mutex(false), applied = Mutex<[AudioOutputSettings]>([]), named = Mutex<[Bool]>([])
         ProjectDocument.registerCommands(
-            on: store, auth: auth, showModeOn: { showMode.withLock { $0 } }, applyAudio: { a in applied.withLock { $0.append(a) } })
+            on: store, auth: auth, showModeOn: { showMode.withLock { $0 } },
+            applyAudio: { a, deviceNamed in
+                applied.withLock { $0.append(a) }
+                named.withLock { $0.append(deviceNamed) }
+            })
         func stored() throws -> JSONValue? { try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: file))["audio"] }
 
         _ = try store.execute("audio.set", args: ["device": "BuiltInSpeakerDevice"], role: .programmer).get()
@@ -448,11 +452,12 @@ extension StateStoreTests {
         #expect(try stored() == ["device": .null, "offsetMs": 40])
         #expect(applied.withLock { $0.map(\.device) } == ["BuiltInSpeakerDevice", "BuiltInSpeakerDevice", nil])
         #expect(applied.withLock { $0.map(\.offsetMs) } == [0, 40, 40])
+        #expect(named.withLock { $0 } == [true, false, true], "an audio.set that names a device rebuilds the output, also the same one")
         #expect(auth.verify("pw", for: .programmer), "the passwords stay in the file")
         #expect(MachineSettings.load(from: file).audio == applied.withLock { $0.last })
         #expect(store.rev == 0, "a machine setting, not a project change")
 
-        for bad: JSONValue in [[:], ["device": ""], ["device": 3], ["offsetMs": 200.5], ["offsetMs": -201], ["offsetMs": "10"]] {
+        for bad: JSONValue in [[:], ["device": ""], ["device": .string(String(repeating: "x", count: 256))], ["device": 3], ["offsetMs": 200.5], ["offsetMs": -201], ["offsetMs": "10"]] {
             #expect(store.execute("audio.set", args: bad, role: .programmer).failureCode == "invalidArgs", "\(bad)")
         }
         #expect(store.execute("audio.set", args: ["offsetMs": 0], role: .operator).failureCode == "forbidden")

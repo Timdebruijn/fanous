@@ -27,7 +27,11 @@ public final class AudioMixer: @unchecked Sendable {
     /// picture (a projector or LED processor that delays the picture), negative earlier (a PA with its own delay).
     public var offsetMs: Double {
         get { Double(offsetNanos.load(ordering: .relaxed)) / 1e6 }
-        set { offsetNanos.store(Int64((min(200, max(-200, newValue.isFinite ? newValue : 0)) * 1e6).rounded()), ordering: .relaxed) }
+        set {
+            let nanos = Int64((min(200, max(-200, newValue.isFinite ? newValue : 0)) * 1e6).rounded())
+            // the heard time moves by the change: a playing layer lands on the clock at its next pull (B4 review)
+            if offsetNanos.exchange(nanos, ordering: .relaxed) != nanos { for channel in channels { channel.realign() } }
+        }
     }
 
     /// Plays to the system default output until `use(device:)` names another (B4).
@@ -88,23 +92,26 @@ public final class AudioMixer: @unchecked Sendable {
     }
 
     /// Plays to the output device with this UID from now on (nil: the system default). A running engine is stopped and
-    /// built again on it at once, a glitch of a few milliseconds; a chosen device that is not connected plays nowhere,
-    /// not on the default (DESIGN §12.1: never the Mac's speakers in a venue), and is tried again at the next start.
-    public func use(device uid: String?) {
+    /// built again on it at once, a glitch of a few milliseconds, and every channel lands on the clock at its next pull
+    /// (the new device's latency moves the heard time); a chosen device that is not connected plays nowhere, not on the
+    /// default (DESIGN §12.1: never the Mac's speakers in a venue), and is tried again at the next start. The same UID
+    /// does nothing unless `rebuild` (an `audio.set` that names a device: a replugged device has a new CoreAudio id).
+    public func use(device uid: String?, rebuild: Bool = false) {
         control.async { [self] in
-            guard device.withLock({ defer { $0 = uid }; return $0 != uid }) else { return }
+            guard device.withLock({ defer { $0 = uid }; return $0 != uid }) || rebuild else { return }
             let reopen = runningFlag.load(ordering: .relaxed) || channels.contains(where: \.isActive)
             if runningFlag.load(ordering: .relaxed) { stopLocked() }
             engine = nil  // a new engine: one whose output was set to a device no longer follows the system default
             startError.withLock { $0 = nil }
+            for channel in channels { channel.realign() }
             if reopen { tryStart() }
         }
     }
 
-    /// The chosen output device's UID when it is not connected (the readiness item); nil with the system default.
-    public func chosenDeviceMissing() -> String? {
-        guard let uid = deviceUID, Self.outputDeviceID(uid: uid) == nil else { return nil }
-        return uid
+    /// CoreAudio says the device list changed: a device that came back while a layer plays (or show mode holds the
+    /// output open) is opened now, not at the next cue. A running output is left alone (B279).
+    public func devicesChanged() {
+        if channels.contains(where: \.isActive) || keepRunning?() == true { ensureRunning() }
     }
 
     private func startLocked() throws {
@@ -161,6 +168,9 @@ public final class AudioMixer: @unchecked Sendable {
     /// Builds the engine on first use (so constructing a mixer never touches audio hardware) and starts it, on the output
     /// device `deviceID` when one is chosen (B4; nil: the system default). Control queue (`startLocked`).
     func start(deviceID: AudioDeviceID?) throws {
+        // an engine kept across an idle stop still holds the id the device had then: CoreAudio gives a replugged device
+        // a new one, so build again on the id the UID resolves to now
+        if let deviceID, let engine, engine.outputNode.auAudioUnit.deviceID != deviceID { self.engine = nil }
         if engine == nil {
             guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(LayerAudioChannel.sampleRate), channels: 2, interleaved: false) else {
                 throw AudioError.converter(kAudioFormatUnsupportedDataFormatError)

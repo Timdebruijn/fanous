@@ -414,10 +414,10 @@ public final class Engine: @unchecked Sendable {
             applySync: { [weak self] in try self?.applySync($0) },
             // `audio.set`: the mixer plays to the new device and offset at once; without rendering there is no mixer, and
             // the saved settings apply at the next start
-            applyAudio: { [weak self] audio in
+            applyAudio: { [weak self] audio, deviceNamed in
                 guard let mixer = self?.render?.mixer else { return }
-                mixer.offsetMs = audio.offsetMs
-                mixer.use(device: audio.device)
+                mixer.offsetMs = audio.offsetMs  // a change lands every playing layer on the clock
+                mixer.use(device: audio.device, rebuild: deviceNamed)
             },
             liveRunning: { [weak self] in
                 Set((self?.liveCatalogs ?? []).flatMap(\.entries).filter(\.running).map(\.file))  // the ranges do not overlap
@@ -1196,13 +1196,20 @@ public final class Engine: @unchecked Sendable {
             })
     }
 
+    /// The chosen output device's UID when the device list does not have it; nil for the system default, and while the
+    /// list is empty (not read yet, or a HAL error: asked again).
+    static func missingDevice(_ uid: String?, in devices: [AudioMixer.OutputDevice]) -> String? {
+        guard let uid, !devices.isEmpty, !devices.contains(where: { $0.uid == uid }) else { return nil }
+        return uid
+    }
+
     /// `live.audio.output` (B4): the setting and its state, as `live.sync` carries its settings. `state`: `default` (the
     /// system default output), `connected` (the chosen device is in the list) or `missing` (it is not: nothing plays);
     /// `error`: why the output did not open the last time it tried. null without rendering (no mixer).
     private func audioOutputLive(_ devices: [AudioMixer.OutputDevice]) -> JSONValue {
         guard let mixer = render?.mixer else { return .null }
         let uid = mixer.deviceUID
-        let state = uid == nil ? "default" : devices.contains { $0.uid == uid } ? "connected" : "missing"
+        let state = uid == nil ? "default" : Self.missingDevice(uid, in: devices) == nil ? "connected" : "missing"
         return [
             "device": uid.map { .string($0) } ?? .null, "offsetMs": .number(mixer.offsetMs), "state": .string(state),
             "error": mixer.lastError.map { .string($0) } ?? .null,
@@ -1372,7 +1379,8 @@ public final class Engine: @unchecked Sendable {
         context.screenPermission = render?.captureCatalog.permissions.screen ?? true ? "granted" : "denied"
         context.ltcInUse = ltcInUse.load(ordering: .relaxed)
         context.microphonePermission = Self.permissionWord(render?.captureCatalog.permissions.microphone ?? .authorized)
-        context.audioDeviceMissing = render?.mixer?.chosenDeviceMissing()
+        // the cached device list (a HAL lookup can take a second, B133); unknown until the first lookup is done
+        context.audioDeviceMissing = Self.missingDevice(render?.mixer?.deviceUID, in: hostFacts.withLock { $0.audioOutputs })
         var masters: [Int: Int] = [:]
         for layer in projectLayers {
             let s = layer.syncStatus.withLock { $0 }
@@ -1919,6 +1927,7 @@ public final class Engine: @unchecked Sendable {
             statuses.append(
                 AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, nil) { [weak self] _, _ in
                     self?.audioDevicesChanged.store(true, ordering: .relaxed)
+                    self?.render?.mixer?.devicesChanged()  // a chosen output that came back while a layer plays (B4)
                     // with LTC in use the list is read off the HAL's thread (B133: it can take a second); B280's reopen follows it
                     guard self?.ltcInUse.load(ordering: .relaxed) == true else { return }
                     DispatchQueue.global(qos: .utility).async { [weak self] in self?.reopenLTCIfDeviceReturned(LTCInput.inputDevices()) }

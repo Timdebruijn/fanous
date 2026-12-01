@@ -288,6 +288,16 @@ extension LiveCatalogTests {
             ])
     }
 
+    /// B4 review: the readiness item and `live.audio.output.state` read the cached device list, never the HAL; an empty
+    /// list (not read yet) counts as unknown, not as missing.
+    @Test func aMissingDeviceIsReadFromTheCachedList() {
+        let list = [AudioMixer.OutputDevice(uid: "BuiltInSpeakerDevice", name: "Speakers", channels: 2, isDefault: true)]
+        #expect(Engine.missingDevice(nil, in: list) == nil)
+        #expect(Engine.missingDevice("BuiltInSpeakerDevice", in: list) == nil)
+        #expect(Engine.missingDevice("usb:1", in: list) == "usb:1")
+        #expect(Engine.missingDevice("usb:1", in: []) == nil)
+    }
+
     /// Readiness item `audiodevice` (B4): fails, and blocks until acknowledged, while settings.json chooses an output
     /// device that is not connected (nothing plays then); the system default or a connected device passes.
     @Test func audioDeviceReadinessItem() throws {

@@ -566,7 +566,7 @@ public enum ProjectDocument {
         on store: StateStore, auth: RoleAuth, showModeOn: @escaping @Sendable () -> Bool = { false },
         checkLibraryRoot: @escaping @Sendable (String) throws -> Void = { _ in },
         applySync: @escaping @Sendable (SyncSettings) throws -> Void = { _ in },
-        applyAudio: @escaping @Sendable (AudioOutputSettings) -> Void = { _ in },
+        applyAudio: @escaping @Sendable (_ audio: AudioOutputSettings, _ deviceNamed: Bool) -> Void = { _, _ in },
         liveRunning: @escaping @Sendable () -> Set<Int> = { [] },
         liveNow: @escaping @Sendable (LiveCatalog.Kind) -> JSONValue? = { _ in nil },
         authorizeCamera: @escaping @Sendable () -> Void = {},
@@ -992,7 +992,7 @@ public enum ProjectDocument {
                 var members: [String: JSONValue] = [:]  // only these are written; the others keep the file's values (B79)
                 guard args["device"] != nil || args["offsetMs"] != nil else { throw CommandError.invalidArgs("args: { device?, offsetMs? }") }
                 if let value = args["device"] {
-                    guard value == .null || value.string?.isEmpty == false else { throw CommandError.invalidArgs("device must be a device UID or null") }
+                    guard value == .null || (1...255).contains(value.string?.count ?? 0) else { throw CommandError.invalidArgs("device must be a device UID (up to 255 characters) or null") }
                     members["device"] = value
                 }
                 if let value = args["offsetMs"] {
@@ -1006,7 +1006,7 @@ public enum ProjectDocument {
                 } catch {
                     throw CommandError("failed", "cannot save settings: \(error)")
                 }
-                applyAudio(audio)
+                applyAudio(audio, args["device"] != nil)
                 return nil
             })
         registerUniverseCommands(on: store)
