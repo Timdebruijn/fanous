@@ -5,6 +5,7 @@
 import Foundation
 import FanousCore
 import Logging
+import Synchronization
 import Testing
 
 @testable import FanousEngine
@@ -493,5 +494,73 @@ struct UniverseSettingsEngineTests {
         settings.interface = "en5"
         store.setUniverseSettings([Self.a0: settings])
         #expect(store.missingInterfaces() == ["artnet:0.0.0: en5"])
+    }
+
+    // MARK: ArtPollReply address (B166)
+
+    static let show = NetworkInterface(name: "en7", address: "10.10.0.5", netmask: "255.255.0.0", mac: [0x02, 0x11, 0x22, 0x33, 0x44, 0x55])
+    static let wifi = NetworkInterface(name: "en0", address: "192.168.1.20", netmask: "255.255.255.0", mac: [0x02, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE])
+    static let lo = NetworkInterface(name: "lo0", address: "127.0.0.1", netmask: "255.0.0.0", loopback: true)
+
+    /// The interface whose subnet holds the poller answers, whatever the getifaddrs order; a poller on neither subnet
+    /// gets the first non-loopback interface, as before; no interface at all gives 127.0.0.1 and a zero MAC.
+    @Test func theReplyNamesThePollersInterface() {
+        let table = [Self.lo, Self.wifi, Self.show]
+        #expect(ArtNetReceiver.replyAddress(for: "10.10.3.4", in: table) == ([10, 10, 0, 5], Self.show.mac!))
+        #expect(ArtNetReceiver.replyAddress(for: "::ffff:10.10.3.4", in: table) == ([10, 10, 0, 5], Self.show.mac!))
+        #expect(ArtNetReceiver.replyAddress(for: "192.168.1.7", in: table) == ([192, 168, 1, 20], Self.wifi.mac!))
+        #expect(ArtNetReceiver.replyAddress(for: "172.16.0.9", in: table) == ([192, 168, 1, 20], Self.wifi.mac!), "neither: the first, as before")
+        #expect(ArtNetReceiver.replyAddress(for: "127.0.0.1", in: table) == ([192, 168, 1, 20], Self.wifi.mac!), "loopback never answers")
+        var noMAC = Self.show
+        noMAC.mac = nil
+        #expect(ArtNetReceiver.replyAddress(for: "10.10.3.4", in: [noMAC]) == ([10, 10, 0, 5], [0, 0, 0, 0, 0, 0]))
+        #expect(ArtNetReceiver.replyAddress(for: "10.10.3.4", in: [Self.lo]) == ([127, 0, 0, 1], [0, 0, 0, 0, 0, 0]))
+    }
+
+    /// Over the wire with a real console's ArtPoll (QLC+, `Tests/Fixtures/captures/artnet/qlcplus-poll-000.bin`) from
+    /// 127.0.0.1 and an injected table: with an interface whose subnet holds 127.0.0.1 (not flagged loopback) the reply
+    /// names it and its MAC; without one, the first interface. The bytes differ from the reply before B166 (the first
+    /// address, a zero MAC) in IP (10–13), MAC (201–206) and BindIp (207–210) only.
+    @Test func aRealPollIsAnsweredWithTheInterfaceOnItsSubnet() async throws {
+        let poll = try Data(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Fixtures/captures/artnet/qlcplus-poll-000.bin"))
+        guard case .poll = try ArtNet.parse(Array(poll)) else { Issue.record("the fixture is not an ArtPoll"); return }
+        let local = NetworkInterface(name: "en9", address: "127.0.0.9", netmask: "255.0.0.0", mac: [0x02, 0x01, 0x02, 0x03, 0x04, 0x05])
+        let table = Mutex([Self.wifi, local])
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        store.interfaceList = { table.withLock { $0 } }
+        let artnet = ArtNetReceiver(store: store, logger: testLogger, nodeName: "test", port: 0)
+        try artnet.start()
+        defer { artnet.stop() }
+        let port = try await listeningPort { artnet.boundPort }
+        func reply() async -> [UInt8]? {
+            var answer: [UInt8]?
+            _ = await waitUntil {
+                let fd = socket(AF_INET, SOCK_DGRAM, 0)
+                defer { close(fd) }
+                _ = withSockaddr(port: port, host: "127.0.0.1") { sendto(fd, Array(poll), poll.count, 0, $0, $1) }
+                setReceiveTimeout(fd, 0.1)
+                var buffer = [UInt8](repeating: 0, count: 1500)
+                let count = recv(fd, &buffer, buffer.count, 0)
+                if count > 0 { answer = Array(buffer[0..<count]) }
+                return answer != nil
+            }
+            return answer
+        }
+        let before = ArtPollReply.replies(
+            universes: store.universes, ipAddress: [192, 168, 1, 20], shortName: "test", longName: "\(Attribution.projectName) Media Server",
+            nodeReport: "#0001 [0000] \(Attribution.projectName) \(FanousVersion.string)")[0].encoded()
+
+        let matched = try #require(await reply())
+        #expect(matched.count == 239)
+        #expect(Array(matched[10..<14]) == [127, 0, 0, 9] && Array(matched[207..<211]) == [127, 0, 0, 9], "IP and BindIp")
+        #expect(Array(matched[201..<207]) == local.mac!)
+        let changed = matched.indices.filter { matched[$0] != before[$0] }
+        #expect(changed.allSatisfy { (10..<14).contains($0) || (201..<211).contains($0) }, "only the address and MAC fields: \(changed)")
+
+        table.withLock { $0 = [Self.wifi] }
+        let fallback = try #require(await reply())
+        #expect(Array(fallback[10..<14]) == [192, 168, 1, 20] && Array(fallback[201..<207]) == Self.wifi.mac!)
+        #expect(fallback.indices.filter { fallback[$0] != before[$0] }.allSatisfy { (201..<207).contains($0) }, "only the MAC differs from before")
     }
 }

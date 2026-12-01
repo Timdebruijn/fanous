@@ -64,10 +64,10 @@ public final class ArtNetReceiver: @unchecked Sendable {
             if let data, let packet = try? ArtNet.parse(Array(data)) {
                 switch packet {
                 case .dmx(let dmx): store.receive(artnet: dmx, from: source)
-                case .poll: reply(to: connection)
+                case .poll: reply(to: connection, from: source)
                 case .address(let address):
                     // a node answers ArtAddress with an ArtPollReply (Art-Net 4); only AcCancelMerge acts (B306)
-                    reply(to: connection)
+                    reply(to: connection, from: source)
                     if address.command == ArtAddress.cancelMerge { store.cancelMerge(from: source) }
                 case .timeCode: break  // the Art-Net timecode source (docs/timecode-out.md §4) reads it; nothing yet
                 }
@@ -77,12 +77,26 @@ public final class ArtNetReceiver: @unchecked Sendable {
         }
     }
 
-    private func reply(to connection: NWConnection) {
-        let ip = SystemInfo.ipv4Addresses.first.flatMap { IPv4Address($0).map { Array($0.rawValue) } } ?? [127, 0, 0, 1]
+    /// One `getifaddrs` walk per ArtPoll, as before B166 (a desk polls every 2.5–3 s); `source` is the poller's address.
+    private func reply(to connection: NWConnection, from source: String) {
+        let (ip, mac) = Self.replyAddress(for: source, in: store.interfaceList())
         let replies = ArtPollReply.replies(
             universes: store.universes, ipAddress: ip, shortName: nodeName, longName: "\(Attribution.projectName) Media Server",
             nodeReport: "#0001 [0000] \(Attribution.projectName) \(FanousVersion.string)")
-        for reply in replies { connection.send(content: Data(reply.encoded()), completion: .idempotent) }
+        for var reply in replies {
+            reply.mac = mac
+            connection.send(content: Data(reply.encoded()), completion: .idempotent)
+        }
+    }
+
+    /// The IP and MAC an ArtPollReply names (B166): the interface whose subnet holds the poller, so a desk that unicasts
+    /// to the nodes it found reaches the show adapter and not the Wi-Fi; otherwise the first non-loopback interface, as
+    /// before; 127.0.0.1 without one. The MAC is zero when the interface has none.
+    static func replyAddress(for source: String, in interfaces: [NetworkInterface]) -> (ip: [UInt8], mac: [UInt8]) {
+        let candidates = interfaces.filter { !$0.loopback }
+        let match = candidates.first { IPv4Subnet(address: $0.address, netmask: $0.netmask)?.contains(source) == true } ?? candidates.first
+        guard let match, let address = IPv4Subnet.parse(match.address) else { return ([127, 0, 0, 1], [0, 0, 0, 0, 0, 0]) }
+        return (withUnsafeBytes(of: address.bigEndian) { Array($0) }, match.mac ?? [0, 0, 0, 0, 0, 0])
     }
 
     static func host(of endpoint: NWEndpoint) -> String {
