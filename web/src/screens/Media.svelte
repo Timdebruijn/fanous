@@ -255,10 +255,13 @@
       {/if}
       {#each zeroGroups(zeroItems, capture) as group (group.kind)}
         <h2 class="zero-title">{group.title}</h2>
+        {#if group.kind === 'syphon' && (app.live.syphon?.unnumbered?.length ?? 0) > 0}
+          <p class="caption">Running without a number: {app.live.syphon?.unnumbered?.join(', ')}. Number them on the <a href="#/inputs">Inputs screen</a> to put them on a layer.</p>
+        {/if}
         {#if group.list.length === 0}
           <p class="caption">{group.kind === 'capture'
             ? 'No cameras or capture cards found. One connected to this Mac appears here with the lowest free number from 1.'
-            : 'No Syphon servers running. When another app on this Mac starts one, it appears here with the lowest free number from 150.'}</p>
+            : 'No numbered Syphon servers. A server another app on this Mac starts gets its number on the Inputs screen (Number), from 150.'}</p>
         {:else}
           <ul class="panel zero" aria-label={group.title}>
             {#each group.list as item (item.file)}

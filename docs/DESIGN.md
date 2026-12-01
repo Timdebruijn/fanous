@@ -1526,11 +1526,16 @@ route (`{folder: 0, file, syphon: "App/Server"}`) is gone since 2026-11-06:
 screen) is skipped with a warning.
 `Syphon/SyphonCatalog.swift` follows Syphon's directory (an unconnected
 `SyphonInput` for its announce/update/retire notifications, which need the
-main run loop) and gives each new server the lowest free number; a server that goes keeps
+main run loop). Since B343 (owner decision 2026-12-01) a server gets a number only when it
+is picked: `syphon.number {server}` (programmer, refused under show lock, not undoable) gives a running server
+listed in `live.syphon.unnumbered` the lowest free number in the project, which the catalog adopts; until then
+no layer, cue or console can select it, since all of them select by number. Numbers a project already has are
+kept. A server that goes keeps
 its number (`running` false), one that returns with
-the same app and server name takes it again, a rename keeps it, past 20 a new
-server gets none (`live.syphon.unnumbered`). Identity while running is the directory's UUID, so two
-servers with one name (two engines' canvases) get a number each and connect
+the same app and server name takes it again, a rename keeps it, past 20 a pick
+is refused. Identity while running is the directory's UUID, so two
+servers with one name (two engines' canvases) that have a number each (from before B343: a second one
+cannot be picked while the first has a number) connect
 to the right one (`SyphonInput.connect(uuid:)`); the engine's own canvas
 server is left out. Since B340 the canvas is announced in the Syphon
 directory only by an engine with the network on; every other server is private

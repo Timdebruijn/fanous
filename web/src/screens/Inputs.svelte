@@ -42,6 +42,14 @@
   }
   const editLock = $derived(programmerLock());
   const authorizeLock = $derived(editLock ?? (app.live.show.mode ? 'Leave show mode first' : undefined));
+  // B343: a Syphon server gets a number only when it is picked here; a console selects by number
+  const syphonFull = $derived((app.live.syphon?.servers.length ?? 0) >= 20);
+  const numberLock = $derived(editLock ?? (syphonFull ? 'All 20 numbers are taken: forget a server that is not running first' : undefined));
+  /** gives the server the lowest free number and selects it */
+  async function numberServer(server: string) {
+    const file = await cmd('syphon.number', { server });
+    if (typeof file === 'number') go('inputs', String(file), true);
+  }
 
   const KIND = { capture: 'Camera or capture card', screen: 'Display', syphon: 'Syphon server', generator: '' } as const;
   const NOUN = { capture: 'device', screen: 'display', syphon: 'server', generator: '' } as const;
@@ -134,16 +142,28 @@
         {/if}
       </div>
       {#if group.kind === 'syphon' && unnumbered.length > 0}
-        <p class="caption" role="status">Not numbered, all 20 numbers are taken: {unnumbered.join(', ')}. Forget a server that is not running to free one.</p>
+        <p class="caption">Not numbered: a console selects a Syphon server by its number, so press Number once before a console can select it.</p>
+        <ul class="panel" aria-label="Syphon servers without a number">
+          <!-- two engines' canvases share a name: keyed by place -->
+          {#each unnumbered as server, i (i)}
+            <li class="list-row item">
+              <span class="num mono">—</span>
+              <span class="dot dot-green" aria-hidden="true"></span>
+              <span class="ellipsis grow" title={server}>Syphon: {server}</span>
+              <button type="button" class="btn" disabled={numberLock !== undefined} title={numberLock ?? 'Give it the lowest free number from 150; it keeps it until you forget it'}
+                onclick={() => void numberServer(server)}>Number</button>
+            </li>
+          {/each}
+        </ul>
       {/if}
       {#if group.kind === 'screen'}
         <p class="caption">A display used as a Fanous output reads not running (one that was an output from the start gets no number).</p>
       {/if}
-      {#if group.list.length === 0}
+      {#if group.list.length === 0 && (group.kind !== 'syphon' || unnumbered.length === 0)}
         <p class="caption">{group.kind === 'capture'
           ? 'No cameras or capture cards found. One connected to this Mac appears here with the lowest free number from 1; it keeps that number, also across engine restarts, until you forget it here.'
-          : 'No Syphon servers running. When another app on this Mac starts one, it appears here with the lowest free number from 150; it keeps that number, also across engine restarts, until you forget it here.'}</p>
-      {:else}
+          : 'No Syphon servers running. When another app on this Mac starts one, it appears here without a number; Number gives it the lowest free number from 150, which it keeps, also across engine restarts, until you forget it here.'}</p>
+      {:else if group.list.length > 0}
         <ul class="panel" aria-label={group.title}>
           {#each group.list as item (item.file)}
             {@const layer = openOn(item.file)}
@@ -225,7 +245,7 @@
       </dl>
       {#if !picked.running && !picked.inUse}
         <div class="actions">
-          <button class="btn" disabled={editLock !== undefined} title={editLock ?? `Free this number: a console cue on it then selects the next new ${NOUN[picked.kind]} (undo brings it back)`}
+          <button class="btn" disabled={editLock !== undefined} title={editLock ?? (picked.kind === 'syphon' ? 'Free this number: a console cue on it then selects the next server you number (undo brings it back)' : `Free this number: a console cue on it then selects the next new ${NOUN[picked.kind]} (undo brings it back)`)}
             onclick={() => void forget(picked.kind, picked.file)}>Forget</button>
         </div>
       {/if}
