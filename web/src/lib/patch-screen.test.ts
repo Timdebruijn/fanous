@@ -107,7 +107,7 @@ describe('universe naming and lists', () => {
     const two = { ...base, id: 'artnet:0.0.0', source: '10.0.0.1 (10.0.0.2 standby)', conflict: true };
     expect(universeLimit(two)).toEqual({
       text: 'two Art-Net senders: 10.0.0.1 in control, 10.0.0.2 standby', short: '2 senders',
-      title: 'Art-Net has no priority: stop one console, send AcCancelMerge from the one that should be in control, or use sACN with priorities',
+      title: 'Planned main and backup. If not meant: stop one console, send AcCancelMerge from the one that should be in control, or use sACN with priorities (Art-Net has no priority)',
       warn: false,
     });
     // the owner's decision of 2026-12-01: two senders are no warning: green, with the text that names them

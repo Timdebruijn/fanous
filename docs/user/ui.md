@@ -104,7 +104,8 @@ The universe pill:
   the engine started ([Console setup](console-setup.md#two-consoles)).
 - **Green · 2 senders**: two Art-Net consoles send the universe, one in
   control and one standby, for as long as both send: a main and a backup,
-  not a warning; the tooltip says what to do if it is not meant
+  no warning on screen (the log notes it); the tooltip says what to do if it
+  is not meant
   ([Console setup](console-setup.md#two-consoles)).
 - **Red**: a patched universe that was heard and has been quiet for more
   than 2.5 s (the status bar uses that fixed time; the Patch screen's

@@ -250,7 +250,7 @@ export function universeLimit(info: UniverseInfo | undefined): { text: string; s
     return {
       text: names ? `two Art-Net senders: ${names[1]} in control, ${names[2]} standby` : 'two Art-Net senders: one in control, one standby',
       short: '2 senders',
-      title: 'Art-Net has no priority: stop one console, send AcCancelMerge from the one that should be in control, or use sACN with priorities',
+      title: 'Planned main and backup. If not meant: stop one console, send AcCancelMerge from the one that should be in control, or use sACN with priorities (Art-Net has no priority)',
       warn: false,
     };
   }

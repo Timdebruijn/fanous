@@ -404,8 +404,8 @@ flowchart TD
   hears is in control and the other is the standby, whose levels do not
   apply. The Universes panel reads "two Art-Net senders: 10.0.0.1 in
   control, 10.0.0.2 standby", the one in control first, and the universe's
-  pill stays green with **2 senders** (a planned main and backup is not a
-  warning); System › Machine › DMX universes has the packet count
+  pill stays green with **2 senders** (a planned main and backup: no
+  warning on screen; the log notes it); System › Machine › DMX universes has the packet count
   (it includes the standby's packets), and the log warns "two Art-Net
   senders on one universe". The backup takes over when the main has been silent for the
   universe's Signal lost after, but at least 4.5 s (an idle Art-Net desk
