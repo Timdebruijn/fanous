@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- After a crash or Engine › Restart Engine in show mode the values the UI, OSC and MIDI set come back, and each layer plays its clip on from where it was, up to a second back (B334) (PR #N)
+- After a crash or Engine › Restart Engine in show mode the values the UI, OSC and MIDI set come back, and each layer plays its clip on from where it was, up to a second back (B334) (PR #608)
 - Docs: backlog rows B231, B247, B89 and B108 keep the five-cell table layout (a sixth cell, bare or escaped pipes in cells), and the finished rows B19 and B62 are struck (PR #570)
 - Docs: backlog rows B274 and B359 struck as done by PR #560 and PR #532, B276 narrowed to what is still open (PR #571)
 - Docs: DESIGN §4.2 describes the decoder request, the frame selection and the ring depth as the code has them (B374) (PR #572)
