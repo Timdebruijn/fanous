@@ -1364,7 +1364,8 @@ Fanous Library/
   outside range are indexed as **invalid** and shown in red in the Media
   screen; they are never addressable from DMX.
 - The index is built at start and kept current with FSEvents (throttled:
-  one rescan 500 ms after the first event of a burst), on the root's real path also while the root does not exist yet
+  one rescan 500 ms after the first event of a burst; `POST
+  /api/library/rescan` joins the same burst, B305), on the root's real path also while the root does not exist yet
   (B140: FSEvents resolves symlinks only in a path that exists). An event on
   a name the scan does not list (a path component under the root starting
   with `.` or `_`: `_incoming` uploads, `_originals`, `.ingest-…` temp files)
@@ -4167,7 +4168,7 @@ arrows (±1 fine, ±10 coarse with Shift, ±0.1 with Alt).
   library, ingest, the channel map, metrics, `/healthz`, the session and
   login/logout, and it mutates state itself (`POST /api/ingest`, its
   cancel/remove, `PUT /api/upload/…`, `POST /api/library/folder`,
-  `/api/library/rescan` with any method, login/logout); REST has no Origin
+  `POST /api/library/rescan`, login/logout); REST has no Origin
   check, so its CSRF protection is the `SameSite=Strict` cookie. The full
   route table with roles is `docs/user/reference/api.md`.
 - The protocol sketch above omits `role` in `hello` (read; default

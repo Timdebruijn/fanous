@@ -21,6 +21,7 @@
   import { folderZeroItems, layerNumbers, layersShowing, zeroCaption, zeroDot, zeroGroups } from '../lib/layers';
   import { lowestFree } from '../lib/outputs';
   import { LOCKED_TITLE } from '../lib/patch-screen';
+  import { lockTitle } from '../lib/show';
   import { plural } from '../lib/system';
 
   interface Upload {
@@ -61,6 +62,7 @@
   const probing = $derived(folders.some((f) => f.items.some((i) => i.status === 'probing')));
   const inFlight = $derived(activeSources(app.live.ingest));
   const locked = $derived(!can('programmer'));
+  const rescanLock = $derived(lockTitle('operator', can('operator'), false));
   const picked = $derived(shown.find((i) => i.path === selectedItem));
   const playable = $derived(picked !== undefined && picked.file !== null && current?.number != null && picked.status === 'playable');
   const layerList = $derived(layerNumbers(app.project.layerCount));
@@ -124,8 +126,10 @@
     rescanning = true;
     const error = await post('/api/library/rescan');
     if (error) notice = `Rescan failed: ${error}`;
+    // the rescan runs 0.5 s later (B305); one that finds a change bumps scannedAt, which reloads. One that finds none
+    // shows nothing, so the button stays busy until the rescan is surely done
+    else await new Promise((resolve) => setTimeout(resolve, 1000));
     rescanning = false;
-    await load();
   }
 
   async function transcode(item: LibraryItem, codec: string, fps: number | null) {
@@ -185,7 +189,7 @@
           <h2 id="lib-title">Library</h2>
           <div class="caption mono ellipsis" title={library?.root ?? app.live.library.root}>{library?.root ?? app.live.library.root}</div>
         </div>
-        <button class="btn btn-icon" aria-label="Rescan" title="Rescan the library" disabled={rescanning} onclick={rescan}>
+        <button class="btn btn-icon" aria-label="Rescan" title={rescanLock ?? 'Rescan the library'} disabled={rescanning || rescanLock !== undefined} onclick={rescan}>
           <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6M20.49 15a9 9 0 1 1-2.12-9.36L23 10" /></svg>
         </button>
       </header>

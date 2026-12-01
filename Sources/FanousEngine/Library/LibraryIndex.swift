@@ -855,8 +855,8 @@ public final class LibraryIndex: @unchecked Sendable {
         return path.dropFirst(prefix.count).split(separator: "/").contains { $0.hasPrefix(".") || $0.hasPrefix("_") }
     }
 
-    /// Debounced: one rescan 500 ms after the first event of a burst (DESIGN.md §8.1).
-    private func scheduleRescan() {
+    /// Debounced: one rescan 500 ms after the first event or `POST /api/library/rescan` of a burst (DESIGN.md §8.1).
+    func scheduleRescan() {
         eventQueue.async { [self] in
             guard !rescanPending else { return }
             rescanPending = true

@@ -16,6 +16,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Web: a layer whose next selection did not open reads a yellow "Not answering" or "Open failed" and keeps describing the clip it plays, no longer a red "Decoder error" (B370) (PR #509)
 - Web + engine: System › Live metrics has a "stale frames" tile and the status bar adds "· N stale" to dropped while a movie layer showed a frame other than its play position; the live document's `metrics` gains `staleFrames` (B384) (PR #511)
 - Engine: a movie whose audio track the engine does not read plays its picture without sound, with a yellow Warning and the reason on its layer, instead of failing to open (B471) (PR #513)
+- Engine: `/api/library/rescan` takes POST and the operator role and is debounced with the library's file events (one rescan 0.5 s after a burst); the Media screen greys out Rescan below operator (B305) (PR #508)
 
 - Web: svelte 5.59.1 → 5.59.2, runtime fixes (stale derived after a disconnect, effect flushing) (PR #506)
 
