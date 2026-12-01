@@ -325,11 +325,13 @@ display link's `targetTimestamp`:
 
 - `position` (in media frames, fractional), `speed`, `direction`, `in`, `out`,
   `mode` (§6.2). Timecode mode sets `position = (tc − offset) × fps` each tick.
-- The compositor writes the clock's *predicted* positions for the next N ticks
-  into the layer's `DecodeRequest` slot (atomic); the decoder thread reads it
-  and fills the frame ring ahead in play direction. Ring depth per tier (4 by
-  default, 8 for ≤1080p). Reverse play reads samples backwards; bounce flips
-  direction at in/out.
+- Every tick the compositor calls `LayerDecoder.request(frame:direction:loop:bounce:)` with the clock's frame (the
+  frame selection below), the play direction and, in the loop and bounce modes, the frame range. It stores three
+  relaxed atomics and never blocks; the decode thread is woken only when the frame or the direction changed. The
+  thread fills the frame ring ahead in play direction, reads across a loop's wrap and turns at a bounce's ends itself
+  (B293), and decodes nothing before the first request (B294). The ring holds 8 frames per layer
+  (`SceneConfig.ringCapacity`, `scene.json` `ringCapacity`), for every tier and size; the bench uses the same
+  default. Reverse play reads samples backwards; bounce flips direction at in/out.
 - On file change / retrigger / large seek (> ring depth), the decoder flushes
   and restarts; the compositor shows the previous frame (or black, per layer
   setting) until the first new frame is ready, then starts the dissolve if
@@ -375,8 +377,10 @@ display link's `targetTimestamp`:
   and of every rate ratio with a denominator dividing 8 or 12 (quarter speed,
   25p and 50p on 60 Hz), and 0.058 frame clear of 3-2 pulldown. A trigger's
   tick shows the first frame; a once mode ends when the clock's frame passes
-  the out point. The compositor picks, from the whole ring, the frame closest
-  at-or-before the clock's frame; frames older than that are released to the
+  the out point. The compositor picks, from the whole ring, the frame fewest
+  frames behind the clock's frame in play direction (a frame ahead of it counts as nearly a whole clip behind, so it
+  is never picked over an earlier one; when the nearest is `capacity + 2` or more behind, the layer holds its picture and
+  the decoder restarts at the request); frames older than that are released to the
   pool (not the frames shown last tick and the one before), and none before the command
   buffer of the last tick that drew it has completed: a seek's drain waits
   for that too, holding the picture meanwhile (B405). There is **no frame
