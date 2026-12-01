@@ -496,6 +496,12 @@ public final class DMXStore: @unchecked Sendable {
         queue.sync { resolvers[fixture]?.resolved(parameter).raw }
     }
 
+    /// The values these parameters show now, in one sync (B446: where a cue's fades start); nil for a fixture that does
+    /// not exist.
+    public func resolvedRaw(_ keys: [(FixtureRef, ParameterID)]) -> [UInt16?] {
+        queue.sync { keys.map { resolvers[$0.0]?.resolved($0.1).raw } }
+    }
+
     /// Compare (`output.show`): `preset` on outputs `ids` for 5 s from now, or 0 to end it.
     public func show(_ ids: [Int], preset: Int) {
         queue.async { [self] in show(ids, preset: preset, at: Self.now) }

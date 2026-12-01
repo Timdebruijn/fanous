@@ -103,6 +103,10 @@ public struct CueEngine: Sendable {
 
     public init(list: CueList) { self.list = list }
 
+    /// What shows now for a fire's values, in their order (nil: unknown): a fade starts there, not at the cue list's own
+    /// last value, which a console or a fader may have moved since (B446). Read once per fire, never per fade step.
+    public typealias Shown = ([CueValue]) -> [UInt16?]
+
     public mutating func replace(list: CueList) {
         let old = self.list.cues
         self.list = list
@@ -127,20 +131,20 @@ public struct CueEngine: Sendable {
         return index < list.cues.count ? list.cues[index] : nil
     }
 
-    public mutating func go(at time: TimeInterval) {
+    public mutating func go(at time: TimeInterval, shown: Shown = { _ in [] }) {
         let index = (currentIndex ?? -1) + 1
         guard index < list.cues.count else { return }
-        fire(index: index, at: time)
+        fire(index: index, at: time, shown: shown)
     }
 
-    public mutating func back(at time: TimeInterval) {
+    public mutating func back(at time: TimeInterval, shown: Shown = { _ in [] }) {
         guard let index = currentIndex, index > 0 else { return }
-        fire(index: index - 1, at: time)
+        fire(index: index - 1, at: time, shown: shown)
     }
 
-    public mutating func goto(number: Double, at time: TimeInterval) {
+    public mutating func goto(number: Double, at time: TimeInterval, shown: Shown = { _ in [] }) {
         guard let index = list.index(ofNumber: number) else { return }
-        fire(index: index, at: time)
+        fire(index: index, at: time, shown: shown)
     }
 
     /// What the list asserts, by owning cue, a running fade at its target: what a resume after a crash or a restart
@@ -179,7 +183,7 @@ public struct CueEngine: Sendable {
 
     /// Fires every cue whose trigger lies in (previous, current]. A jump backwards re-arms. A time that does not run (an
     /// MTC locate, B292) fires nothing, like a jump: the cues it passes are skipped.
-    public mutating func timecode(_ timecode: Timecode, at time: TimeInterval, running: Bool = true) {
+    public mutating func timecode(_ timecode: Timecode, at time: TimeInterval, running: Bool = true, shown: Shown = { _ in [] }) {
         let seconds = timecode.secondsValue
         // an LTC park: the last running frame R went in as R + 1 (B290), the still frame as R; the last time stays, so the
         // cue at R + 1 is not armed again to fire a second time on play
@@ -191,20 +195,21 @@ public struct CueEngine: Sendable {
         for (index, cue) in list.cues.enumerated() {
             guard let trigger = cue.timecodeTrigger else { continue }
             let at = trigger.secondsValue
-            if at > last + eps && at <= seconds + eps { fire(index: index, at: time) }
+            if at > last + eps && at <= seconds + eps { fire(index: index, at: time, shown: shown) }
         }
     }
 
-    private mutating func fire(index: Int, at time: TimeInterval) {
+    private mutating func fire(index: Int, at time: TimeInterval, shown: Shown) {
         let cue = list.cues[index]
         currentID = cue.id
-        for value in cue.values {
+        let showing = cue.values.contains { $0.fadeTime ?? cue.fadeTime > 0 } ? shown(cue.values) : []  // no read for a cue that snaps
+        for (i, value) in cue.values.enumerated() {
             let key = Key(fixture: value.fixture, parameter: value.parameter)
             let spec = ChannelMap.spec(value.parameter)
             let duration = value.fadeTime ?? cue.fadeTime
             owner[key] = cue.id
             fired.insert(key)
-            let from = Double(currentRaw(key, at: time) ?? spec.defaultRaw)
+            let from = Double((i < showing.count ? showing[i] : nil) ?? currentRaw(key, at: time) ?? spec.defaultRaw)
             if spec.isContinuous && duration > 0 {
                 fades[key] = Fade(from: from, to: Double(spec.clamped(value.raw)), start: time, duration: duration)
             } else {
@@ -221,11 +226,12 @@ public struct CueEngine: Sendable {
         return held[key]
     }
 
-    /// Advances fades and follows; returns every value the cue list currently asserts.
-    public mutating func tick(at time: TimeInterval) -> [CueValue] {
+    /// Advances fades and follows; returns every value the cue list currently asserts. `shown` is asked only when a follow
+    /// fires.
+    public mutating func tick(at time: TimeInterval, shown: Shown = { _ in [] }) -> [CueValue] {
         if let follow, time >= follow.fireAt {
             self.follow = nil
-            if let at = list.cues.firstIndex(where: { $0.id == follow.from }), at + 1 < list.cues.count { fire(index: at + 1, at: time) }
+            if let at = list.cues.firstIndex(where: { $0.id == follow.from }), at + 1 < list.cues.count { fire(index: at + 1, at: time, shown: shown) }
         }
         for (key, fade) in fades where time >= fade.start + fade.duration {
             held[key] = UInt16(fade.to.rounded())

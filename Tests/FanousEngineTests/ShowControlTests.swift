@@ -194,6 +194,47 @@ struct ShowControlTests {
         #expect(await waitUntil { abs(layer().intensity - intensity(released)) < 0.001 }, "\(policy): \(layer().intensity)")
     }
 
+    /// B446: a fade starts from what the layer shows, not from the cue's own last value. Cue 1 at 100 %, a console (ltp)
+    /// or a UI fader (htp, internal) takes intensity to 50 %, cue 2 fades it to 0 over 3 s: the first fade step is the 50 %
+    /// that showed and the fade only goes down from there. Before, the layer jumped to 100 % and faded from there.
+    @Test(arguments: [SourcePolicy.ltp, .htp, .internal])
+    func aFadeStartsFromWhatTheLayerShows(policy: SourcePolicy) async throws {
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        store.setPolicy(policy)
+        let runner = CueRunner(dmx: store)
+        defer { runner.stop() }
+        let intensity = { @Sendable in store.snapshots.withLatest { $0.layers[0].intensity } }
+        let faderRaw: UInt16 = 32768, fader = Float(32768) / 65535
+        func value(_ raw: UInt16) -> CueValue { CueValue(fixture: .layer(1), parameter: .layer(.intensity), raw: raw) }
+        runner.replace(list: CueList(cues: [Cue(number: 1, fadeTime: 0, values: [value(65535)]), Cue(number: 2, fadeTime: 3, values: [value(0)])]))
+        runner.go()
+        #expect(await waitUntil { intensity() == 1 })
+        if policy == .ltp {
+            var data = [UInt8](repeating: 0, count: 512)
+            (data[0], data[1]) = (UInt8(faderRaw >> 8), UInt8(faderRaw & 0xFF))
+            try await offPool { store.queue.sync { store.receive(artnet: ArtDmx(portAddress: 0, data: data), from: "desk", at: DMXStore.now) } }
+        } else {
+            store.setUI(.layer(1), .layer(.intensity), raw: faderRaw)
+        }
+        #expect(await waitUntil { abs(intensity() - fader) < 0.001 })
+        // sampled on a thread of its own, as the fade timing test: every value the layer shows in the fade's first 0.5 s
+        let seen = try await offPool {
+            var seen: [Float] = []
+            let t0 = ContinuousClock.now
+            runner.go()
+            while ContinuousClock.now - t0 < .milliseconds(500) {
+                let now = intensity()
+                if now != seen.last { seen.append(now) }
+                usleep(1000)
+            }
+            return seen
+        }
+        let after = seen.drop { abs($0 - fader) < 0.001 }  // what showed until the first step
+        #expect(after.first.map { $0 < fader && $0 > fader - 0.05 } == true, "\(policy): the first step is not just below 50 %: \(seen.prefix(4))")
+        #expect(seen.allSatisfy { $0 <= fader + 0.001 }, "\(policy): the fade jumped above what showed: max \(seen.max() ?? 0)")
+        #expect(zip(seen, seen.dropFirst()).allSatisfy { $1 <= $0 }, "\(policy): not going down from what showed")
+    }
+
     /// B288: Release of a UI value that replaced a held cue value gives the parameter back to the cue, under internal
     /// with the cue's value. Without it the slot stayed empty and the layer went to its default (intensity 0: black).
     @Test func releasingAUIValueGivesTheParameterBackToTheCue() async throws {
