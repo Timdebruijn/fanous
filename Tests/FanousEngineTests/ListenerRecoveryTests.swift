@@ -216,7 +216,10 @@ import Testing
         #expect(await waitUntil { store.queue.sync { osc.flows.flows.isEmpty } }, "flows of the failed listener left")
         #expect(await waitUntil { osc.failure == nil && osc.udp.listener !== old && osc.boundUDPPort == port })
         box.state.withLock { $0["/fanous/cue/current"] = [.float32(3)] }
-        let silent = try await offPool { Self.receive(p, timeout: 2) }
+        // up to 10 s: a loaded Mac (the full parallel suite) took longer than 2 s once; a send before the new connection is
+        // ready is queued and sent at ready, not lost (30 of 30 runs under 8 busy processes: sent at `setup`, completed
+        // without error at `ready`), so only the time is widened. Anything else that arrives first fails it.
+        let silent = try await offPool { Self.receive(p, timeout: 10) }
         #expect(silent?.0.map(OSCFeedbackServerTests.Client.flatten) == [OSCMessage("/fanous/cue/current", [.float32(3)])], "no feedback before the controller sent again")
         #expect(silent.map { $0.1 != port } == true)
 
