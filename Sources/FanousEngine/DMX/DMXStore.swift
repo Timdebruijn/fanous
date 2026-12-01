@@ -29,10 +29,14 @@ public struct UniverseInfo: Encodable, Sendable {
     public var limits: Limits? = nil
 
     /// Packets of new sACN sources refused (16 per universe), sACN sources replaced by a higher priority, Art-Net senders
-    /// replaced past 16, and the seconds since the last of them.
+    /// replaced past 16: per kind the count since the engine started and the seconds since the last one; a kind that never
+    /// happened is absent.
     public struct Limits: Encodable, Sendable, Equatable {
-        public var sourcesRefused: Int, sourcesReplaced: Int, sendersReplaced: Int
-        public var ageSeconds: Double
+        public var sourcesRefused: Count?, sourcesReplaced: Count?, sendersReplaced: Count?
+        public struct Count: Encodable, Sendable, Equatable {
+            public var count: Int
+            public var ageSeconds: Double
+        }
     }
 }
 
@@ -686,8 +690,9 @@ public final class DMXStore: @unchecked Sendable {
             UniverseInfo(
                 id: status.universe.description, active: status.active, packets: status.packets, source: status.source,
                 ageSeconds: status.lastSeen > 0 ? age(status.lastSeen) : -1,
-                limits: status.limits.map {
-                    UniverseInfo.Limits(sourcesRefused: $0.sourcesRefused, sourcesReplaced: $0.sourcesReplaced, sendersReplaced: $0.sendersReplaced, ageSeconds: age($0.at))
+                limits: status.limits.map { l in
+                    let count = { (c: UniverseLimits.Count) in c.count > 0 ? UniverseInfo.Limits.Count(count: c.count, ageSeconds: age(c.at)) : nil }
+                    return UniverseInfo.Limits(sourcesRefused: count(l.sourcesRefused), sourcesReplaced: count(l.sourcesReplaced), sendersReplaced: count(l.sendersReplaced))
                 })
         }
         var fixtures: [String: [ResolvedParameterInfo]] = [:]

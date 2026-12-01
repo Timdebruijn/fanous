@@ -178,9 +178,13 @@ The universe pill is green but the layer does not follow the desk.
 | Yellow "silent" | Nothing has ever arrived on it, also right after an engine restart |
 | Yellow with seconds | Silent for less than 2.5 s, or an unpatched universe (which is never red) |
 | Red | A patched universe silent for longer than its Signal lost after time and 2.5 s |
-| Yellow "sACN source refused" or "sACN source replaced" | More than 16 sACN sources on the universe in the last minute: a console at a priority no higher than the weakest of them is turned away, so it looks silent while another source keeps the universe green. The tooltip has the counts; the log says "DMX limits reached". Stop the extra senders, or give the console a higher priority ([Console setup](console-setup.md#two-consoles)) |
-| Yellow "over 16 Art-Net senders" | 17 or more Art-Net senders on the universe: every packet still arrives, the order of their packets is no longer checked |
-| Yellow "256-universe limit" (a pill of its own) | Fanous holds 256 universes and turned unpatched ones away in the last minute; a patched universe always gets in |
+| Yellow "refused" (Universes panel: "sACN source refused") | More than 16 sACN sources on the universe in the last minute: a console at a priority no higher than the weakest of them is turned away, so it looks silent while another source keeps the universe green. The tooltip has the counts; the log says "DMX limits reached". Stop the extra senders, or give the console a higher priority ([Console setup](console-setup.md#two-consoles)) |
+| Yellow "replaced" (Universes panel: "sACN source replaced") | With 16 sACN sources on the universe, a newcomer at a higher priority took the place of the weakest one that is not in control in the last minute: that one is no longer heard, so a backup console can be gone. Stop the extra senders |
+| Yellow "17+ senders" (Universes panel: "over 16 Art-Net senders") | 17 or more Art-Net senders on the universe: every packet still arrives, the order of their packets is no longer checked |
+
+A line starting "256-universe limit:" under the Universes panel's heading
+means Fanous holds 256 universes and turned unpatched ones away in the last
+minute; a patched universe always gets in.
 
 The fixtures hold their last values meanwhile, unless the universe's
 **Hold on signal loss** says otherwise ([Console setup](console-setup.md#when-the-console-goes-silent)).

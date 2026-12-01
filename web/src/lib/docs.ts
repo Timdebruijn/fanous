@@ -120,11 +120,15 @@ export interface UniverseInfo {
 }
 
 /** Packets of new sACN sources refused (16 per universe), sACN sources replaced by a higher priority, Art-Net senders
- * replaced past 16, and the seconds since the last of them. */
+ * replaced past 16: per kind the count since the engine started and the seconds since the last one; absent: never. */
 export interface UniverseLimits {
-  sourcesRefused: number;
-  sourcesReplaced: number;
-  sendersReplaced: number;
+  sourcesRefused?: LimitCount;
+  sourcesReplaced?: LimitCount;
+  sendersReplaced?: LimitCount;
+}
+
+export interface LimitCount {
+  count: number;
   ageSeconds: number;
 }
 

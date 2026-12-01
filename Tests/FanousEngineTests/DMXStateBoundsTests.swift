@@ -264,15 +264,25 @@ struct DMXStateBoundsTests {
             store.tick(at: 1)
         }
         let snapshot = store.snapshot(at: 3)
+        typealias Count = UniverseInfo.Limits.Count
         let s1 = snapshot.universes.first { $0.id == "sacn:1" }?.limits
-        #expect(s1 == UniverseInfo.Limits(sourcesRefused: 5, sourcesReplaced: 1, sendersReplaced: 0, ageSeconds: 2))
-        #expect(snapshot.universes.first { $0.id == "artnet:0.0.0" }?.limits == UniverseInfo.Limits(sourcesRefused: 0, sourcesReplaced: 0, sendersReplaced: 1, ageSeconds: 2))
+        #expect(s1 == UniverseInfo.Limits(sourcesRefused: Count(count: 5, ageSeconds: 2), sourcesReplaced: Count(count: 1, ageSeconds: 2), sendersReplaced: nil))
+        #expect(snapshot.universes.first { $0.id == "artnet:0.0.0" }?.limits == UniverseInfo.Limits(sourcesRefused: nil, sourcesReplaced: nil, sendersReplaced: Count(count: 1, ageSeconds: 2)))
         #expect(snapshot.universes.first { $0.id == "sacn:2" }?.limits == nil)
         let refused = try #require(snapshot.universesRefused)
         #expect(refused.packets > 0 && refused.ageSeconds == 2.1)
         let wire = try JSONValue(encoding: snapshot)
         #expect(wire["universesRefused"]?["packets"]?.int == refused.packets)
         let s1Wire = wire["universes"]?.array?.first { $0["id"]?.string == "sacn:1" }
-        #expect(s1Wire?["limits"]?["sourcesRefused"]?.int == 5)
+        #expect(s1Wire?["limits"]?["sourcesRefused"]?["count"]?.int == 5)
+        #expect(s1Wire?["limits"]?["sendersReplaced"] == nil)
+        // review of B347: each kind keeps its own time: a replacement an hour after the refusals is the news, not them
+        store.queue.sync {
+            store.receive(sacn: SACNData(cid: Self.cid(98), sourceName: "backup desk", priority: 95, universe: 1, slots: [1]), at: 3600.2)
+            store.tick(at: 3600.5)
+        }
+        let later = store.snapshot(at: 3601).universes.first { $0.id == "sacn:1" }?.limits
+        #expect(later?.sourcesRefused == Count(count: 5, ageSeconds: 3600))
+        #expect(later?.sourcesReplaced?.ageSeconds == 0.5)
     }
 }

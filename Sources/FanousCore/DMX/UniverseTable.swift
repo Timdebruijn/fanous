@@ -164,13 +164,18 @@ public struct UniverseStatus: Equatable, Sendable {
     public var limits: UniverseLimits?
 }
 
-/// What the per-universe caps (B271) did on one universe since the engine started, for the live document (B347).
+/// What the per-universe caps (B271) did on one universe since the engine started, for the live document (B347): per
+/// kind a count and when the last one was counted (on the tick; 0 = never).
 public struct UniverseLimits: Equatable, Sendable {
+    public struct Count: Equatable, Sendable {
+        public var count = 0
+        public var at: TimeInterval = 0
+        mutating func add(_ n: Int, at time: TimeInterval) { if n > 0 { (count, at) = (count + n, time) } }
+    }
     /// Packets of new sACN sources refused (`SACNUniverseMerger.maxSources`), sACN sources replaced by a higher-priority
     /// newcomer, and Art-Net senders replaced past `ArtNetUniverseState.maxSenders`.
-    public var sourcesRefused = 0, sourcesReplaced = 0, sendersReplaced = 0
-    /// When the last of them was counted (on the tick).
-    public var at: TimeInterval = 0
+    public var sourcesRefused = Count(), sourcesReplaced = Count(), sendersReplaced = Count()
+    var isEmpty: Bool { self == UniverseLimits() }
 }
 
 /// All received universes, both transports, routed by the per-universe settings (B28): a wire packet feeds its own
@@ -339,10 +344,9 @@ public struct UniverseTable: Sendable {
             refused.replaced += replaced
             refused.senders += senders
             if sources + replaced + senders > 0 {
-                entries[id]?.limits.sourcesRefused += sources
-                entries[id]?.limits.sourcesReplaced += replaced
-                entries[id]?.limits.sendersReplaced += senders
-                entries[id]?.limits.at = time
+                entries[id]?.limits.sourcesRefused.add(sources, at: time)
+                entries[id]?.limits.sourcesReplaced.add(replaced, at: time)
+                entries[id]?.limits.sendersReplaced.add(senders, at: time)
             }
             entries[id]?.sacn.refused = 0
             entries[id]?.sacn.replaced = 0
@@ -363,7 +367,7 @@ public struct UniverseTable: Sendable {
         let seen = entry?.lastSeen ?? 0
         return UniverseStatus(
             universe: id, active: seen > 0 && time - seen <= settings(for: id).lossTimeout, lastSeen: seen, packets: entry?.packets ?? 0,
-            source: entry?.source ?? "", limits: entry.flatMap { $0.limits.at > 0 ? $0.limits : nil })
+            source: entry?.source ?? "", limits: entry.flatMap { $0.limits.isEmpty ? nil : $0.limits })
     }
 
     public var knownUniverses: [UniverseID] { entries.filter { $0.value.packets > 0 }.keys.sorted() }

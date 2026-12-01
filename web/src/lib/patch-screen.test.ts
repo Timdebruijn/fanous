@@ -89,21 +89,23 @@ describe('universe naming and lists', () => {
 
   it('says on the universe what the engine caps did in the last minute (B347)', () => {
     const base = { id: 'sacn:1', active: true, packets: 1200, source: 'MA3 (p100)', ageSeconds: 0 };
-    const limits = { sourcesRefused: 4985, sourcesReplaced: 1, sendersReplaced: 0, ageSeconds: 3.4 };
+    const limits = { sourcesRefused: { count: 4985, ageSeconds: 3.4 }, sourcesReplaced: { count: 1, ageSeconds: 20 } };
     expect(universeLimit({ ...base, limits })).toEqual({
       text: 'sACN source refused',
-      title: 'At most 16 sources per universe: 4985 packets of new sACN sources refused, 1 sACN source replaced by a higher priority since the engine started; the last 3 s ago',
+      short: 'refused',
+      title: 'At most 16 sources per universe; since the engine started: 4985 packets of new sACN sources refused, the last one 3 s ago; 1 sACN source replaced by a higher priority, the last one 20 s ago',
     });
-    expect(universeLimit({ ...base, limits: { ...limits, sourcesRefused: 0 } })?.text).toBe('sACN source replaced');
-    expect(universeLimit({ ...base, limits: { sourcesRefused: 0, sourcesReplaced: 0, sendersReplaced: 2, ageSeconds: 0 } })).toEqual({
-      text: 'over 16 Art-Net senders', title: 'At most 16 sources per universe: 2 Art-Net senders replaced since the engine started; the last 0 s ago',
+    // each kind by its own time: refusals an hour ago, a replacement now, reads "replaced"
+    expect(universeLimit({ ...base, limits: { ...limits, sourcesRefused: { count: 4985, ageSeconds: 3600 } } })).toMatchObject({ text: 'sACN source replaced', short: 'replaced' });
+    expect(universeLimit({ ...base, limits: { sendersReplaced: { count: 2, ageSeconds: 0 } } })).toEqual({
+      text: 'over 16 Art-Net senders', short: '17+ senders', title: 'At most 16 sources per universe; since the engine started: 2 Art-Net senders replaced, the last one 0 s ago',
     });
-    expect(universeLimit({ ...base, limits: { ...limits, ageSeconds: 61 } })).toBeNull();
+    expect(universeLimit({ ...base, limits: { sourcesRefused: { count: 1, ageSeconds: 61 } } })).toBeNull();
     expect(universeLimit(base)).toBeNull();
     // receiving, but a console was refused: yellow with the refusal; a lost universe stays red
     expect(universeHealth({ ...base, limits })).toMatchObject({ tone: 'yellow', text: 'sACN source refused' });
     expect(universeHealth({ ...base, active: false, ageSeconds: 2.6, limits })).toEqual({ tone: 'red', text: 'lost' });
-    expect(universesRefusedText({ packets: 5300, ageSeconds: 12.2 })).toBe('256-universe limit: 5300 packets of unpatched universes refused since the engine started; the last 12 s ago');
+    expect(universesRefusedText({ packets: 5300, ageSeconds: 12.2 })).toBe('256-universe limit: 5300 packets of unpatched universes refused since the engine started, the last one 12 s ago');
     expect(universesRefusedText({ packets: 5300, ageSeconds: 60.5 })).toBeNull();
     expect(universesRefusedText(undefined)).toBeNull();
     const [row] = universeRows(buildFixtures([at('Layer 1', 'artnet:0.0.0', 1)], 1, null), [{ id: 'artnet:0.0.0', active: true, packets: 9, source: 'desk', ageSeconds: 0, limits }], []);

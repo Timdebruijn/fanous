@@ -398,10 +398,12 @@ flowchart TD
   universe. A 17th that has no higher priority than the weakest of the 16
   (never the one in control) is turned away, and one with a higher priority
   takes the weakest one's place. For a minute after it happens the universe's
-  pill reads **sACN source refused** or **sACN source replaced** in yellow,
-  also while another source keeps it receiving; its tooltip has the counts.
-  On Art-Net, 17 or more senders on one universe read **over 16 Art-Net
-  senders**: their packets still arrive, but their order is no longer checked.
+  pill in the status bar reads **S 1 · refused** or **S 1 · replaced** in
+  yellow, also while another source keeps it receiving, and the Universes
+  panel reads **sACN source refused** or **sACN source replaced**; the
+  tooltips have the counts. On Art-Net, 17 or more senders on one universe
+  read **17+ senders** (panel: **over 16 Art-Net senders**): their packets
+  still arrive, but their order is no longer checked.
   Send each universe from the consoles that need it, not from every node on
   the network.
 - **A backup on the other protocol.** Set the universe's Protocol to Art-Net
@@ -421,7 +423,7 @@ flowchart TD
 ## Before the show
 
 - Every patched universe's pill in the status bar is green while the desk
-  runs (not yellow with "sACN source refused" or "replaced"); the Patch screen's Universes panel shows the winning sender and the
+  runs (not yellow with "refused" or "replaced"); the Patch screen's Universes panel shows the winning sender and the
   packet count.
 - The toolbar reads 0 collisions.
 - Pin a cell in the DMX monitor to see a channel's received value and what

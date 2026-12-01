@@ -230,33 +230,40 @@ export interface Health {
 export const LIMIT_WINDOW = 60;
 
 /**
- * B347: "sACN source refused" (a 17th source at a priority not above the weakest of 16), "sACN source replaced" (a higher
- * one took the weakest one's place) or "over 16 Art-Net senders", while the last one is at most `LIMIT_WINDOW` old; the
- * title has the counts since the engine started. Null otherwise.
+ * B347: what the 16-source limit did on the universe in the last `LIMIT_WINDOW` seconds, the first kind of these that
+ * happened in it: `text` "sACN source refused" (a 17th source at a priority not above the weakest of 16), "sACN source
+ * replaced" (a higher one took the weakest one's place) or "over 16 Art-Net senders"; `short` the same for the status
+ * bar's pill ("refused", "replaced", "17+ senders", about as wide as "silent"); `title` the counts since the engine
+ * started. Null when no kind happened in the window.
  */
-export function universeLimit(info: UniverseInfo | undefined): { text: string; title: string } | null {
+export function universeLimit(info: UniverseInfo | undefined): { text: string; short: string; title: string } | null {
   const l = info?.limits;
-  if (!l || l.ageSeconds > LIMIT_WINDOW) return null;
-  const text = l.sourcesRefused > 0 ? 'sACN source refused' : l.sourcesReplaced > 0 ? 'sACN source replaced' : 'over 16 Art-Net senders';
+  const recent = (c: { ageSeconds: number } | undefined) => !!c && c.ageSeconds <= LIMIT_WINDOW;
+  const kind = recent(l?.sourcesRefused) ? 0 : recent(l?.sourcesReplaced) ? 1 : recent(l?.sendersReplaced) ? 2 : -1;
+  if (!l || kind < 0) return null;
   const counts = [
-    l.sourcesRefused > 0 ? `${plural(l.sourcesRefused, 'packet')} of new sACN sources refused` : '',
-    l.sourcesReplaced > 0 ? `${plural(l.sourcesReplaced, 'sACN source')} replaced by a higher priority` : '',
-    l.sendersReplaced > 0 ? `${plural(l.sendersReplaced, 'Art-Net sender')} replaced` : '',
+    l.sourcesRefused && `${plural(l.sourcesRefused.count, 'packet')} of new sACN sources refused, the last one ${Math.round(l.sourcesRefused.ageSeconds)} s ago`,
+    l.sourcesReplaced && `${plural(l.sourcesReplaced.count, 'sACN source')} replaced by a higher priority, the last one ${Math.round(l.sourcesReplaced.ageSeconds)} s ago`,
+    l.sendersReplaced && `${plural(l.sendersReplaced.count, 'Art-Net sender')} replaced, the last one ${Math.round(l.sendersReplaced.ageSeconds)} s ago`,
   ].filter(Boolean);
-  return { text, title: `At most 16 sources per universe: ${counts.join(', ')} since the engine started; the last ${Math.round(l.ageSeconds)} s ago` };
+  return {
+    text: ['sACN source refused', 'sACN source replaced', 'over 16 Art-Net senders'][kind]!,
+    short: ['refused', 'replaced', '17+ senders'][kind]!,
+    title: `At most 16 sources per universe; since the engine started: ${counts.join('; ')}`,
+  };
 }
 
-/** B347: "N packets of universes past 256 refused …" while the last one is at most `LIMIT_WINDOW` old, else null. */
+/** B347: "256-universe limit: N packets of unpatched universes refused …" while the last one is at most `LIMIT_WINDOW` old, else null. */
 export function universesRefusedText(refused: { packets: number; ageSeconds: number } | undefined): string | null {
   if (!refused || refused.ageSeconds > LIMIT_WINDOW) return null;
-  return `256-universe limit: ${plural(refused.packets, 'packet')} of unpatched universes refused since the engine started; the last ${Math.round(refused.ageSeconds)} s ago`;
+  return `256-universe limit: ${plural(refused.packets, 'packet')} of unpatched universes refused since the engine started, the last one ${Math.round(refused.ageSeconds)} s ago`;
 }
 
 /** active -> green, silent for at most the loss timeout or never seen -> yellow, lost after having received -> red (DESIGN §12: red = look now). */
 export function universeHealth(info: UniverseInfo | undefined, lossTimeout = 2.5): Health {
   const limit = universeLimit(info);
   // a lost universe stays red; otherwise the refusal is the news: a console refused looks like one that is silent
-  if (limit && !(info!.ageSeconds > lossTimeout && !info!.active)) return { tone: 'yellow', ...limit };
+  if (limit && !(info!.ageSeconds > lossTimeout && !info!.active)) return { tone: 'yellow', text: limit.text, title: limit.title };
   if (info?.active) return { tone: 'green', text: `${plural(info.packets, 'packet')} · ${info.source}` };
   if (!info || info.ageSeconds < 0) return { tone: 'yellow', text: 'never seen' };
   if (info.ageSeconds <= lossTimeout) return { tone: 'yellow', text: `${info.ageSeconds.toFixed(1)} s` };

@@ -5,7 +5,7 @@
   import Login from './Login.svelte';
   import { timecodeOn } from '../lib/show';
   import { describeJobState } from '../lib/media';
-  import { universeLimit, universeName, universesRefusedText } from '../lib/patch-screen';
+  import { universeLimit, universeName } from '../lib/patch-screen';
   import type { UniverseInfo } from '../lib/docs';
   import { blockingNote, readinessSummary, resumedText } from '../lib/system';
   import { lastVersionText } from '../lib/versions';
@@ -39,11 +39,11 @@
   function universeLabel(u: UniverseInfo): string {
     const name = universeName(u.id);
     const limit = universeLimit(u);
-    if (u.active) return limit ? `${name} · ${limit.text}` : name;
+    // short, about as wide as "silent": the bar keeps its height when a limit acts (B134); the pill's title says more
+    if (u.active) return limit ? `${name} · ${limit.short}` : name;
     if (u.ageSeconds < 0) return `${name} · silent`;
     return `${name} · ${u.ageSeconds.toFixed(1)} s`;
   }
-  const universesRefused = $derived(universesRefusedText(app.live.dmx.universesRefused));
   const showMode = $derived(app.live.show.mode);
   const syncLost = $derived(app.live.layers.filter((l) => l.sync?.state === 'lost').map((l) => `Layer ${l.index}`));
   const resumed = $derived(resumedText(app.live.show.resumedAt));
@@ -105,7 +105,6 @@
     {:else}
       <span class="caption" title="Nothing has arrived on Art-Net or sACN yet: check the console's output address, the network cable and the universe numbers (System shows details).">no DMX received</span>
     {/each}
-    {#if universesRefused}<span class="pill pill-yellow" title={universesRefused}><span class="dot"></span>256-universe limit</span>{/if}
   </div>
   <!-- timecode and ingest only while they have something to say (DESIGN §12), so the bar fits one row on a laptop -->
   {#if timecodeOn(app.project.timecode) || app.live.timecode.state !== 'off'}
