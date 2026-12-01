@@ -5323,10 +5323,13 @@ FanousSync v1
   ignores trailing bytes) reads the same records and nothing else: it keeps
   the old behaviour at a seam (below). A receiver since B426 reads the block
   when the packet is long enough for it, else takes the layers without a
-  range (a sender before B426). The version stays 1: the two directions mix,
+  range (a sender before B426). The block is found by its length alone, so
+  a later block goes after this one, and a sender that sends a later block
+  always sends this one. The version stays 1: the two directions mix,
   each slave doing what its own version does. A range with its in frame after
-  its out frame, or an out frame beyond 1e9, is a decode error like the
-  layer fields of B316.
+  its out frame, or an out frame beyond 1e9, is no range: that layer follows
+  as before B426 (no sender makes one; it leaves the value free for a later
+  "no range for this layer").
 
 - **Where it goes:** the subnet broadcast address of the sync interface
   (default: the interface of universe 1, or the first non-loopback one), UDP

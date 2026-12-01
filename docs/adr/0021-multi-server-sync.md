@@ -35,8 +35,8 @@ syncing, and the sync should be a console parameter, not a machine mode.
   receiver is one `SO_REUSEPORT` socket feeding a per-group table read once
   per tick.
 - **Set, never integrate**: a slave's position each tick is the packet's
-  position plus its rate times the packet's local age, scaled by the fps
-  ratio. No clock synchronisation between machines. A missing packet is
+  position plus its rate times the packet's local age, within the master's
+  range (B426), scaled by the fps ratio. No clock synchronisation between machines. A missing packet is
   freewheeled with the packet's rate; lost after the freewheel time (2 s);
   the next packet relocks.
 - The mirror/backup design stays as "later" (DESIGN.md §23.6, OPEN-27).

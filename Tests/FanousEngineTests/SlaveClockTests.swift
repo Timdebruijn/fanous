@@ -122,6 +122,14 @@ struct SlaveClockTests {
         let follow = SlaveClock.follow(&clock, entry: stale, age: 0.1, dt: 1.0 / 60, interval: 1.0 / 60, fps: 25, frameCount: 60)
         #expect(follow.state == .freewheel)
         #expect(clock.frame(lo: 0, hi: 59) == 20, "\(clock.position)")
+        // a slave held at its last frame (99 of 100) under a master looping 120–139 of a longer file: a freewheel tick runs
+        // on from 99, not into the master's range (which `ranged` would fold to 120 + …, 39 or so after the file's wrap)
+        clock.position = 99
+        let beyond = SyncPacket.Layer(
+            group: 1, layer: 1, mediaKey: 0x0101, fps: 25, position: 125, direction: 1, finished: false, rate: 25,
+            range: SyncPacket.Range(inFrame: 120, outFrame: 139, playMode: UInt8(PlayMode.loopForward.rawValue)))
+        _ = SlaveClock.follow(&clock, entry: beyond, age: 0.1, dt: 1.0 / 60, interval: 1.0 / 60, fps: 25, frameCount: 100)
+        #expect(clock.frame(lo: 0, hi: 99) == 99, "\(clock.position)")
     }
 
     @Test func stateFollowsTheAge() {

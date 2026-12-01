@@ -75,8 +75,8 @@ public struct SyncPacket: Equatable, Sendable {
     public static let maxRate: Float = 1e6
 
     /// `badValue`: a layer field the slave clock cannot use (fps not a normal number in 0…`maxFps`, a position or rate
-    /// beyond its bound or not finite, group outside 1–8, direction outside −1…1, a range whose in frame is after its out
-    /// frame or whose out frame is beyond `maxPosition`).
+    /// beyond its bound or not finite, group outside 1–8, direction outside −1…1). A range whose in frame is after its out
+    /// frame or whose out frame is beyond `maxPosition` is no range: that layer follows as before B426.
     public enum ParseError: Error, Equatable { case tooShort, badMagic, badVersion, badLength, badValue }
 
     /// Install UUID of the sending machine.
@@ -147,8 +147,8 @@ public struct SyncPacket: Equatable, Sendable {
             if ranged {
                 let r = headerSize + count * layerSize + i * rangeSize
                 let range = Range(inFrame: bytes.littleEndian(at: r), outFrame: bytes.littleEndian(at: r + 4), playMode: bytes[r + 8])
-                guard range.inFrame <= range.outFrame, Double(range.outFrame) <= maxPosition else { throw ParseError.badValue }
-                l.range = range
+                // not the packet's fault: a later sender may mark "no range for this layer" this way
+                if range.inFrame <= range.outFrame, Double(range.outFrame) <= maxPosition { l.range = range }
             }
             layers.append(l)
         }

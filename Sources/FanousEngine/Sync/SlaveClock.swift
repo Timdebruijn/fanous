@@ -64,7 +64,10 @@ enum SlaveClock {
         let state = state(age: age, interval: interval)
         let jump = min(abs(fold(implied - (clock.position + rate * (elapsed ?? dt)), span)), abs(fold(implied - predicted, span))) * 1000 / fps
         let scale = Double(entry.fps) / fps  // slave frames to the master's
-        clock.position = state == .locked ? min(span - 1, max(0, implied)) : wrap(ranged(predicted * scale, entry) / scale, span)
+        // a freewheel enters the master's range only from near it: a slave held at its end under a range wholly beyond its
+        // file (120–139 of a longer master, the slave at 99 of 100) would jump to an unrelated frame
+        let near = entry.range.map { Double($0.inFrame) - 1...Double($0.outFrame) + 1 ~= predicted * scale } ?? false
+        clock.position = state == .locked ? min(span - 1, max(0, implied)) : wrap(near ? ranged(predicted * scale, entry) / scale : predicted, span)
         clock.direction = entry.direction < 0 ? -1 : 1
         clock.finished = entry.finished
         let jumped = state == .locked && implied >= 0 && implied <= span - 1 && jump > jumpMillis

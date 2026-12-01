@@ -151,10 +151,20 @@ import Testing
         // B316: finite, but the slave's arithmetic overflows to infinity and its offset to NaN
         ("position 1e300", { $0.position = 1e300 }), ("position -1e10", { $0.position = -1e10 }),
         ("rate 1e30", { $0.rate = 1e30 }), ("fps subnormal", { $0.fps = .leastNonzeroMagnitude }), ("fps 1e30", { $0.fps = 1e30 }),
-        // B426: a range the slave cannot fold into
-        ("in after out", { $0.range = SyncPacket.Range(inFrame: 11, outFrame: 10, playMode: 0) }),
-        ("out beyond the position bound", { $0.range = SyncPacket.Range(inFrame: 0, outFrame: 1_000_000_001, playMode: 0) }),
     ]
+
+    /// B426: a range the slave cannot fold into is no range: the layer decodes without one (it follows as before B426)
+    /// and the packet's other layers keep theirs.
+    @Test(arguments: [(11 as UInt32, 10 as UInt32), (0, 1_000_000_001)]) func anUnusableRangeIsNoRange(inFrame: UInt32, outFrame: UInt32) throws {
+        var layer = Self.layer(2)
+        layer.range = SyncPacket.Range(inFrame: inFrame, outFrame: outFrame, playMode: 0)
+        var buffer: [UInt8] = []
+        SyncPacket(machineID: Self.machine, tick: 1, sendTime: 2, layers: [Self.layer(1), layer]).encode(into: &buffer)
+        let layers = try SyncPacket.decode(buffer).layers
+        #expect(layers[0] == Self.layer(1))
+        layer.range = nil
+        #expect(layers[1] == layer)
+    }
 
     /// The bounds' edges still decode: they are far beyond any real clock, not a limit on one. The smallest normal fps
     /// too: a two-frame slideshow over 400 s has 0.005 fps, and its master must not become a decode error on every slave.
