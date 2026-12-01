@@ -481,10 +481,11 @@ public final class MovieSource: @unchecked Sendable {
             default: throw HAPError.unsupportedTexture(format)
             }
             // B295: a w x h texture is ceil(w/4) x ceil(h/4) blocks, and Metal reads all of them; a frame that decoded fewer
-            // (encoded smaller than its track says) is refused rather than read past what HapDecode wrote
+            // (encoded smaller than its track says) is refused rather than read past what HapDecode wrote. B362: so is one
+            // that decoded more (encoded larger), which in the 8-byte formats fits `hapOutput` and would draw sheared
             let bytesPerRow = (info.width + 3) / 4 * blockBytes
             let needed = bytesPerRow * ((info.height + 3) / 4)
-            guard Int(used) >= needed else { throw HAPError.shortTexture(Int(used), needed) }
+            guard Int(used) == needed else { throw HAPError.textureSize(Int(used), needed) }
             hapOutput.withUnsafeBytes {
                 texture.replace(
                     region: MTLRegionMake2D(0, 0, info.width, info.height), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: bytesPerRow)
