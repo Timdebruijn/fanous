@@ -184,6 +184,8 @@ export interface SyncLiveDoc {
   /** Packets dropped on a full send buffer (B123); absent from engines before it. */
   packetsDropped?: number;
   decodeErrors: number;
+  /** Packets with this machine's id that its own sender did not send: another Mac with a copied install-uuid (B179); absent from engines before it. */
+  sameIdPackets?: number;
   masters: Record<string, SyncMasterDoc>;
   conflicts: number[];
 }

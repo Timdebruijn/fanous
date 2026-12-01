@@ -913,13 +913,14 @@ public final class Engine: @unchecked Sendable {
     private func startSync(compositor: Compositor) {
         let settings = MachineSettings.load(from: AppPaths.settingsFile).sync ?? SyncSettings()  // RoleAuth logs its problems
         let machine = UUID(uuidString: Self.installUUID()) ?? UUID()
-        let receiver = SyncReceiver(machine: machine, logger: logger)
+        // the sender first: its port is bound in init, so the receiver knows its own echo from the first packet (B179)
+        let sender = SyncSender(machine: machine, settings: settings, network: options.network, logger: logger)
+        let receiver = SyncReceiver(machine: machine, ownPort: sender.sourcePort, logger: logger)
         do {
             try startReceiving(receiver, settings)
         } catch {
             logger.error("sync port in use; not receiving sync packets", metadata: ["port": "\(settings.port)", "error": "\(error)"])
         }
-        let sender = SyncSender(machine: machine, settings: settings, network: options.network, logger: logger)
         sender.start()
         compositor.sync = (receiver, sender)
         syncReceiver = receiver
@@ -992,7 +993,8 @@ public final class Engine: @unchecked Sendable {
     private func syncCounters() -> (json: [String: JSONValue], text: String)? {
         guard let receiver = syncReceiver, let sender = syncSender else { return nil }
         let (i, o, d, e) = (receiver.packetsIn.load(ordering: .relaxed), sender.packetsOut.load(ordering: .relaxed), sender.packetsDropped.load(ordering: .relaxed), receiver.decodeErrors.load(ordering: .relaxed))
-        return (["packetsIn": .number(Double(i)), "packetsOut": .number(Double(o)), "packetsDropped": .number(Double(d)), "decodeErrors": .number(Double(e))], "sync: packets in \(i)  out \(o)  dropped \(d)  decode errors \(e)")
+        let same = receiver.sameIdPackets.load(ordering: .relaxed)
+        return (["packetsIn": .number(Double(i)), "packetsOut": .number(Double(o)), "packetsDropped": .number(Double(d)), "decodeErrors": .number(Double(e)), "sameIdPackets": .number(Double(same))], "sync: packets in \(i)  out \(o)  dropped \(d)  decode errors \(e)  same id \(same)")
     }
 
     /// B198: the DMX and MIDI queues hand a command over and go on; it runs on `commandQueue` after the ones before it,

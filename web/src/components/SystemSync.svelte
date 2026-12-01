@@ -41,7 +41,7 @@
       <dt>Machine</dt>
       <dd class="mono wrap" title={sync.machine}>{app.live.system.host || '—'} · {shortId(sync.machine)}</dd>
       <dt>Packets</dt>
-      <dd class="mono">in {sync.packetsIn} · out {sync.packetsOut} · <span class:red={sync.decodeErrors > 0}>{plural(sync.decodeErrors, 'decode error')}</span></dd>
+      <dd class="mono">in {sync.packetsIn} · out {sync.packetsOut} · <span class:red={sync.decodeErrors > 0}>{plural(sync.decodeErrors, 'decode error')}</span>{#if (sync.sameIdPackets ?? 0) > 0} · <span class="red" title="Another Mac uses this machine id: a copied install-uuid. Delete install-uuid on one Mac and restart its engine.">{sync.sameIdPackets} with this machine id</span>{/if}</dd>
       <dt>Masters here</dt>
       <dd class="mono wrap">
         {#each here as m (m.group)}<div>Group {m.group} · Layer {m.layer}</div>{:else}none{/each}

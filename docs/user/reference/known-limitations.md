@@ -41,7 +41,7 @@ link here. Back to the [index](../README.md).
 | The OSC feedback target for a controller that cannot subscribe can only be set in `settings.json`, not on the System screen. OSC listens on port 8000 on every interface; neither can be changed. | — |
 | The OSC panel's address list shows `/fanous/cue/goto` with `i` although any number works. | — |
 | A sync slave that gets no packets while its master is in Bounce stays at the frame where the master turns until the next packet arrives; in a loop it runs on, and in a once mode it holds, inside the master's In and Out points. | B426 |
-| A slave layer's freewheel before it reads lost is 2 s and cannot be changed. Two Macs with the same machine id (a cloned install) throw each other's packets away with no warning. | B179 |
+| A slave layer's freewheel before it reads lost is 2 s and cannot be changed. Two Macs with the same machine id (a cloned install) still ignore each other's packets: System › Sync shows a red "*n* with this machine id" and the log names the sender; delete `install-uuid` on one Mac ([Multi-server sync](../multi-server.md#when-the-slave-does-not-follow)). | — |
 
 ## Media and inputs
 
