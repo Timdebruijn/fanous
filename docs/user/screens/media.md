@@ -88,6 +88,7 @@ Folder 0 has no Search and no Import.
 |---|---|
 | Groups | **Built-in content** (100 Solid colour, 101–107 the test patterns, 110 Test card, 111 Colour sweep, 112 Clock, 113 Motion test), **Cameras and capture cards (1–20)**, **Displays (21–28)**, **Syphon servers (150–169)**. The camera group appears once the engine reports a camera, the display group once there is a display |
 | Row | Number, a dot for live inputs (green running, yellow "in use by another app", grey ring gone), name, a caption ("not running", "not seen since the engine started") and Layer badges |
+| Syphon note | "Running without a number: App/Server, …. Number them on the Inputs screen to put them on a layer." while a Syphon server has no number: only a numbered server can go on a layer ([Live inputs](../live-inputs.md#syphon-servers-150169)) |
 | Selected-item bar | `number · name`, **Play on layer ▾**, and for a camera, display or Syphon server **Status on Inputs**, which opens it on the Inputs screen |
 
 ## Ingest queue

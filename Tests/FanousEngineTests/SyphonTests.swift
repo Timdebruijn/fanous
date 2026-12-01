@@ -196,34 +196,47 @@ import Testing
         #expect(broadcasts(try #require(service.syphon)) == false, "a render service not asked to announce broadcasts its canvas")
     }
 
-    @Test func catalogNumbersServersInAnnounceOrderAndKeepsNumbersWhenTheyGo() {
+    /// B343: an announced server has no number until it is picked; a picked one keeps its number when it goes.
+    @Test func catalogNumbersPickedServersOnlyAndKeepsNumbersWhenTheyGo() {
+        let (a, b, c) = (Self.info("Resolume", "Out", "a"), Self.info("Simple Server", "", "b"), Self.info("fanousd", "Fanous – Canvas", "c"))
         var list: [LiveCatalog.Entry] = []
-        #expect(LiveCatalog.assign(&list, running: [Self.info("Resolume", "Out", "a"), Self.info("Simple Server", "", "b")]))
+        #expect(!LiveCatalog.assign(&list, running: [a, b]))
+        #expect(list.isEmpty, "announced is not picked")
+        // picked in this order: the lowest free number each, connected at once
+        for server in [a, b] { list = LiveCatalog.picking(server, in: list) ?? list }
+        #expect(LiveCatalog.assign(&list, running: [a, b]))
         #expect(list.map(\.file) == [150, 151])
         #expect(list.map(\.label) == ["Resolume/Out", "Simple Server"])
         #expect(list.allSatisfy { $0.running })
-        #expect(!LiveCatalog.assign(&list, running: [Self.info("Resolume", "Out", "a"), Self.info("Simple Server", "", "b")]))
+        #expect(!LiveCatalog.assign(&list, running: [a, b]))
 
-        // a gone server keeps its number; a new one takes the next, never the gone one's
-        #expect(LiveCatalog.assign(&list, running: [Self.info("Simple Server", "", "b"), Self.info("fanousd", "Fanous – Canvas", "c")]))
+        // a gone server keeps its number; a new one gets none until picked, then the next, never the gone one's
+        #expect(LiveCatalog.assign(&list, running: [b, c]))
+        #expect(list.map(\.file) == [150, 151])
+        list = LiveCatalog.picking(c, in: list) ?? list
+        _ = LiveCatalog.assign(&list, running: [b, c])
         #expect(list.map(\.file) == [150, 151, 152])
         #expect(list[0].runtimeID == nil && !list[0].running && list[0].label == "Resolume/Out")
-        #expect(list[2].label == "fanousd/Fanous – Canvas")
+        #expect(list[2].label == "fanousd/Fanous – Canvas" && list[2].running)
 
-        // back under the same name with a new id: its old number
-        #expect(LiveCatalog.assign(&list, running: [Self.info("Resolume", "Out", "a2"), Self.info("Simple Server", "", "b"), Self.info("fanousd", "Fanous – Canvas", "c")]))
+        // back under the same name with a new id: its old number, without a pick
+        #expect(LiveCatalog.assign(&list, running: [Self.info("Resolume", "Out", "a2"), b, c]))
         #expect(list.count == 3 && list[0].runtimeID == "a2")
 
-        // two servers with one name (two engines' canvases) get a number each; a rename keeps the number
-        #expect(LiveCatalog.assign(&list, running: [Self.info("fanousd", "Fanous – Canvas", "c"), Self.info("fanousd", "Fanous – Canvas", "d"), Self.info("Simple Server", "Renamed", "b")]))
-        #expect(list.map(\.file) == [150, 151, 152, 153])
-        #expect(list[1].label == "Simple Server/Renamed" && list[3].runtimeID == "d" && list[0].runtimeID == nil)
+        // a second server with a numbered one's name (two engines' canvases) waits unnumbered; a rename keeps the number
+        #expect(LiveCatalog.assign(&list, running: [c, Self.info("fanousd", "Fanous – Canvas", "d"), Self.info("Simple Server", "Renamed", "b")]))
+        #expect(list.map(\.file) == [150, 151, 152])
+        #expect(list[1].label == "Simple Server/Renamed" && list[2].runtimeID == "c" && list[0].runtimeID == nil)
     }
 
+    /// Twenty numbers: the 21st pick finds none (`syphon.number` refuses it).
     @Test func catalogHasTwentyNumbers() {
+        let servers = (0..<25).map { Self.info("App", "S\($0)", "u\($0)") }
         var list: [LiveCatalog.Entry] = []
-        _ = LiveCatalog.assign(&list, running: (0..<25).map { Self.info("App", "S\($0)", "u\($0)") })
-        #expect(list.count == 20 && list.last?.file == 169 && list.last?.name == "S19")
+        for server in servers { list = LiveCatalog.picking(server, in: list) ?? list }
+        _ = LiveCatalog.assign(&list, running: servers)
+        #expect(list.count == 20 && list.last?.file == 169 && list.last?.name == "S19" && list.allSatisfy(\.running))
+        #expect(LiveCatalog.picking(servers[20], in: list) == nil)
         // full: a gone server still holds its number, a new one gets none
         _ = LiveCatalog.assign(&list, running: [Self.info("Other", "", "x")])
         #expect(list.count == 20 && list.allSatisfy { !$0.running })
@@ -233,7 +246,9 @@ import Testing
 
     @Test func numberingSurvivesARestartThroughTheProject() {
         let first = LiveCatalog(.syphon)
-        first.update(running: [Self.info("Resolume", "Out", "a"), Self.info("Simple Server", "", "b"), Self.info("MadMapper", "", "c")])
+        let servers = [Self.info("Resolume", "Out", "a"), Self.info("Simple Server", "", "b"), Self.info("MadMapper", "", "c")]
+        first.update(running: servers)
+        pick(first, servers[0], servers[1], servers[2])
         let project: JSONValue = ["syphon": ProjectDocument.liveValue(first.entries)]
 
         // the next engine starts from the project: every number held, gone until its server announces
@@ -242,19 +257,25 @@ import Testing
         #expect(next.entries.allSatisfy { $0.gone && !$0.running })
         #expect(next.entry(file: 151)?.label == "Simple Server")
 
-        // they answer in another order, with new ids: each takes its own number back by name
+        // they answer in another order, with new ids: each takes its own number back by name, without a pick
         next.update(running: [Self.info("MadMapper", "", "c2"), Self.info("Resolume", "Out", "a2")])
         #expect(next.entry(file: 150)?.runtimeID == "a2" && next.entry(file: 152)?.runtimeID == "c2")
         #expect(next.entry(file: 151)?.gone == true && next.entry(file: 150)?.gone == false)
-        // a new server gets the lowest free number, not a held one
-        next.update(running: [Self.info("MadMapper", "", "c2"), Self.info("Resolume", "Out", "a2"), Self.info("New", "", "n")])
-        #expect(next.entry(file: 153)?.label == "New")
+        // a new server picked gets the lowest free number, not a held one
+        let new = Self.info("New", "", "n")
+        next.update(running: [Self.info("MadMapper", "", "c2"), Self.info("Resolume", "Out", "a2"), new])
+        #expect(next.unnumbered == ["New"])
+        pick(next, new)
+        #expect(next.entry(file: 153)?.label == "New" && next.entry(file: 153)?.runtimeID == "n" && next.unnumbered.isEmpty)
 
-        // forgetting 151 (the project without it) frees the number for the next new server
+        // forgetting 151 (the project without it) frees the number for the next server picked
         let forgotten = next.entries.filter { $0.file != 151 }
         #expect(next.adopt(forgotten))
         #expect(next.entry(file: 151) == nil)
-        next.update(running: [Self.info("MadMapper", "", "c2"), Self.info("Resolume", "Out", "a2"), Self.info("New", "", "n"), Self.info("Later", "", "l")])
+        let later = Self.info("Later", "", "l")
+        next.update(running: [Self.info("MadMapper", "", "c2"), Self.info("Resolume", "Out", "a2"), new, later])
+        #expect(next.entry(file: 151) == nil)
+        pick(next, later)
         #expect(next.entry(file: 151)?.label == "Later")
 
         // a project entry on a running server's number loses: the running server keeps it
@@ -265,7 +286,7 @@ import Testing
     /// Undo or a loaded version bringing back a name that runs on another number: dropped, or that server would move to
     /// the lower number at the next restart. A gone twin the catalog already holds (two canvases, one name) stays.
     @Test func adoptDropsANewEntryWithARunningServersName() {
-        let catalog = LiveCatalog(.syphon)
+        let catalog = LiveCatalog(.syphon, numbers: [syphonServer(150, "Other", name: ""), syphonServer(151, "fanousd", name: "Fanous – Canvas"), syphonServer(152, "fanousd", name: "Fanous – Canvas")])
         catalog.update(running: [Self.info("Other", "", "o"), Self.info("fanousd", "Fanous – Canvas", "x"), Self.info("fanousd", "Fanous – Canvas", "y")])
         catalog.update(running: [Self.info("Other", "", "o"), Self.info("fanousd", "Fanous – Canvas", "x")])
         #expect(catalog.entry(file: 152)?.running == false)  // the twin that stopped
@@ -277,14 +298,18 @@ import Testing
         #expect(catalog.entry(file: 161)?.gone == true)
     }
 
-    @Test func aTwentyFirstServerWaitsForAForgottenNumber() {
+    /// A server that announced while all twenty numbers were taken waits unnumbered; a forget frees a number, and the
+    /// server takes it when it is picked (B343), not by itself.
+    @Test func aTwentyFirstServerWaitsForAForgottenNumberAndAPick() {
         let full = (150...169).map { LiveCatalog.Entry(kind: .syphon, file: $0, source: "App", name: "S\($0)") }
         let catalog = LiveCatalog(.syphon, numbers: full)
-        catalog.update(running: [Self.info("Other", "", "x")])
+        let other = Self.info("Other", "", "x")
+        catalog.update(running: [other])
         #expect(catalog.entries.count == 20 && catalog.entry(file: 150)?.label == "App/S150")
         #expect(catalog.unnumbered == ["Other"])
-        // forget 160: the waiting server gets it without announcing again
         #expect(catalog.adopt(full.filter { $0.file != 160 }))
+        #expect(catalog.entry(file: 160) == nil && catalog.unnumbered == ["Other"])
+        pick(catalog, other)
         #expect(catalog.entry(file: 160)?.runtimeID == "x" && catalog.unnumbered.isEmpty)
     }
 
@@ -304,6 +329,7 @@ import Testing
         let rig = LoaderRig<FakeLive>(device, layers: 2, catalog: catalog), loader = rig.loader
         loader.liveFactory = { uuid in FakeLive(uuid: uuid) }
         catalog.update(running: [Self.info("Resolume", "Out", "a"), Self.info("Other", "", "b")])
+        pick(catalog, Self.info("Resolume", "Out", "a"), Self.info("Other", "", "b"))
         loader.start()
         defer { loader.stop() }
 
@@ -349,6 +375,7 @@ import Testing
         let rig = LoaderRig<FakeLive>(device, layers: 2, catalog: catalog), loader = rig.loader
         loader.liveFactory = { uuid in FakeLive(uuid: uuid) }
         catalog.update(running: [Self.info("Resolume", "Out", "a")])
+        pick(catalog, Self.info("Resolume", "Out", "a"))
         loader.start()
         defer { loader.stop() }
         let (playback, status, select) = (rig.playback, rig.status, rig.select)
@@ -375,6 +402,7 @@ import Testing
         let rig = LoaderRig<FakeLive>(device, layers: 1, media: scene.media, catalog: catalog)
         rig.loader.liveFactory = { uuid in FakeLive(uuid: uuid) }
         catalog.update(running: [Self.info("Resolume", "Out", "a"), Self.info("Other", "", "b")])
+        pick(catalog, Self.info("Resolume", "Out", "a"), Self.info("Other", "", "b"))
         #expect(catalog.entry(file: 151)?.runtimeID == "b")
         rig.loader.start()
         defer { rig.loader.stop() }
@@ -389,6 +417,7 @@ import Testing
         let rig = LoaderRig<FakeLive>(device, layers: 1, catalog: catalog)
         rig.loader.liveFactory = { _ in nil }
         catalog.update(running: [Self.info("App", "", "a")])
+        pick(catalog, Self.info("App", "", "a"))
         rig.loader.start()
         defer { rig.loader.stop() }
         rig.select(0, 150)
@@ -398,6 +427,8 @@ import Testing
     @Test func catalogLeavesTheEnginesOwnServerOut() {
         let catalog = LiveCatalog(.syphon, excluding: "own")
         catalog.update(running: [Self.info("fanousd", "Fanous – Canvas", "own"), Self.info("Resolume", "Out", "a")])
+        #expect(catalog.unnumbered == ["Resolume/Out"], "not offered to be picked either")
+        pick(catalog, Self.info("Resolume", "Out", "a"))
         #expect(catalog.entries.map(\.label) == ["Resolume/Out"])
         #expect(catalog.entry(file: 150)?.runtimeID == "a")
     }

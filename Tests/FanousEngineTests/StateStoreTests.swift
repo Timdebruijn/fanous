@@ -912,6 +912,7 @@ extension StateStoreTests {
         let (store, _) = testStore(outputs: 0)
         let catalog = LiveCatalog(.syphon)
         catalog.update(running: [LiveCatalog.Entry(kind: .syphon, file: 0, source: "Resolume", name: "Out", runtimeID: "a")])
+        pick(catalog, LiveCatalog.Entry(kind: .syphon, file: 0, source: "Resolume", name: "Out", runtimeID: "a"))
         #expect(store.clientCount == 0)
         Engine.recordLiveNumbers(catalog, into: store, applied: store.project["syphon"] ?? [:])
         #expect(store.project["syphon"]?["150"]?["app"]?.string == "Resolume")

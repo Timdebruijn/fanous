@@ -268,6 +268,7 @@ while the show is locked. A fixture is written `Layer n`, `Master`,
 | `show.mode` | `on` | Enters or leaves show mode; refused with the blocking items. `on: true` while show mode is on does nothing | operator | allowed | no |
 | `sync.set` | `interface?, port?, target?` | The sync settings; refused in show mode | programmer | refused | no |
 | `syphon.forget` | `file?` | Frees a Syphon number (150–169) | programmer | refused | yes |
+| `syphon.number` | `server` | Gives a running Syphon server without a number (`server` as `live.syphon.unnumbered` spells it, "App/Server") the lowest free number and answers it; refused when all 20 are taken or the server has one, and in show mode | programmer | refused | no |
 | `syphon.renumber` | `file, to` | Moves a Syphon server to another number; refused in show mode | programmer | refused | yes |
 | `timecode.set` | `path, value` | `/source` (`off`, `ltc`, `mtc`), `/device`, `/channel` (0-based), `/offset` (frames), `/freewheel` (s), `/layerOffsets/<n>` (frames; `<n>` is the layer number as written, `3`, and a new `03` is refused; one a project already holds is kept) | programmer | refused | yes |
 | `timecode.enable` | `on` | The timecode switch | operator | allowed | no |

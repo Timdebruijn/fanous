@@ -119,6 +119,12 @@ func syphonServer(_ file: Int, _ app: String, name: String = "Server") -> LiveCa
     LiveCatalog.Entry(kind: .syphon, file: file, source: app, name: name)
 }
 
+/// `servers` picked in `catalog` in this order, as `syphon.number` writes them into the project and the engine hands the
+/// project to the catalog (B343): each on the lowest free number.
+func pick(_ catalog: LiveCatalog, _ servers: LiveCatalog.Entry...) {
+    for server in servers { if let next = LiveCatalog.picking(server, in: catalog.entries) { catalog.adopt(next) } }
+}
+
 /// The numbers and the apps of `store`'s Syphon list, in its order.
 func syphonFiles(_ store: StateStore) -> [Int] { ProjectDocument.liveNumbers(.syphon, from: store.project).map(\.file) }
 func syphonApps(_ store: StateStore) -> [String] { ProjectDocument.liveNumbers(.syphon, from: store.project).map(\.source) }

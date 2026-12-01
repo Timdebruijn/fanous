@@ -55,14 +55,16 @@ apply.
 | 1–20 | Cameras and capture cards | The lowest free number when the engine first sees the device |
 | 21–28 | This Mac's displays | The same way; a display that is one of Fanous's outputs is not captured |
 | 29–32 | Reserved (windows of other apps, not available) | — |
-| 150–169 | Syphon servers of other apps | The lowest free number when the engine first sees the server |
+| 150–169 | Syphon servers of other apps | Only when you pick it: **Number** on the Inputs screen gives the lowest free number |
 
 The numbers are kept in the project, also across an engine restart: a camera
 you unplug keeps its number and gets it back when it returns; a USB card
 moved to another port is found again by its model and name, but only when
 exactly one gone card and one new card match (two identical cards both
 re-plugged get new numbers); a Syphon server that stops gets its number back
-when the same app publishes the same server name again. So a cue on number 1
+when the same app publishes the same server name again. A Syphon server gets
+a number only once you pick it (below), so the twenty numbers do not fill up
+with servers nobody plays. So a cue on number 1
 means "the stage-left camera" whatever order the cameras were plugged in, as
 long as you give the numbers once and check them on the Inputs screen after
 a re-plug. With two identical cards, plug them in one at a time and number
@@ -72,7 +74,7 @@ each before the next.
 
 ```mermaid
 flowchart TD
-  new["A new camera, display or Syphon server appears"] --> num{"A free number in its range?"}
+  new["A new camera or display appears,<br>or you press Number for a Syphon server"] --> num{"A free number in its range?"}
   num -- yes --> got["It gets the lowest free number and keeps it"]
   num -- no --> none["Not numbered: the Inputs screen names it.<br>Forget one that is not running to free a number"]
   got --> want{"Is that the number the cues use?"}
@@ -81,7 +83,7 @@ flowchart TD
   renumber --> done
   gone["An input that is not running and not in use"] --> forget{"Forget it?"}
   forget -- "it is only unplugged for now" --> keep["Leave it: it gets its number back when it returns"]
-  forget -- "it will not come back" --> freed["Forget frees the number; the next new input takes it,<br>so a cue on that number then selects that one"]
+  forget -- "it will not come back" --> freed["Forget frees the number; the next new input takes it<br>(the next server you number, for Syphon),<br>so a cue on that number then selects that one"]
 ```
 
 Do not forget a camera before a show that is only unplugged for a moment:
@@ -191,8 +193,20 @@ it needs no Screen recording permission and is never re-asked.
 
 ## Syphon servers (150–169)
 
-Other apps on the same Mac that publish video over Syphon are listed with
-their app and server name, a green dot while the server runs and a grey ring
+Other apps on the same Mac that publish video over Syphon appear on the
+Inputs screen under Syphon servers, first without a number: a console
+selects a server by its number, so a server must be picked once in Fanous
+before a console can select it, and before the show. Press **Number** next
+to it (programmer, refused while the show is locked and in show mode, as
+Apply is: a layer or cue already on that number would go live at the press):
+it gets the lowest free number from 150
+and keeps it, also across engine restarts and while it is not running, until
+you forget it. A cue written for a number that no server has yet shows
+nothing until you number a server onto it (Number, then Apply in its detail
+to move it to the cue's number). With all twenty numbers taken, Number is
+refused ("all 20 Syphon numbers (150–169) are taken; forget a server that is
+not running first"). A numbered server is listed with
+its app and server name, a green dot while the server runs and a grey ring
 when it has gone. A server that quits goes grey at once; one that crashes,
 within about two announce intervals (about 11 s). A layer on a server that has gone keeps its last
 picture and reads "Syphon: App/Server · not running"; when the server comes
@@ -200,7 +214,8 @@ back the picture returns without selecting it again. Selecting a server that
 is not running shows black until it starts. After an engine restart a server
 that has not answered yet is listed grey, "not seen since the engine
 started". Two servers with the same app and server name (two Fanous canvases
-on one Mac) keep their numbers, as Fanous cannot tell them apart. Another
+on one Mac) keep the numbers they have, as Fanous cannot tell them apart; a
+second one without a number cannot be numbered while the first has one. Another
 engine's canvas is listed only when that engine runs with the network on; that
 costs a second CITP announcement to the console and a second Bonjour service. An
 engine started with `--no-network` announces no canvas. Fanous's own
