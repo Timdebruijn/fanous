@@ -175,6 +175,8 @@ public final class Compositor: @unchecked Sendable {
     public let completed = Atomic<Int>(0)
     public let gpuErrors = Atomic<Int>(0)
     public let outputEncoderFailures = Atomic<Int>(0)
+    /// Display ticks that got no drawable from `nextDrawable()` (its 1 s timeout: display asleep, master unplugged, GPU hung) and ran without one (B275).
+    public let missedDrawables = Atomic<Int>(0)
     /// Ticks that encoded no GPU work because nobody watched, and ticks that reused the last canvas (nothing changed).
     public let idleTicks = Atomic<Int>(0)
     public let reusedCanvases = Atomic<Int>(0)
@@ -393,6 +395,14 @@ public final class Compositor: @unchecked Sendable {
 
     /// Compositor thread, during a tick (previews, taps): the canvas this tick shows; nil when it does not render.
     public func tickCanvas(_ id: Int) -> MTLTexture? { targets.first { $0.id == id }?.textures[tickIndex] }
+
+    /// The tick of a display's driver: with no drawable it still runs, so previews, Syphon, CITP, sync and the other outputs keep
+    /// their clock, and the miss is counted (B275). Returns the running count of misses, 0 for a tick that had a drawable.
+    @discardableResult func tick(target: Double, display drawable: CAMetalDrawable?) -> Int {
+        let missed = drawable == nil ? missedDrawables.wrappingAdd(1, ordering: .relaxed).newValue : 0
+        tick(target: target, drawable: drawable)
+        return missed
+    }
 
     /// One compositor tick. `target` is the target presentation time (host seconds).
     public func tick(target: Double, drawable: CAMetalDrawable?) {

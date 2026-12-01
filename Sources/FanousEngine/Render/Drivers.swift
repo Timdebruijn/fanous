@@ -3,6 +3,7 @@
 // Additional terms under GPLv3 §7 apply: see LICENSE-ADDITIONAL-TERMS.md
 
 import Foundation
+import Logging
 import QuartzCore
 import Synchronization
 
@@ -144,10 +145,12 @@ public final class DrawableLoopDriver: @unchecked Sendable {
     public init(layer: CAMetalLayer, fps: Double, compositor: Compositor) {
         layer.maximumDrawableCount = 3
         layer.displaySyncEnabled = true
+        let logger = Logger(label: "fanous.render")
         thread = PacedThread(name: "org.fanous.compositor", hz: fps) { target in
-            // blocks only when every drawable is still in flight (the GPU or display is behind)
-            guard let drawable = layer.nextDrawable() else { return }
-            compositor.tick(target: target, drawable: drawable)
+            // blocks only when every drawable is still in flight (the GPU or display is behind); nil after 1 s: the tick runs
+            // without it and is counted (B275), logged the first time and then once a minute at most
+            let missed = compositor.tick(target: target, display: layer.nextDrawable())
+            if missed == 1 || (missed > 0 && missed % 60 == 0) { logger.warning("no drawable from the master display: ticking without it", metadata: ["missed": "\(missed)"]) }
         }
     }
 

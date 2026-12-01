@@ -115,6 +115,17 @@ struct CompositorIdleTests {
         #expect(rig.compositor.gpuErrors.load(ordering: .relaxed) == 0)
     }
 
+    /// B275: a display tick without a drawable (`nextDrawable()` timed out) still runs and is counted; before, the driver
+    /// returned without ticking and nothing counted it. The tick count and the drawables-missed count both advance.
+    @Test func aDisplayTickWithoutADrawableRunsAndIsCounted() throws {
+        let rig = try Rig(idleWork: false, offscreen: true)
+        #expect(rig.compositor.tick(target: 3600, display: nil) == 1)
+        #expect(rig.compositor.tick(target: 3600 + 1 / 60, display: nil) == 2)
+        #expect(rig.compositor.missedDrawables.load(ordering: .relaxed) == 2)
+        #expect(rig.compositor.ticks.load(ordering: .relaxed) == 2, "both ticks ran")
+        #expect(rig.centre() > 0, "and drew the canvas")
+    }
+
     @Test func handOffStillRunsWhileUnwatched() throws {
         let rig = try Rig(idleWork: true, offscreen: false)
         let next = try Rig.stillPlayback(rig.context)
