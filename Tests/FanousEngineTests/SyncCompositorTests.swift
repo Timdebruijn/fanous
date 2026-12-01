@@ -182,6 +182,28 @@ struct SyncCompositorTests {
         #expect(channel.statistics.corrections == 0)
     }
 
+    /// B400: a slave whose master runs past the slave file's end (frame 19 of the rig's 20) stands at its last frame;
+    /// its audio goes silent there instead of staying active at 1× on a clock that does not move, where the producer
+    /// reseeked every 100 ms and repeated the same 100 ms of sound (measured: 9 reseeks a second, the audio heard 92 %
+    /// of the time). Back inside the file it plays again.
+    @Test func aSlaveHeldAtItsLastFrameIsSilent() async throws {
+        let rig = try await Rig([.slave(group: 1)])
+        let channel = LayerAudioChannel()
+        rig.layers[0].current!.decoder!.audioChannel = channel
+        rig.inject(group: 1, position: 15)
+        rig.tick()
+        #expect(rig.status(0).state == .locked && channel.isActive)
+        for position in [25.0, 26, 27] {
+            rig.inject(group: 1, position: position)
+            rig.tick()
+            #expect(rig.position(0) == 19 && rig.status(0).state == .locked && rig.status(0).offsetMs == 0, "\(rig.status(0))")
+            #expect(!channel.isActive, "held at frame 19 under a master at \(position)")
+        }
+        rig.inject(group: 1, position: 2)
+        rig.tick()
+        #expect(channel.isActive, "back in the file")
+    }
+
     /// B320: the compositor computes the layer clock for the tick's target (the tick's nominal presentation time) and
     /// must stamp the audio channel's clock with that target, not with the time of the tick: stamped with now, the
     /// audio heard now was the media at the target, the tick's lead (a canvas period or more) ahead of the picture.

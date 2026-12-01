@@ -36,7 +36,9 @@ has a master; a master in Freeze, Scrub or Timecode keeps sending with a
 clock that stands still, so its slaves hold or step with it. A master in
 a once mode sends rate 0 when it reaches its end frame, and in Bounce at
 each turn, so its slaves do not run past that frame; at a loop's wrap with in and
-out points a slave can show the frame past the seam for one tick. The Sync
+out points a slave can show the frame past the seam for one tick. A slave
+file shorter than its master's holds its last frame, silent, until the
+master's clock comes back inside it. The Sync
 channel is a layer parameter like any other, so Who controls applies, and
 its home value is 0: every cue and palette on the console must hold it.
 

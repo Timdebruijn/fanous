@@ -5494,7 +5494,10 @@ differs from the text above:
   own clock. A layer that stops following gets direction forward and
   "not finished" back (the master's were never its own).
 - **Freewheel wraps like a loop, lock clamps**: a shorter slave file holds its
-  last frame while locked and loops while freewheeling.
+  last frame while locked and loops while freewheeling. While it holds, the
+  slave reads locked with `offsetMs` 0 and its audio is silent (B400): active
+  at 1× on a clock that stands still, the producer reseeked every 100 ms and
+  repeated the same 100 ms of sound.
 - The slave's black end (`finished` with a once-black mode) comes from its
   own play mode; the packet has no such flag.
 - **Local masters** go into the compositor's copy of the table right after

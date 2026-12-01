@@ -774,6 +774,7 @@ public final class Compositor: @unchecked Sendable {
         // only the current file: a dissolve's outgoing picture keeps its own clock
         var master: SyncTable.Entry?
         var slaveJumped = false  // the clock was set more than 20 ms from where it ran (a master retrigger, a lock-on): its audio reseeks (B395)
+        var slaveHeld = false  // the clock stands clamped at the file's end under a longer master: its audio is silent (B400)
         if case .slave(let group) = p.sync, slot % 2 == 0, playback.frameCount > 1, playback.live == nil {
             master = syncTable.entries[group - 1]
             syncStatus.state = .noMaster  // no entry ever: its own clock, as if Sync were off
@@ -787,6 +788,7 @@ public final class Compositor: @unchecked Sendable {
                     state = follow.state
                     syncStatus.offsetMs = follow.offsetMs
                     slaveJumped = follow.jumped
+                    slaveHeld = follow.held
                 }
                 syncStatus.state = syncTable.conflict(group: group, now: ctx.now) == nil ? state : .conflict
                 syncStatus.master = master
@@ -820,7 +822,7 @@ public final class Compositor: @unchecked Sendable {
             // audio only at 100 % forward (ADR-0019); freeze/scrub/timecode and once-finished are silent
             let playing = frameIndex != nil && !playback.clock.finished && ctx.dt > 0
                 && (master != nil || !(p.playMode == .freeze || p.playMode == .scrub || p.playMode == .timecode))
-            let active = playing && direction > 0 && abs(speed - 100) < 0.5
+            let active = playing && direction > 0 && abs(speed - 100) < 0.5 && !slaveHeld
             // a forward loop plays [in, out + 1) frames; the audio reads across its wrap (not when the audio is shorter than that)
             var loop: (start: Double, end: Double)?
             if master == nil, p.playMode == .loopForward, outFrame > inFrame, let reader = playback.decoder?.audioReader,

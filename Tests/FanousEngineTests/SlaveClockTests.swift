@@ -183,6 +183,26 @@ struct SlaveClockTests {
         #expect(returned.jumped && clock.position == 40)
     }
 
+    /// B400: a 100-frame slave under a 120-frame master, both 50 fps on 50 Hz ticks. While the master is past frame 99 the
+    /// slave stands clamped at its last frame: held, offset 0 (on the old code the offset grew by 20 ms a tick, the
+    /// master running away from a clock that cannot follow), never a jump; back in the file after the master's wrap it
+    /// follows again without a jump.
+    @Test func aClampedSlaveReadsAsHeld() {
+        var clock = LayerClock()
+        clock.position = 90
+        var held: [Double] = []
+        for position in stride(from: 91.0, to: 130, by: 1) {
+            let master = position.truncatingRemainder(dividingBy: 120)
+            let follow = SlaveClock.follow(
+                &clock, entry: Self.entry(position: master), age: 0, dt: 0.02, interval: 0.02, fps: 50, frameCount: 100)
+            #expect(follow.state == .locked && !follow.jumped && follow.offsetMs == 0, "master \(master): \(follow)")
+            #expect(follow.held == (master > 99), "master \(master)")
+            #expect(clock.position == min(99, master))
+            if follow.held { held.append(master) }
+        }
+        #expect(held.count == 20)
+    }
+
     @Test func offsetIsTheCorrectionALockedTickApplies() {
         var clock = LayerClock()
         clock.position = 10
