@@ -124,6 +124,16 @@ extension LayerAudioChannel {
         return (samples, n, pts)
     }
 
+    /// A mixer that never opens the output device: a channel turning active calls `ensureRunning`, which without these
+    /// hooks builds a real `AVAudioEngine` whose IO thread then renders this mixer at the same time as the test (and plays
+    /// on the Mac's output).
+    static func mixer(channels: Int) -> AudioMixer {
+        let mixer = AudioMixer(channels: channels)
+        mixer.startHook = {}
+        mixer.stopHook = {}
+        return mixer
+    }
+
     /// Pulls `frames` frames; returns left and right.
     @discardableResult
     static func pull(_ channel: LayerAudioChannel, frames: Int, wanted: Double) -> (left: [Float], right: [Float]) {
@@ -369,7 +379,7 @@ extension LayerAudioChannel {
     /// not take that 150 ms for a jump and reseek to the stamp again (which by then has moved on: silent for ever). The
     /// consumer waits silent, nothing consumed, and plays once its clock reaches the first stamp.
     @Test func aNegativeLeadWaitsForTheStampWithoutReseeking() {
-        let mixer = AudioMixer(channels: 1)
+        let mixer = Self.mixer(channels: 1)
         let channel = mixer.channels[0]
         let source = RampSource()
         var seeks: [Double] = []
@@ -746,9 +756,9 @@ extension LayerAudioChannel {
     /// B445 review: a step in the heard time while a layer plays (IO cycles missed under load, a rebuilt device) is
     /// never heard, so the mixer realigns every channel and the next pull lands on the clock. With only the 3-frame
     /// correction a 40 ms step took 6.2 s and 90 ms 14.2 s (0.19 s and 0.44 s at the old 96 frames).
-    @Test(arguments: [40, 90, -40]) func aStepInTheHeardTimeLandsAtTheNextPull(stepMillis: Int) {
+    @Test(arguments: [6, 11, 40, 90, -40]) func aStepInTheHeardTimeLandsAtTheNextPull(stepMillis: Int) {
         let source = RampSource()
-        let mixer = AudioMixer(channels: 1)
+        let mixer = Self.mixer(channels: 1)
         let channel = mixer.channels[0]
         let t: UInt64 = 10_000_000_000
         channel.setState(wantedPTS: 1, active: true, volume: 1, pan: 0, atHostNanos: t)  // the layer clock runs with host time
@@ -779,7 +789,7 @@ extension LayerAudioChannel {
     /// silent lead. The per-channel check of cd009199 landed at ±3 ms on the fallback (2 to 3 times a second).
     @Test(arguments: [(2, false), (3, false), (2, true)]) func callbackJitterDoesNotLand(jitterMillis: Int, hostTimed: Bool) {
         let source = RampSource()
-        let mixer = AudioMixer(channels: 1)
+        let mixer = Self.mixer(channels: 1)
         let channel = mixer.channels[0]
         let t: UInt64 = 10_000_000_000
         channel.setState(wantedPTS: 1, active: true, volume: 1, pan: 0, atHostNanos: t)
@@ -1317,7 +1327,7 @@ extension LayerAudioChannel {
     // MARK: AudioMixer
 
     @Test func mixerSumsChannels() {
-        let mixer = AudioMixer(channels: 3)
+        let mixer = Self.mixer(channels: 3)
         #expect(mixer.channels.count == 3)
         let a = RampSource()
         let b = RampSource()
@@ -1360,7 +1370,7 @@ extension LayerAudioChannel {
     /// B406: the render callback reads the clocks at the host time its buffer is heard: the stamp's host time plus the
     /// output latency; now when the stamp has no host time.
     @Test func mixerReadsTheClockWhenItsBufferIsHeard() {
-        let mixer = AudioMixer(channels: 1)
+        let mixer = Self.mixer(channels: 1)
         mixer.outputLatencyNanos.store(15_833_333, ordering: .relaxed)
         var stamp = AudioTimeStamp()
         let buffer = LayerAudioChannel.hostNanos() + 12_000_000  // a buffer's host time lies ahead of its callback
@@ -1417,7 +1427,7 @@ extension LayerAudioChannel {
     /// offset). The producer reads it as far ahead, so its segment starts where the callback reads; at now it would
     /// start 150 ms behind, past the resync threshold, and the callback would stay silent for ever.
     @Test func theProducerReadsTheClockWithTheOutputLead() {
-        let mixer = AudioMixer(channels: 1)
+        let mixer = Self.mixer(channels: 1)
         let channel = mixer.channels[0]
         let source = RampSource()
         let t = LayerAudioChannel.hostNanos()
