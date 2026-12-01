@@ -34,6 +34,11 @@ public final class LayerDecoder: @unchecked Sendable {
     private var lastProduced = -1
     private var produceDirection = 0  // a bounce's leg the thread is on (decode thread only); 0 outside a bounce
     public let decoded = Atomic<Int>(0)
+    /// B440: when the decode call in work began (`DispatchTime` uptime nanoseconds), 0 between calls; the loader marks the
+    /// file while one runs long.
+    public let decodeStarted = Atomic<UInt64>(0)
+    /// False once `stop()` was called (the thread may still be inside a decode call).
+    public var isRunning: Bool { running.load(ordering: .relaxed) }
     /// Audio track of the same movie, filled from this thread between video frames (ADR-0019); set by the loader before
     /// the thread starts.
     public var audioReader: AudioTrackReader?
@@ -147,7 +152,11 @@ public final class LayerDecoder: @unchecked Sendable {
             }
             do {
                 Signposts.begin("decode", id: signpost)
-                defer { Signposts.end("decode", id: signpost) }
+                decodeStarted.store(DispatchTime.now().uptimeNanoseconds, ordering: .relaxed)
+                defer {
+                    decodeStarted.store(0, ordering: .relaxed)
+                    Signposts.end("decode", id: signpost)
+                }
                 try autoreleasepool { try source.decode(frame: next, into: slot) }
                 ring.commit()
                 lastProduced = next

@@ -161,6 +161,180 @@ import Testing
         #expect(layers[0].mediaStatus.withLock { $0.warning } == nil)
     }
 
+    // MARK: B440: a layer's decode after the open, under the library's marker
+
+    /// A library holding one 30-frame movie, and a loader whose one layer opens it under the library's markers. `stops`: a
+    /// marker a previous run left for the movie (the engine stopped in its decode that often before this start), of the
+    /// hang kind when `hang`.
+    static func markedMovie(stops: Int? = nil, hang: Bool = false) async throws -> (index: LibraryIndex, loader: MediaLoader, layer: RenderLayer, url: URL) {
+        let root = try tempDir("loader-library")
+        let url = root.appending(path: "001_Show/001_clip.mov")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try await writePatternMovie(to: url, size: (64, 36), fps: 25, frames: 30)
+        let cache = root.appending(path: ".cache")
+        var index = LibraryIndex(root: root, cacheDirectory: cache, logger: testLogger)
+        index.rescan()
+        if let stops {
+            let item = try #require(index.snapshot.folders.first?.items.first)
+            try FileManager.default.createDirectory(at: index.decodingDirectory, withIntermediateDirectories: true)
+            try JSONEncoder().encode(LibraryIndex.ProbeMarker(path: url.path, key: LibraryIndex.cacheKey(item), stops: stops, hang: hang ? true : nil))
+                .write(to: index.decodingDirectory.appending(path: "left.json"))
+            index = LibraryIndex(root: root, cacheDirectory: cache, logger: testLogger)  // the next start reads it
+            index.rescan()
+        }
+        let (loader, layers) = try Self.loader(layers: 1, opens: nil, media: [MediaEntry(folder: 1, file: 1, path: url.path)])
+        let library = index
+        loader.marking = { library.beginDecoding($0) }
+        return (library, loader, layers[0], url)
+    }
+
+    /// The stop counts of the markers in work; `hang`: only those of the hang kind.
+    static func markers(_ index: LibraryIndex, hang: Bool = false) -> [Int] {
+        ((try? FileManager.default.contentsOfDirectory(at: index.decodingDirectory, includingPropertiesForKeys: nil)) ?? [])
+            .compactMap { (try? Data(contentsOf: $0)).flatMap { try? JSONDecoder().decode(LibraryIndex.ProbeMarker.self, from: $0) } }
+            .filter { !hang || $0.hang == true }.map(\.stops)
+    }
+
+    /// The movie handed over, with its decoder; the test stops it.
+    static func handed(_ layer: RenderLayer) async -> LayerPlayback? {
+        guard await waitUntil(.seconds(10), { layer.pending.withLock { $0.playback?.decoder != nil } }) else { return nil }
+        return layer.pending.withLock { box in
+            defer { (box.playback, box.set) = (nil, false) }
+            return box.playback
+        }
+    }
+
+    /// Selects the movie and lets its decoder fill its ring (`markedFrames`, 4 here): the playback, past its first frames
+    /// and idle (the decode thread writes no start time until a frame is taken).
+    static func playedThrough(_ layer: RenderLayer, _ loader: MediaLoader, _ index: LibraryIndex) async throws -> LayerPlayback {
+        Self.select(layer, 1, loader)
+        let playback = try #require(await Self.handed(layer))
+        let decoder = try #require(playback.decoder)
+        decoder.request(frame: 0, direction: 1)
+        #expect(await waitUntil { decoder.decoded.load(ordering: .relaxed) == 4 && Self.markers(index).isEmpty })
+        return playback
+    }
+
+    /// One decode call of `decoder` running past the loader's 1 s `hangAfter` (simulated through its start time, as the decode
+    /// thread stores it): the hang marker's stop counts while it ran; none after it returned.
+    static func longCall(_ decoder: LayerDecoder, _ index: LibraryIndex) async throws -> [Int] {
+        decoder.decodeStarted.store(DispatchTime.now().uptimeNanoseconds, ordering: .relaxed)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(Self.markers(index).isEmpty, "a call under the bound is marked")
+        _ = await waitUntil { !Self.markers(index, hang: true).isEmpty }
+        let counts = Self.markers(index, hang: true)
+        decoder.decodeStarted.store(0, ordering: .relaxed)
+        #expect(await waitUntil { Self.markers(index).isEmpty }, "the marker outlived the call")
+        return counts
+    }
+
+    /// The open's marker stays until the decoder has decoded `markedFrames` frames: at one frame fewer (a full ring of
+    /// `markedFrames - 1`, nothing consumed) it is there, after one more it is gone and the count a previous stop left is
+    /// used up. Before B440 it went with the open.
+    @Test func theOpensMarkerStaysUntilTheFirstFramesDecoded() async throws {
+        let (index, loader, layer, url) = try await Self.markedMovie(stops: 0)
+        loader.markedFrames = 5  // the ring holds 4: the decoder stops at 4 until one is taken
+        loader.markedFor = .seconds(60)
+        loader.start()
+        defer { loader.stop() }
+        Self.select(layer, 1, loader)
+        let playback = try #require(await Self.handed(layer))
+        defer { playback.stop() }
+        let decoder = try #require(playback.decoder)
+        try await Task.sleep(for: .milliseconds(300))  // three loader passes: nothing decoded yet, no request (B294)
+        #expect(decoder.decoded.load(ordering: .relaxed) == 0)
+        #expect(Self.markers(index) == [1], "the marker went with the open")
+        decoder.request(frame: 0, direction: 1)
+        #expect(await waitUntil { decoder.decoded.load(ordering: .relaxed) == 4 })
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(Self.markers(index) == [1], "the marker went before its first frames")
+        decoder.ring.pop()
+        decoder.nudge()
+        #expect(await waitUntil { Self.markers(index).isEmpty }, "the marker stayed after the first frames")
+        #expect(decoder.decoded.load(ordering: .relaxed) == 5)
+        let next = try #require(index.beginDecoding(url))
+        defer { next.end() }
+        #expect(Self.markers(index) == [0], "the first frames came through: the count is used up")
+    }
+
+    /// A decoder that never reaches its first frames (never asked for one here) keeps the marker for `markedFor` only, and
+    /// does not use up the count a previous stop left, so the next open of the file still carries it.
+    @Test func theOpensMarkerHasATimeCap() async throws {
+        let (index, loader, layer, url) = try await Self.markedMovie(stops: 0)
+        loader.markedFor = .milliseconds(1500)
+        loader.start()
+        defer { loader.stop() }
+        Self.select(layer, 1, loader)
+        let playback = try #require(await Self.handed(layer))
+        defer { playback.stop() }
+        #expect(Self.markers(index) == [1])
+        #expect(await waitUntil { Self.markers(index).isEmpty }, "held past the cap")
+        let next = try #require(index.beginDecoding(url))
+        defer { next.end() }
+        #expect(Self.markers(index) == [1], "the capped open used up the count")
+    }
+
+    /// A retired playback's marker goes at once, and keeps the count when its first frames had not decoded.
+    @Test func theOpensMarkerGoesWithThePlayback() async throws {
+        let (index, loader, layer, url) = try await Self.markedMovie(stops: 0)
+        loader.markedFor = .seconds(60)
+        loader.start()
+        defer { loader.stop() }
+        Self.select(layer, 1, loader)
+        let playback = try #require(await Self.handed(layer))
+        #expect(Self.markers(index) == [1])
+        layer.retired.withLock { $0.append(playback) }
+        loader.wake.signal()
+        #expect(await waitUntil { Self.markers(index).isEmpty }, "a retired playback kept its marker")
+        let next = try #require(index.beginDecoding(url))
+        defer { next.end() }
+        #expect(Self.markers(index) == [1], "the retired open used up the count")
+    }
+
+    /// A decode call that runs past `hangAfter` marks the file until it returns, every time, with the file's hang count:
+    /// after a hang stop (left from the previous start) it carries 1, so a second hang stop in a row lists the file. The
+    /// first frames coming through do not use that count up.
+    @Test func aDecodeCallThatRunsLongMarksItsFileUntilItReturns() async throws {
+        let (index, loader, layer, _) = try await Self.markedMovie(stops: 0, hang: true)
+        loader.hangAfter = .seconds(1)
+        loader.start()
+        defer { loader.stop() }
+        let playback = try await Self.playedThrough(layer, loader, index)
+        defer { playback.stop() }
+        let decoder = try #require(playback.decoder)
+        #expect(try await Self.longCall(decoder, index) == [1], "a call past the bound was not marked with the hang count")
+        #expect(try await Self.longCall(decoder, index) == [1], "a second long call of the playback was not marked")
+    }
+
+    /// An open stop followed by a hang stop does not list the file: the long call after an open stop carries 0.
+    @Test func anOpenStopDoesNotRaiseTheHangCount() async throws {
+        let (index, loader, layer, _) = try await Self.markedMovie(stops: 0)
+        loader.hangAfter = .seconds(1)
+        loader.start()
+        defer { loader.stop() }
+        let playback = try await Self.playedThrough(layer, loader, index)
+        defer { playback.stop() }
+        #expect(try await Self.longCall(try #require(playback.decoder), index) == [0])
+    }
+
+    /// After a hang stop, a playback of the file that decoded its first frames and stopped with no long call uses up the hang
+    /// count: a long call of the next playback carries 0.
+    @Test func aPlaybackWithoutALongCallUsesUpTheHangCount() async throws {
+        let (index, loader, layer, _) = try await Self.markedMovie(stops: 0, hang: true)
+        loader.hangAfter = .seconds(1)
+        loader.start()
+        defer { loader.stop() }
+        let first = try await Self.playedThrough(layer, loader, index)
+        layer.retired.withLock { $0.append(first) }
+        loader.wake.signal()
+        try await Task.sleep(for: .milliseconds(300))  // stopped and its watch gone
+        Self.select(layer, 2, loader)  // nothing: the layer leaves the file, then selects it anew
+        #expect(await waitUntil { Self.take(layer) != nil })
+        let second = try await Self.playedThrough(layer, loader, index)
+        defer { second.stop() }
+        #expect(try await Self.longCall(try #require(second.decoder), index) == [0])
+    }
+
     /// B348: a library number with no playable file says why when the engine knows more than "no file" (a file it stopped
     /// in twice while decoding it), and the plain text otherwise.
     @Test func aRefusedLibraryFileSaysWhy() async throws {

@@ -445,6 +445,10 @@ public final class MediaLoader: @unchecked Sendable {
     public var mixer: AudioMixer?
     /// Library lookup for keys the scene's explicit list does not cover (DESIGN.md §7.4).
     public var resolver: (@Sendable (MediaKey) -> URL?)?
+    /// B348, B440: the library's marker for a file a layer opens (nil: not a library file, no library). The loader holds a
+    /// movie's until its decoder's first frames decoded, so a file whose open or first frames stop the engine is listed as
+    /// unreadable after the second such stop.
+    public var marking: (@Sendable (URL) -> LibraryIndex.DecodeMarker?)?
     /// Why a library number `resolver` has no file for is refused, when the engine says more than "no file" (B348: a file
     /// the engine stopped in twice while decoding it).
     public var refusal: (@Sendable (MediaKey) -> String?)?
@@ -453,7 +457,10 @@ public final class MediaLoader: @unchecked Sendable {
     enum OpenedFile: @unchecked Sendable {
         case still(DecodedFrame)
         /// `audio`: nil when the layer has no mixer channels; a failure plays the picture without sound (B471).
-        case movie(MovieSource, audio: Result<AudioTrackReader, Error>?)
+        /// `marker`: the library's marker of the open (B348), held until the decoder's first frames decoded (B440).
+        case movie(MovieSource, audio: Result<AudioTrackReader, Error>?, marker: LibraryIndex.DecodeMarker? = nil)
+
+        var marker: LibraryIndex.DecodeMarker? { if case .movie(_, _, let marker) = self { marker } else { nil } }
     }
     /// Opens a library or scene file on an open thread of its own (B277), the audio track too when `audio`; tests stand
     /// in one that blocks.
@@ -471,6 +478,19 @@ public final class MediaLoader: @unchecked Sendable {
     /// more, and with that many on volumes that do not answer, further file opens wait until one does.
     var maxOpens = 4
     var maxOpenThreads = 8
+    /// B440: the open's marker stays until the decoder has decoded this many frames: its first ring fill, the frames a
+    /// selection decodes back to back (a frozen or paused clip decodes exactly these and then sleeps); the ring's capacity.
+    var markedFrames: Int
+    /// B440: and at most this long (a decoder never asked for a frame, a clip stuck before it fills its ring), so a crash
+    /// elsewhere later in the run blames no playing file.
+    var markedFor: Duration = .seconds(5)
+    /// B440: a decode call running longer than this marks its file until it returns, so a hang that ends in a Force Quit, a
+    /// kill or a power cut counts. A normal quit sweeps the marker: a hung decode thread does not hold up the engine's stop.
+    var hangAfter: Duration = .seconds(1)
+    /// Loader thread (B440): the movies whose file the library marks, until their decoder has stopped and left its last call.
+    /// `tried`: a marker was asked for the long call in work (none comes after the library's stop or a root switch: asked once);
+    /// `long`: the playback had a long call.
+    private var watches: [(decoder: LayerDecoder, marker: LibraryIndex.DecodeMarker, since: ContinuousClock.Instant, held: Bool, tried: Bool, long: Bool, hang: LibraryIndex.DecodeMarker?)] = []
     /// Loader thread: the open each layer waits for; nil when none, or given up.
     private var opening: [(id: Int, key: MediaKey, url: URL, deadline: ContinuousClock.Instant)?]
     /// Loader thread: the id of each layer's newest open (file or not). An answer is played only when its id is the
@@ -509,6 +529,7 @@ public final class MediaLoader: @unchecked Sendable {
         self.media = Dictionary(sourced.map { ($0.key, $0) }, uniquingKeysWith: { _, last in last })
         self.device = device
         self.ringCapacity = ringCapacity
+        markedFrames = ringCapacity
         self.logger = logger
         loaded = Array(repeating: 0, count: layers.count)
         syphonOpen = Array(repeating: nil, count: layers.count)
@@ -676,6 +697,7 @@ public final class MediaLoader: @unchecked Sendable {
             }
             takeAnswers()
             giveUpLateOpens()
+            watchDecodes()
             for (i, layer) in layers.enumerated() {
                 let retired = layer.retired.withLock { list -> [LayerPlayback] in
                     let copy = list
@@ -724,8 +746,14 @@ public final class MediaLoader: @unchecked Sendable {
         }
         answers.list.withLock { list in
             answers.stopped.store(true, ordering: .relaxed)  // under the lock: no thread appends after this
+            for answer in list { (try? answer.result.get())?.marker?.end(clean: false) }
             list.removeAll()
         }
+        for watch in watches {  // a stop of our own: no blame (B440)
+            watch.marker.end(clean: false)
+            watch.hang?.end(clean: false)
+        }
+        watches.removeAll()
         for layer in layers {
             layer.pending.withLock { box in
                 box.playback?.stop()
@@ -756,15 +784,24 @@ public final class MediaLoader: @unchecked Sendable {
         opening[layer] = (id, key, url, .now + openDeadline)
         openThreads += 1
         let audio = mixer.map { layer * 2 + 1 < $0.channels.count } ?? false
-        let openFile = openFile, answers = answers, wake = wake
+        let openFile = openFile, answers = answers, wake = wake, marking = marking
         let thread = Thread {
             let signpost = Signposts.id(Thread.current)
             Signposts.begin("open", id: signpost)
-            let result = Result { try autoreleasepool { try openFile(url, audio) } }
-            Signposts.end("open", id: signpost)
-            answers.list.withLock { list in
-                if !answers.stopped.load(ordering: .relaxed) { list.append((layer, id, key, url, result)) }
+            let marker = marking?(url)
+            var result = Result { try autoreleasepool { try openFile(url, audio) } }
+            if case .success(.movie(let source, let reader, nil)) = result, let marker {
+                result = .success(.movie(source, audio: reader, marker: marker))  // ended by the loader (B440)
+            } else {
+                marker?.end()  // failed, or a still: decoded in the open
             }
+            Signposts.end("open", id: signpost)
+            let taken = answers.list.withLock { list in
+                guard !answers.stopped.load(ordering: .relaxed) else { return false }
+                list.append((layer, id, key, url, result))
+                return true
+            }
+            if !taken { (try? result.get())?.marker?.end(clean: false) }  // the loader stopped: no decoder comes (B440)
             wake.signal()
         }
         thread.name = "org.fanous.media.open"
@@ -797,6 +834,7 @@ public final class MediaLoader: @unchecked Sendable {
                     }
                 }
                 logger.info("media open answered after a newer selection, dropped", metadata: ["layer": "\(i + 1)", "media": "\(answer.key)"])
+                (try? answer.result.get())?.marker?.end(clean: false)  // no decoder comes for it: its frames are not through (B440)
                 continue
             }
             if givenUp, case .failure(let error) = answer.result {  // the picture and its status stay, with the error
@@ -822,6 +860,45 @@ public final class MediaLoader: @unchecked Sendable {
                 "layer": "\(i + 1)", "media": "\(open.key)", "file": "\(open.url.lastPathComponent)", "after": "\(openDeadline)",
             ])
             notCome(i, open.key, "\(open.url.lastPathComponent) is not answering: the volume is slow or gone")
+        }
+    }
+
+    /// Loader thread (B440): the open's marker of each movie goes once its decoder has decoded `markedFrames` frames (the
+    /// file came through: its stop count is used up), was stopped (retired, replaced) or `markedFor` passed (the count stays
+    /// for the file's next decode); then a decode call running past `hangAfter` marks the file again until it returns, with
+    /// the file's hang count (a kind of its own: an open stop and a hang stop are not two of one failure). A watch ends when
+    /// its decoder is stopped and out of its last call; a playback that decoded its first frames and had no long call uses
+    /// up the hang count then. Nothing here touches the decode thread beyond reading its two atomics.
+    private func watchDecodes() {
+        guard !watches.isEmpty else { return }
+        let now = DispatchTime.now().uptimeNanoseconds
+        let hangNanos = UInt64(hangAfter / .nanoseconds(1))
+        for i in watches.indices.reversed() {
+            let decoder = watches[i].decoder
+            if watches[i].held {
+                let through = decoder.decoded.load(ordering: .relaxed) >= markedFrames
+                if through || !decoder.isRunning || watches[i].since.duration(to: .now) >= markedFor {
+                    watches[i].marker.end(clean: through)
+                    watches[i].held = false
+                }
+            }
+            let started = decoder.decodeStarted.load(ordering: .relaxed)
+            let overrun = started != 0 && now > started && now - started >= hangNanos
+            if overrun { watches[i].long = true }
+            if overrun, !watches[i].held, !watches[i].tried {
+                watches[i].tried = true
+                watches[i].hang = watches[i].marker.again()
+                logger.warning("decode call not returning: its file is marked until it does", metadata: [
+                    "file": "\(watches[i].marker.url.lastPathComponent)", "after": "\(hangAfter)", "marked": "\(watches[i].hang != nil)",
+                ])
+            } else if !overrun, watches[i].tried {
+                watches[i].hang?.end(clean: false)  // the call returned: a hang is no proof the file decodes
+                (watches[i].hang, watches[i].tried) = (nil, false)
+            }
+            if !decoder.isRunning, started == 0 {
+                if !watches[i].long, decoder.decoded.load(ordering: .relaxed) >= markedFrames { watches[i].marker.playedWithoutLongCall() }
+                watches.remove(at: i)
+            }
         }
     }
 
@@ -953,7 +1030,7 @@ public final class MediaLoader: @unchecked Sendable {
                 status.width = playback.width
                 status.height = playback.height
                 return playback
-            case .movie(let movie, let audio):
+            case .movie(let movie, let audio, _):
                 (source, reader) = (movie, try? audio?.get())
                 if case .failure(let error) = audio {  // B471: the picture plays; the layer and the log say why it is silent
                     logger.warning("audio track not played", metadata: ["layer": "\(layer + 1)", "media": "\(key)", "error": "\(error)"])
@@ -974,6 +1051,7 @@ public final class MediaLoader: @unchecked Sendable {
                 renderLayer.mediaStatus.withLock { if $0.folder == key.folder, $0.file == key.file, $0.error != error { $0.error = error } }
             }
             decoder.start(name: "org.fanous.decode.\(layer + 1)")  // decodes from the compositor's first request (B294)
+            if let marker = try? opened.get().marker { watches.append((decoder, marker, .now, true, false, false, nil)) }
             logger.info("layer \(layer + 1) media \(key)", metadata: ["file": "\(url.lastPathComponent)", "codec": "\(source.info.codecName)", "size": "\(source.info.width)x\(source.info.height)@\(source.info.frameRate)"])
             if source.softwareDecoder { logger.warning("software ProRes decoder: the hardware one refused this frame size (B5)", metadata: ["layer": "\(layer + 1)", "file": "\(url.lastPathComponent)", "size": "\(source.info.width)x\(source.info.height)"]) }
             status.kind = "movie"
