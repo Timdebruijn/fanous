@@ -1028,6 +1028,32 @@ struct LibraryIndexTests {
         #expect(index.snapshot.folders.first?.items.map(\.status) == [.probing, .playable], "\(first.lastPathComponent) probed again")
     }
 
+    /// B341: a HAP R file (`Hap7`) cached by a build that did not play it ("needs transcode", reasons version 1) is probed
+    /// again after the update and plays; with version 1 still current it stayed a cache hit until the file changed.
+    @Test func aHap7FileCachedAsNeedingATranscodeIsProbedAgain() async throws {
+        let root = try tempDir("fanous-library")
+        let file = root.appending(path: "001_Show/001_r.mov")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        _ = try await HAPBlockSizeTests.writeMovie(to: file, codec: "Hap7", size: (64, 64))
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: file.path)  // settled
+        let cache = root.appending(path: ".cache")
+        let scan = LibraryIndex(root: root, cacheDirectory: cache, logger: testLogger)
+        scan.rescan()
+        let item = try #require(scan.snapshot.folders.first?.items.first)
+        var metadata = MediaMetadata()
+        metadata.codec = "Hap7"
+        let old = LibraryIndex.CacheEntry(metadata: metadata, thumbnail: nil, status: .needsTranscode, reason: "Hap7 is not ProRes or HAP", reasonsVersion: 1)
+        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        try JSONEncoder().encode([LibraryIndex.cacheKey(item): old]).write(to: cache.appending(path: "library-index.json"))
+        let index = LibraryIndex(root: root, cacheDirectory: cache, logger: testLogger)
+        index.thumbnailer = { _, _, _ in "thumb.jpg" }
+        index.rescan()
+        #expect(index.snapshot.folders.first?.items.first?.status == .probing, "a miss, not the cached reason")
+        index.start()
+        defer { index.stop() }
+        #expect(await waitUntil(every: .milliseconds(20)) { index.snapshot.folders.first?.items.first?.status == .playable })
+    }
+
     /// An update that rewords the reasons does not send a file that stopped the engine twice through two more stops.
     @Test func aStoppedTwiceEntryOutlivesAReasonsVersionChange() throws {
         let (root, cache, _, key) = try twoStills()

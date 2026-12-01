@@ -25,6 +25,9 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
   (B409) (PR #579)
 - Engine: an output window stays open through a display change that leaves its display's size, scale and refresh rate as
   they were, such as the main display moving, so the projector no longer blinks (B313) (PR #580)
+- Engine: a HAP R file with the registered codec type `Hap7` (as Vidvox's tools write it) plays and gets a thumbnail;
+  before, the library listed it as needing a transcode ("Hap7 is not ProRes or HAP"); `HapR` still plays; after the
+  update every library probes its entries that carry a reason (needs transcode, unreadable) once again (B341) (PR #578)
 - Engine: each command buffer in flight has its own uniform set, so a headless or offscreen tick under GPU load no longer draws with a later tick's uniforms (B314) (PR #537)
 - Tests: the B405 test in `StaleFrameTests` marks the closures its tick thread calls `@Sendable`, which removes three compiler warnings on Swift 6.4 (PR #569)
 - Tests: the slow-reader and quiet-client checks of `ConnectionLimitTests` drive the HTTPS server's deadlines with a virtual clock (`HTTPSServer.uptime`, test-only) instead of real sleeps, so a starved runner can no longer make them fail (PR #565)

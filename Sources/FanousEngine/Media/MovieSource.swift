@@ -121,6 +121,8 @@ public final class MovieSource: @unchecked Sendable {
         makeFourCC("HapY"): (.bc3_rgba, nil, .hapYCoCg),
         makeFourCC("HapM"): (.bc3_rgba, .bc4_rUnorm, .hapYCoCgAlpha),
         makeFourCC("HapA"): (.bc4_rUnorm, nil, .hapAlphaOnly),
+        // B341: HAP R is `Hap7` (HAP specification, Vidvox hap-in-avfoundation); `HapR`, read before, is kept
+        makeFourCC("Hap7"): (.bc7_rgbaUnorm, nil, .rgba),
         makeFourCC("HapR"): (.bc7_rgbaUnorm, nil, .rgba),
     ]
 
