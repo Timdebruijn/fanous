@@ -68,7 +68,8 @@ public final class CueRunner: @unchecked Sendable {
         guard !stopped else { return }
         engine.withLock { body(&$0) }
         tick()
-        ensureTimer()
+        // B308: a timecode frame that fires nothing makes no timer (it made one per frame, which ticked once and went)
+        if engine.withLock({ $0.isFading || $0.hasPendingFollow }) { ensureTimer() }
     }
 
     private func ensureTimer() {

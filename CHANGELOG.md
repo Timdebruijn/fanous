@@ -63,7 +63,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Tests (B401): the display-halt test waits for the "not running" status, which the loader writes just after it halts the input (PR #512)
 - Engine: with a positive `audio.offsetMs` a cut, the end of a dissolve or a pause plays the old sound on until the
   delayed picture changes, instead of a silent gap of about the offset less 11 ms (B472) (PR #514)
-
+- Engine: the LTC audio callback allocates nothing and takes no lock; decoded frames reach the clock through a lock-free ring and a delivery queue (B308) (PR #521)
 - Web: svelte 5.59.1 → 5.59.2, runtime fixes (stale derived after a disconnect, effect flushing) (PR #506)
 
 - Docs: the guide audited against main after the stability round: five fixture modes and the Timecode fixture's OSC

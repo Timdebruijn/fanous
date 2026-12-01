@@ -94,7 +94,7 @@ names the invariant.
 | **DMX** | serial `DispatchQueue` (Network.framework requires a queue) | `.userInteractive` | Art-Net/sACN receive, parse, universe buffers, parameter resolution | packet → parameters in one pass, no allocations; measured latency, see §13; one bounded lock per published snapshot, for the non-render copy (ADR-0002 amendment) |
 | **Control** | serial `DispatchQueue` | `.userInitiated` | project model, commands, undo, cue engine, OSC, publishes scene config + parameter snapshots to render side | may allocate; never touched by render threads |
 | **Audio out** | CoreAudio real-time render callback (`AVAudioSourceNode`) | RT | mixes per-layer PCM rings | RT-safe, no allocations/locks |
-| **Audio in / LTC** | CoreAudio real-time input callback (`AVAudioSinkNode`) | RT | LTC bit decoding | RT-safe |
+| **Audio in / LTC** | CoreAudio real-time input callback (`AVAudioSinkNode`), then one serial delivery `DispatchQueue` (B308) | RT, then `.userInteractive` | the callback decodes LTC in place and puts each frame in a 16-frame lock-free ring; the queue updates the clock and the cue triggers | callback: no allocations, no locks (`mallocCounterLTCCallbackAllocatesNothing`); the queue takes the clock's Mutex and allocates about 2 per frame for the cue hop |
 | **MIDI / MTC** | CoreMIDI callback thread, then one serial `DispatchQueue` per input (as built, B36/B64) | `.userInteractive` | the callback copies the words (MTC: with the packet's host time) and hops; the queue parses, assembles MTC quarter frames and follows hot-plug | one small array per packet; never touched by render threads |
 | **Network/UI** | Network.framework queues (one per listener + per connection), `.utility`/`.userInitiated` | — | HTTPS, WebSocket, state diffs, thumbnails | bounded per-client queues; drop, never block |
 | **Preview encoder** | VideoToolbox callback + serial queue | `.utility` | H.264 preview, JPEG thumbnails, CITP frames | bounded; skips frames when behind |
@@ -5118,7 +5118,12 @@ grandMA3 onPC, Eos Nomad and MagicQ during Phase 7.
   states; `frames(at:)` extrapolates for the chase and returns nil once lost.
   `LTCInput` runs an `AVAudioEngine` input graph with an `AVAudioSinkNode`
   (device picked by name through CoreAudio, microphone permission requested
-  once) and feeds the Core `LTCDecoder`; `MTCInput` opens a CoreMIDI UMP
+  once) and feeds the Core `LTCDecoder` in place on the callback's buffer;
+  decoded frames go through a 16-frame lock-free ring to a serial delivery
+  queue, which updates the clock and the cue triggers, so the real-time
+  callback allocates nothing and takes no lock (B308); the delivery queue takes
+  the clock's Mutex and allocates about 2 per frame for the hop to the cue
+  runner, and a frame that finds the ring full is dropped and logged; `MTCInput` opens a CoreMIDI UMP
   (MIDI 1.0 protocol) input port, assembles quarter frames (+2 frames) and
   reads full-frame SysEx (hot-plug since B64, §15.1). The compositor chases in the `timecode` play mode:
   `(tc − projectOffset − layerOffset) / rate × fileFps`, looped inside
