@@ -188,6 +188,28 @@ public struct ArtNetUniverseState: Sendable, Equatable {
             return true
         }
 
+        /// `take` for LTP: every slot that differs from this sender's previous frame is written into `merged` too.
+        mutating func take(_ packet: ArtDmx, at time: TimeInterval, ltpInto merged: inout [UInt8]) -> Bool {
+            guard packet.sequence == 0 || gate.accept(packet.sequence) else { return false }
+            lastSeen = time
+            frame.withUnsafeMutableBufferPointer { frame in
+                merged.withUnsafeMutableBufferPointer { out in
+                    packet.data.withUnsafeBufferPointer { data in
+                        var i = 0
+                        while i < 512 {
+                            let value = i < data.count ? data[i] : 0
+                            if value != frame[i] {
+                                frame[i] = value
+                                out[i] = value
+                            }
+                            i += 1
+                        }
+                    }
+                }
+            }
+            return true
+        }
+
         var name: String { physical == 0 ? host : "\(host) input \(physical)" }
     }
     private var senders: [Sender] = []
@@ -207,13 +229,33 @@ public struct ArtNetUniverseState: Sendable, Equatable {
     var notice: UniverseTable.Notice.Kind?
     var silence: TimeInterval = 0
     /// Two senders: an owner and a standby, which Art-Net cannot rank (the live document's `conflict`).
-    public var conflict: Bool { senders.count == 2 }
+    public var conflict: Bool { mode == .standby && senders.count == 2 }
+    /// Two senders merged (`htp`, `ltp`): ArtPollReply's GoodOutput "merging" bit (B502).
+    public var merging: Bool { mode != .standby && senders.count == 2 }
+    /// The universe's setting at the last packet (B502).
+    private var mode = UniverseSettings.ArtnetMerge.standby
+    /// The merged frame in `htp` and `ltp`, made at the first packet in one of them and written in place.
+    private var merged: [UInt8] = []
+    /// After AcCancelMerge in a merge mode: the sender left out, discarded while it sends, a new second sender once it
+    /// has been silent for `mergeHold`.
+    private struct Discarded: Equatable {
+        var host: String
+        var physical: UInt8
+        var at: TimeInterval
+    }
+    private var discarded: Discarded?
+    /// A source silent this long leaves a merge, which then exits ("held in the merge buffer for 10 seconds": Art-Net 4,
+    /// Document Revision 1.4dp, printed page 66).
+    public static let mergeHold: TimeInterval = 10
     /// Packets of a third sender ignored; `UniverseTable` collects them.
     var ignored = 0
     /// Whether the owner has delivered a frame.
     private var owned = false
     /// The owner's frame.
-    public var slots: [UInt8]? { owned ? ownerIndex.map { senders[$0].frame } : nil }
+    public var slots: [UInt8]? {
+        guard owned else { return nil }
+        return mode == .standby ? ownerIndex.map { senders[$0].frame } : merged
+    }
     /// When the owner's last frame was applied.
     public private(set) var lastSeen: TimeInterval = 0
     /// The owner, and the standby while there is one: "10.0.0.1 (10.0.0.2 standby)".
@@ -232,7 +274,12 @@ public struct ArtNetUniverseState: Sendable, Equatable {
     /// True for a packet of the owner or the standby (the universe is receiving; only the owner's frame applies), false
     /// for a third sender's (ignored) or one out of sequence. `timeout`: the universe's loss timeout; the standby takes
     /// over after `max(timeout, refreshFloor)` of the owner's silence.
-    public mutating func apply(_ packet: ArtDmx, from source: String, at time: TimeInterval, timeout: TimeInterval = UniverseSettings.defaultLossTimeout) -> Bool {
+    public mutating func apply(
+        _ packet: ArtDmx, from source: String, at time: TimeInterval, timeout: TimeInterval = UniverseSettings.defaultLossTimeout,
+        merge: UniverseSettings.ArtnetMerge = .standby
+    ) -> Bool {
+        mode = merge
+        if merge != .standby { return applyMerging(packet, from: source, at: time) }
         let takeover = max(timeout, Self.refreshFloor)
         let owner = ownerIndex
         var changed = dropSilentStandby(at: time, takeover: takeover)  // a newcomer may take its place
@@ -314,6 +361,87 @@ public struct ArtNetUniverseState: Sendable, Equatable {
     public func isStandby(_ host: String) -> Bool {
         guard senders.count == 2, let owner = ownerIndex else { return false }
         return senders[1 - owner].host == host
+    }
+
+    /// `htp` and `ltp` (B502): two senders merged per slot into `merged`, a third ignored and counted, a sender silent for
+    /// `mergeHold` leaves and the other's frame shows alone. AcCancelMerge (from one of the two senders only, as in
+    /// standby: `cancelMerge`): the asker's next ArtDmx makes it the only source, the other is discarded while it sends
+    /// and is a new second sender once it has been silent for `mergeHold`. LTP (the specification names it, it does not define it; as nodes commonly do): a packet
+    /// writes into the merge the slots that differ from its sender's own previous frame, so a sender repeating a value
+    /// takes nothing back; a joining sender's first frame counts as changed on every slot where it differs from what is
+    /// shown. A frame shorter than 512 counts as zeros beyond its length, as with one sender.
+    private mutating func applyMerging(_ packet: ArtDmx, from source: String, at time: TimeInterval) -> Bool {
+        if merged.isEmpty { merged = [UInt8](repeating: 0, count: 512) }
+        func isSender(_ s: Sender) -> Bool { s.host == source && s.physical == packet.physical }
+        let before = senders.count
+        senders.removeAll { time - $0.lastSeen > Self.mergeHold }
+        var changed = senders.count != before
+        if let d = discarded, time - d.at > Self.mergeHold {
+            discarded = nil
+            changed = true
+        }
+        if let d = discarded, d.host == source, d.physical == packet.physical {
+            discarded?.at = time
+            return false
+        }
+        var index = senders.firstIndex(where: isSender)
+        var joined = false
+        if index == nil, senders.count < Self.maxSenders {
+            senders.append(Sender(host: source, physical: packet.physical))
+            index = senders.count - 1
+            changed = true
+            joined = senders.count == 2
+        }
+        guard var found = index else {
+            ignored += 1
+            return false
+        }
+        if let pending = cancel, time - pending.at > pending.lapse || senders.count < 2 {
+            cancel = nil
+        } else if let pending = cancel, senders[found].host == pending.host {
+            cancel = nil
+            do {
+                let other = 1 - found
+                discarded = Discarded(host: senders[other].host, physical: senders[other].physical, at: time)
+                senders.remove(at: other)
+                found = 0
+                joined = false
+                changed = true
+                notice = .takenByCancel
+            }
+        }
+        let ltp = mode == .ltp
+        let accepted = ltp && senders.count == 2 && !joined
+            ? senders[found].take(packet, at: time, ltpInto: &merged) : senders[found].take(packet, at: time)
+        if changed, let first = senders.first {
+            if senders.count == 2 {
+                lastSource = "\(first.name) + \(senders[1].name) (\(ltp ? "LTP" : "HTP"))"
+            } else if let d = discarded {
+                lastSource = "\(first.name) (\(d.physical == 0 ? d.host : "\(d.host) input \(d.physical)") discarded)"
+            } else {
+                lastSource = first.name
+            }
+        }
+        guard accepted || changed else { return false }
+        if senders.count == 1 || (ltp && joined) {
+            UniverseTable.fill(&merged, with: senders[senders.count == 1 ? 0 : found].frame)  // one source, or a joining frame
+        } else if !ltp {
+            senders[0].frame.withUnsafeBufferPointer { a in
+                senders[1].frame.withUnsafeBufferPointer { b in
+                    merged.withUnsafeMutableBufferPointer { out in
+                        var i = 0
+                        while i < 512 {
+                            out[i] = Swift.max(a[i], b[i])
+                            i += 1
+                        }
+                    }
+                }
+            }
+        }
+        guard accepted else { return false }
+        owned = true
+        lastSeen = time
+        return true
     }
 
     /// Whether `source` (an address) is the owner or the standby.
@@ -408,7 +536,7 @@ public struct UniverseTable: Sendable {
         // a universe fed from other wire universes starts clean (sequence numbers differ per wire universe)
         for id in entries.keys {
             let (old, new) = (self.settings(for: id), settings[id] ?? UniverseSettings(for: id))
-            if old.protocols != new.protocols || old.pair != new.pair {
+            if old.protocols != new.protocols || old.pair != new.pair || old.artnetMerge != new.artnetMerge {
                 entries[id]?.artnet = ArtNetUniverseState()
                 entries[id]?.sacn = SACNUniverseMerger()
             }
@@ -433,7 +561,7 @@ public struct UniverseTable: Sendable {
 
     /// The universes the packet fed (empty: wrong interface, out of sequence, or nobody listens).
     public mutating func apply(artnet packet: ArtDmx, from source: String, at time: TimeInterval) -> [UniverseID] {
-        let fed = feed(packet.universeID, from: source, at: time) { $0.artnet.apply(packet, from: source, at: time, timeout: $1) }
+        let fed = feed(packet.universeID, from: source, at: time) { $0.artnet.apply(packet, from: source, at: time, timeout: $1.lossTimeout, merge: $1.artnetMerge) }
         // a second sender joined, a cancel moved control: by index, see `entries` (B307); appends only on such an event
         for id in fed {
             guard let i = entries.index(forKey: id), let kind = entries.values[i].artnet.notice else { continue }
@@ -471,6 +599,12 @@ public struct UniverseTable: Sendable {
         return notices
     }
 
+    /// ArtPollReply's GoodOutput bits for the Art-Net port-address `address` (B502).
+    public func artnetMerge(_ address: Int) -> (merging: Bool, ltp: Bool) {
+        let id = UniverseID(.artnet, address)
+        return (entries[id]?.artnet.merging ?? false, settings(for: id).artnetMerge == .ltp)
+    }
+
     /// How long a cancel waits for its sender's next packet; tests on the real clock widen it.
     public var cancelLapse = ArtNetUniverseState.cancelLapse
 
@@ -493,9 +627,9 @@ public struct UniverseTable: Sendable {
     }
 
     /// Feeds the wire universe itself (unless it has settings) and every universe routed from it. `accept` gets the
-    /// universe's loss timeout (the Art-Net takeover, B306).
+    /// universe's settings (the Art-Net takeover time, B306; the merge mode, B502).
     private mutating func feed(
-        _ wire: UniverseID, from sender: String, at time: TimeInterval, _ accept: (inout Entry, TimeInterval) -> Bool
+        _ wire: UniverseID, from sender: String, at time: TimeInterval, _ accept: (inout Entry, UniverseSettings) -> Bool
     ) -> [UniverseID] {
         fed.removeAll(keepingCapacity: true)
         if settings[wire] == nil { feed(wire, from: sender, accept) }
@@ -504,14 +638,13 @@ public struct UniverseTable: Sendable {
         return fed
     }
 
-    private mutating func feed(_ id: UniverseID, from sender: String, _ accept: (inout Entry, TimeInterval) -> Bool) {
+    private mutating func feed(_ id: UniverseID, from sender: String, _ accept: (inout Entry, UniverseSettings) -> Bool) {
         guard accepts(id, from: sender) else { return }
         guard entries.index(forKey: id) != nil || entries.count < Self.maxEntries || isKept(id) else {
             refused.universes += 1
             return
         }
-        let timeout = settings[id]?.lossTimeout ?? UniverseSettings.defaultLossTimeout
-        if accept(&entries[id, default: Entry()], timeout) { fed.append(id) }
+        if accept(&entries[id, default: Entry()], settings(for: id)) { fed.append(id) }
     }
 
     static func fill(_ slots: inout [UInt8]?, with data: [UInt8]) {

@@ -167,6 +167,9 @@ public final class DMXStore: @unchecked Sendable {
         for notice in table.takeNotices() { tell(notice, at: now) }
     }
 
+    /// GoodOutput "merging" and "LTP" for an Art-Net port-address, for ArtPollReply (B502); on the queue.
+    func artnetMerge(_ address: Int) -> (merging: Bool, ltp: Bool) { table.artnetMerge(address) }
+
     /// ArtAddress AcCancelMerge from `source` (B306): on every universe with two senders the next ArtDmx decides.
     func cancelMerge(from source: String, at now: TimeInterval = DMXStore.now) {
         table.cancelMerge(from: source, at: now)

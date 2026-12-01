@@ -180,9 +180,15 @@ public struct ArtPollReply: Equatable, Sendable {
     public struct Port: Equatable, Sendable {
         public var universe: UInt8  // low nibble of the port-address
         public var receiving: Bool
-        public init(universe: UInt8, receiving: Bool) {
+        /// GoodOutput bit 3, "output is merging Art-Net data", and bit 1, "merge mode is LTP" (Art-Net 4, Document
+        /// Revision 1.4dp, printed page 29; B502): set as the universe's Art-Net merge setting and senders are.
+        public var merging: Bool
+        public var ltp: Bool
+        public init(universe: UInt8, receiving: Bool, merging: Bool = false, ltp: Bool = false) {
             self.universe = universe & 0xF
             self.receiving = receiving
+            self.merging = merging
+            self.ltp = ltp
         }
     }
 
@@ -216,7 +222,8 @@ public struct ArtPollReply: Equatable, Sendable {
 
     /// One reply per group of four ports sharing Net and Sub-Net.
     public static func replies(
-        universes: [UniverseID], ipAddress: [UInt8], shortName: String, longName: String, nodeReport: String
+        universes: [UniverseID], ipAddress: [UInt8], shortName: String, longName: String, nodeReport: String,
+        merge: (Int) -> (merging: Bool, ltp: Bool) = { _ in (false, false) }
     ) -> [ArtPollReply] {
         let addresses = universes.filter { $0.transport == .artnet }.map(\.number).sorted()
         var groups: [(net: UInt8, subnet: UInt8, universes: [UInt8])] = []
@@ -234,7 +241,11 @@ public struct ArtPollReply: Equatable, Sendable {
         return groups.enumerated().map { index, group in
             ArtPollReply(
                 ipAddress: ipAddress, net: group.net, subnet: group.subnet, shortName: shortName, longName: longName,
-                nodeReport: nodeReport, ports: group.universes.map { Port(universe: $0, receiving: true) },
+                nodeReport: nodeReport,
+                ports: group.universes.map { universe in
+                    let state = merge(Int(group.net) << 8 | Int(group.subnet) << 4 | Int(universe))
+                    return Port(universe: universe, receiving: true, merging: state.merging, ltp: state.ltp)
+                },
                 bindIndex: UInt8(index + 1))
         }
     }
@@ -258,7 +269,7 @@ public struct ArtPollReply: Equatable, Sendable {
         var swOut = [UInt8](repeating: 0, count: 4)
         for (i, port) in ports.enumerated() {
             portTypes[i] = 0x80  // can output DMX512 from Art-Net (i.e. we consume ArtDmx)
-            goodOutput[i] = port.receiving ? 0x80 : 0
+            goodOutput[i] = (port.receiving ? 0x80 : 0) | (port.merging ? 0x08 : 0) | (port.ltp ? 0x02 : 0)
             swOut[i] = port.universe
         }
         out += portTypes + goodInput + goodOutput + swIn + swOut

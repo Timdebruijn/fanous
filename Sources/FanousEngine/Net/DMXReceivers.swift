@@ -81,7 +81,7 @@ public final class ArtNetReceiver: @unchecked Sendable {
         let ip = SystemInfo.ipv4Addresses.first.flatMap { IPv4Address($0).map { Array($0.rawValue) } } ?? [127, 0, 0, 1]
         let replies = ArtPollReply.replies(
             universes: store.universes, ipAddress: ip, shortName: nodeName, longName: "\(Attribution.projectName) Media Server",
-            nodeReport: "#0001 [0000] \(Attribution.projectName) \(FanousVersion.string)")
+            nodeReport: "#0001 [0000] \(Attribution.projectName) \(FanousVersion.string)", merge: store.artnetMerge)
         for reply in replies { connection.send(content: Data(reply.encoded()), completion: .idempotent) }
     }
 

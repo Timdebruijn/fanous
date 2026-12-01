@@ -225,6 +225,30 @@ struct DMXStateBoundsTests {
         #endif
     }
 
+    /// B502: the merge modes write the merged frame in place too: no allocation per packet (release; scripts/check-mallocs.sh).
+    @Test(.mallocCounter, arguments: [UniverseSettings.ArtnetMerge.htp, .ltp])
+    func mallocCounterArtNetMergeAllocatesNothing(mode: UniverseSettings.ArtnetMerge) throws {
+        try requireMallocCounter()
+        var state = ArtNetUniverseState()
+        let packets = (0..<1000).map { (n: Int) -> ArtDmx in
+            let level = UInt8(n % 256)
+            return ArtDmx(portAddress: 0, data: [UInt8](repeating: level, count: 512))
+        }
+        _ = state.apply(packets[0], from: "10.0.0.1", at: 0, merge: mode)
+        _ = state.apply(packets[1], from: "10.0.0.2", at: 0, merge: mode)
+        let count = MallocCounter.count {
+            var i = 2
+            while i < packets.count {
+                _ = state.apply(packets[i], from: i % 2 == 0 ? "10.0.0.1" : "10.0.0.2", at: Double(i) / 100, merge: mode)
+                i += 1
+            }
+        }
+        print("Art-Net \(mode) merge, 998 packets: \(count) allocations")
+        #if !DEBUG
+            #expect(count == 0)
+        #endif
+    }
+
     /// A burst over 300 sACN universes (past the 256 held) every second, the same sources each time.
     @Test func tenMinutesOfABurstEverySecondLogBounded() {
         let lines = HTTPSServerLogTests.Lines()
