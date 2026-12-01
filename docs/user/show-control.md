@@ -245,7 +245,9 @@ With **All sources**, the first source that sends MTC drives the clock;
 another takes over only when that one is unplugged or has sent nothing for
 the Freewheel time (half a second at least). A locate (the full-frame
 message a sender sends when it jumps or parks) sets the time and holds it
-there, Locked, until the sender runs again; it fires no trigger.
+there, Locked, until the sender runs again; it fires no trigger. When that
+sender is unplugged while it holds, the clock keeps the position and goes
+Freewheel and then Lost, counted from the locate.
 
 <img src="images/show-timecode-mtc.png" width="1060" alt="The Timecode panel with Source MTC (MIDI) and Device All sources, the readout dashed with the state Off and 'No source', and the red line 'no MIDI source connected'">
 

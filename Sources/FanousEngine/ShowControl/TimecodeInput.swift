@@ -68,6 +68,10 @@ public final class TimecodeClock: @unchecked Sendable {
 
     public func stop() { sample.withLock { $0 = Sample() } }
 
+    /// The source that fed the clock is gone (B409): one held by a locate (no update promised) ages from that time like
+    /// any stopped clock, to Freewheel and Lost, and keeps its position.
+    public func sourceGone() { sample.withLock { s in s.updateFrames = max(1, s.updateFrames) } }
+
     /// Compositor thread: the last sample without ever blocking (a contended lock returns the previous read).
     public func read(at now: Double) -> Sample {
         if let latest = sample.withLockIfAvailable({ $0 }) { cached = latest }
@@ -547,7 +551,10 @@ public final class MTCInput: @unchecked Sendable {
     /// unplugged source is signal loss like a stopped sender: freewheel, then lost after the freewheel time.
     private func sourcesChanged(_ connected: [MIDIUniqueID: String], gone: Set<MIDIUniqueID>) {
         for uid in gone { parsers[uid] = nil }
-        if let uid = feeding?.uid, gone.contains(uid) { feeding = nil }
+        if let uid = feeding?.uid, gone.contains(uid) {
+            feeding = nil
+            clock.sourceGone()
+        }
         let list = connected.values.sorted()
         let error = list.isEmpty ? Self.missing(listener.wanted) : nil
         status.withLock {
