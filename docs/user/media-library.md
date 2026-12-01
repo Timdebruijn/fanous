@@ -97,7 +97,7 @@ stored whole, so the player can jump, scrub, reverse and chase timecode):
 | Plays as it is | Notes |
 |---|---|
 | **ProRes** 422 Proxy, LT, 422, 422 HQ, 4444, 4444 XQ, in a `.mov` | Decoded by the chip's ProRes engine, which is why the base M1 is not supported. A few very small frame sizes (64 × 48, 256 × 64) fall back to the software decoder, which the log notes. 4444 carries alpha |
-| **HAP**, HAP Alpha, HAP Q, HAP Q Alpha, HAP Alpha-only, HAP R, in a `.mov` | Unpacked on the CPU, read by the GPU as texture blocks; files several times the size of ProRes |
+| **HAP**, HAP Alpha, HAP Q, HAP Q Alpha, HAP Alpha-only, HAP R, in a `.mov` | Unpacked on the CPU, read by the GPU as texture blocks; files several times the size of ProRes. HAP HDR (`HapH`) does not play: it shows as needing a transcode, which macOS cannot do for HAP, so convert it to ProRes 4444 on another machine |
 | **Stills**: PNG, JPEG, TIFF, HEIF, GIF (first frame), BMP, WebP, EXR | Loaded once; 16-bit images become 8-bit |
 
 Everything else macOS can open shows a yellow **needs transcode** badge and
