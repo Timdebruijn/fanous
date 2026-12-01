@@ -434,7 +434,7 @@ public final class LayerAudioChannel: @unchecked Sendable {
     public func pull(
         into left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frames: Int, wantedPTS: Double, atHostNanos host: UInt64 = .max
     ) {
-        if realignFlag.exchange(false, ordering: .relaxed) { alignNext = true }  // `realign()`
+        if realignFlag.load(ordering: .relaxed), realignFlag.exchange(false, ordering: .relaxed) { alignNext = true }  // `realign()`
         // before the retrigger's stamp, on this producer's own segment: a handed-over one is never heard, so its drain
         // does not wait (the new producer seeks at once, at the in point)
         let holding = host < jumpStampNanos.load(ordering: .relaxed)

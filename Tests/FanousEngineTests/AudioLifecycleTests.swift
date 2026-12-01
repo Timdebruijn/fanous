@@ -128,4 +128,35 @@ import Testing
         #expect(counts.stops.load(ordering: .relaxed) == 1 && mixer.isRunning && mixer.channels[0].realignPending)
         mixer.stop()
     }
+
+    /// B4 second review: an output held open whose AVAudioEngine stopped by itself (its device unplugged while a layer
+    /// played) is opened again when CoreAudio's device list changes; before, `ensureRunning` returned at once (the
+    /// running flag still set) and, in show mode, nothing restarted it for the rest of the show. A running engine is left
+    /// alone, and with nothing running show mode's hold opens it. No device here: `engineRunningHook` stands in for
+    /// `AVAudioEngine.isRunning`.
+    @Test func aDeviceChangeReopensAnOutputThatStoppedByItself() async throws {
+        let counts = Counts()
+        let mixer = Self.mixer(counts: counts)
+        let engineRunning = Atomic<Bool>(true)
+        mixer.engineRunningHook = { engineRunning.load(ordering: .relaxed) }
+        mixer.channels[0].setState(wantedPTS: 0, active: true, volume: 1, pan: 0)
+        #expect(await waitUntil { mixer.isRunning })
+        _ = AudioTests.pull(mixer.channels[0], frames: 480, wanted: 0)
+        mixer.devicesChanged()  // a device came or went, the engine still runs: nothing
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(counts.starts.load(ordering: .relaxed) == 1 && counts.stops.load(ordering: .relaxed) == 0)
+        engineRunning.store(false, ordering: .relaxed)  // the device went: AVAudioEngine stopped itself
+        mixer.devicesChanged()
+        #expect(await waitUntil { counts.starts.load(ordering: .relaxed) == 2 })
+        #expect(counts.stops.load(ordering: .relaxed) == 1 && mixer.isRunning && mixer.channels[0].realignPending)
+        mixer.stop()
+        // show mode holds the output with every layer quiet: a device change opens it
+        mixer.channels[0].setState(wantedPTS: 0, active: false, volume: 1, pan: 0)
+        mixer.keepRunning = { true }
+        engineRunning.store(true, ordering: .relaxed)
+        mixer.devicesChanged()
+        #expect(await waitUntil { counts.starts.load(ordering: .relaxed) == 3 })
+        mixer.keepRunning = nil
+        mixer.stop()
+    }
 }

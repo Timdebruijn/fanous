@@ -108,11 +108,26 @@ public final class AudioMixer: @unchecked Sendable {
         }
     }
 
-    /// CoreAudio says the device list changed: a device that came back while a layer plays (or show mode holds the
-    /// output open) is opened now, not at the next cue. A running output is left alone (B279).
+    /// CoreAudio says the device list changed (control queue). A chosen device that was missing at the last start is
+    /// opened now when a layer plays (or show mode holds the output open), not at the next cue. An output that is held
+    /// open but whose `AVAudioEngine` stopped by itself (its device went: unplugged, or a configuration change, B279)
+    /// is closed and opened again, on the device if it is back, else nowhere until it is.
     public func devicesChanged() {
-        if channels.contains(where: \.isActive) || keepRunning?() == true { ensureRunning() }
+        control.async { [self] in
+            if runningFlag.load(ordering: .relaxed) {
+                guard !(engineRunningHook?() ?? engine?.isRunning ?? true) else { return }
+                stopLocked()
+                engine = nil  // built again: the old one may still point at the device that went
+                for channel in channels { channel.realign() }
+                tryStart()
+            } else if channels.contains(where: \.isActive) || keepRunning?() == true {
+                tryStart()
+            }
+        }
     }
+
+    /// Tests: stands in for `AVAudioEngine.isRunning` (no device here).
+    nonisolated(unsafe) var engineRunningHook: (() -> Bool)?
 
     private func startLocked() throws {
         guard !runningFlag.load(ordering: .relaxed) else { return }
@@ -198,8 +213,8 @@ public final class AudioMixer: @unchecked Sendable {
         // read at every open, before the first callback (whose landing would otherwise keep a lag of the latency):
         // the engine reopens after an idle stop, so a device changed meanwhile is read then
         // ponytail: a route change while the engine runs keeps the old latency until the next idle stop; one to another
-        // sample rate or channel count, or the chosen device unplugged, stops AVAudioEngine itself, and nothing restarts
-        // it (B279) until an idle stop outside show mode or an `audio.set` to another device
+        // sample rate or channel count stops AVAudioEngine itself, and nothing restarts it (B279) until an idle stop outside
+        // show mode or an `audio.set` that names a device; a device that comes or goes restarts it (`devicesChanged`)
         let latency = engine.map { Self.outputLatency(device: $0.outputNode.auAudioUnit.deviceID) } ?? (0, "")
         outputLatencyNanos.store(latency.nanos, ordering: .relaxed)
         stampKinds.store(0, ordering: .relaxed)
