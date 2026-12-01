@@ -19,7 +19,7 @@ next to the installed one.
 | Path | What |
 |---|---|
 | `~/Movies/Fanous Library/` | The media library: numbered folders with numbered files. Change it under System › Machine › Library |
-| `…/_incoming/` | Uploads on their way in; emptied when the ingest finishes. A file no ingest job holds (an upload the engine stopped or crashed during) is removed at the next start |
+| `…/_incoming/` | Uploads on their way in; emptied when the ingest finishes. The folder belongs to the engine: keep nothing of your own there. At each start a file there that no ingest job holds is moved to the Trash (for example an upload the engine stopped or crashed during); hidden files stay, and nothing is moved when the ingest queue could not be read |
 | `…/NNN_name/_originals/` | The files a transcode replaced |
 
 ### Application Support

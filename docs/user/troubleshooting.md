@@ -143,10 +143,16 @@ silent ([the limits](reference/files-and-ports.md)). What the log says:
   removed the partial copy from `_incoming/`. In the Media screen's upload
   list the file reads "failed", with the browser's error ("Failed to fetch"
   in Chrome, "Load failed" in Safari). Upload it again over a better link.
-- "removed an upload no ingest job holds" (a notice at start, with the
-  `file`): the engine stopped or crashed while that file was uploading, so
-  its partial copy was left in `_incoming/`; the start removed it. Upload the
-  file again.
+- "moved a file in _incoming that no ingest job held to the Trash" (a
+  notice at start, with the `file`): no ingest job held that file, so the
+  start moved it to the Trash. Usually it is an upload the engine stopped or
+  crashed during: upload the file again. A file of your own is in the Trash
+  and can be put back from there; keep it outside `_incoming/`. "kept a file
+  in _incoming that no ingest job held: it cannot go to the Trash" (a
+  warning): the library is on a volume without a Trash; delete the file
+  yourself. "_incoming not cleaned up: the ingest queue did not load
+  cleanly" (a warning): the queue file could not be read, so the start left
+  `_incoming/` as it was.
 
 ## The iPad warns about the certificate
 
