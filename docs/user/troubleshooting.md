@@ -302,8 +302,9 @@ damaged clip that loops does not fill the log.
 
 An output display shows the Mac's desktop while the engine has no window
 on it: from Engine › Restart Engine until the engine is back (a moment, longer
-when it takes time to save and stop), after a crash until macOS
-has started it again, and while the output is not bound to that display.
+when it takes time to save and stop), after a crash until macOS has started
+it again (about a second; ten seconds after a crash in its first ten
+seconds), and while the output is not bound to that display.
 
 1. Engine down: wait for it ([The engine died during the show](#the-engine-died-during-the-show)).
    The desktop goes when the outputs are bound again.

@@ -64,27 +64,29 @@ on the night, [Troubleshooting](troubleshooting.md).
       Universes).
 - [ ] Displays extended, not mirrored (Fanous does not check this); each
       output's Mode set, so show mode applies it.
-- [ ] The Mac's desktop dark on every output display. While the engine is
-      down (Engine › Restart Engine, or the seconds after a crash until macOS
-      starts it again) an output display shows what macOS has under the
-      engine's window: the wallpaper, desktop icons and widgets, the menu
-      bar, the Dock and the pointer. So:
-  - [ ] Wallpaper black: System Settings › Wallpaper › Colors, the black
-        swatch; check that every output display shows it.
-  - [ ] Nothing on the desktop: System Settings › Desktop & Dock, Show
-        Items and Show Widgets both without On Desktop.
-  - [ ] Menu bar hidden: System Settings › Menu Bar › "Automatically hide
-        and show the menu bar": Always.
-  - [ ] Dock hidden: System Settings › Desktop & Dock › "Automatically hide
-        and show the Dock" on, and the operator's display set as the main
-        display (System Settings › Displays, the display's "Use as"), so
-        the Dock and the menu bar belong to it.
-  - [ ] The pointer parked on the operator's display, away from the edges
-        of the output displays.
 - [ ] Firewall allows `fanousd` ([Getting started](getting-started.md#firewall-and-network));
       done when the iPad loads the UI.
 - [ ] Engine menu first line reads "Engine <version> running · service
       installed".
+
+The next five keep the output displays dark while the engine is down: during
+Engine › Restart Engine, and after a crash until macOS starts it again
+(about a second; ten seconds after a crash in its first ten seconds). An
+output display then shows what macOS has under the engine's window: the
+wallpaper, desktop icons and widgets, the menu bar, the Dock and the pointer.
+
+- [ ] Wallpaper black: System Settings › Wallpaper › Colors, the black
+      swatch; check that every output display shows it.
+- [ ] Nothing on the desktop: System Settings › Desktop & Dock: Show Items
+      and Show Widgets, "On Desktop" off for both.
+- [ ] Menu bar hidden: System Settings › Menu Bar › "Automatically hide and
+      show the menu bar": Always. With "Displays have separate Spaces" on
+      (Desktop & Dock), every display has a menu bar, the outputs too.
+- [ ] Dock hidden: System Settings › Desktop & Dock › "Automatically hide
+      and show the Dock" on. A hidden Dock comes up on a display whose edge
+      the pointer touches, so it stays away only with the next item.
+- [ ] The pointer parked on the operator's display, never at the edge of an
+      output display.
 
 ## Before doors
 
