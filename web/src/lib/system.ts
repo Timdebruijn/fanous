@@ -138,6 +138,7 @@ export interface Metrics {
   missed: number;
   late: number;
   textureMisses: number;
+  staleFrames: number;
   cpuMsP50: number;
   cpuMsP99: number;
   cpuMsMax: number;
@@ -167,7 +168,7 @@ export function parseMetrics(value: unknown): Metrics {
   const o = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>;
   const n = (key: string) => finite(o[key]);
   return {
-    frames: n('frames'), missed: n('missed'), late: n('late'), textureMisses: n('textureMisses'),
+    frames: n('frames'), missed: n('missed'), late: n('late'), textureMisses: n('textureMisses'), staleFrames: n('staleFrames'),
     cpuMsP50: n('cpuMsP50'), cpuMsP99: n('cpuMsP99'), cpuMsMax: n('cpuMsMax'),
     gpuMsP50: n('gpuMsP50'), gpuMsP99: n('gpuMsP99'), gpuMsMax: n('gpuMsMax'),
     dmxToPhotonMsP50: n('dmxToPhotonMsP50'), dmxToPhotonMsP99: n('dmxToPhotonMsP99'), dmxSamples: n('dmxSamples'),
@@ -184,6 +185,11 @@ export interface Tile {
   caption: string;
   note?: string;
   tone: Tone;
+}
+
+/** The status bar's addition to "dropped": " · N stale" while the last second had stale frames (B384), else nothing. */
+export function staleCaption(staleFrames: number | undefined): string {
+  return staleFrames && staleFrames > 0 ? ` · ${staleFrames} stale` : '';
 }
 
 /** Dropped frames are a "look now" in show mode only; before the show they are just worth knowing. */
@@ -210,6 +216,7 @@ export function metricTiles(m: Metrics | null, showMode: boolean): Tile[] {
       tone: '',
     },
     { id: 'textureMisses', value: m ? String(m.textureMisses) : '—', caption: 'texture misses', tone: m && m.textureMisses > 0 ? 'yellow' : '' },
+    { id: 'staleFrames', value: m ? String(m.staleFrames) : '—', caption: 'stale frames', tone: m && m.staleFrames > 0 ? 'yellow' : '' },
     { id: 'clients', value: m ? String(m.clients) : '—', caption: m ? `clients · ${m.lagging} lagging` : 'clients · lagging', tone: m && m.lagging > 0 ? 'yellow' : '' },
     {
       id: 'preview',

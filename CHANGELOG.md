@@ -10,6 +10,8 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- Web + engine: System › Live metrics has a "stale frames" tile and the status bar adds "· N stale" to dropped while a movie layer showed a frame other than its play position; the live document's `metrics` gains `staleFrames` (B384) (PR #N)
+
 - Web: svelte 5.59.1 → 5.59.2, runtime fixes (stale derived after a disconnect, effect flushing) (PR #506)
 
 - Docs: the guide audited against main after the stability round: five fixture modes and the Timecode fixture's OSC

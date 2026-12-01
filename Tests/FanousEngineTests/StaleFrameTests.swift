@@ -275,6 +275,8 @@ struct MetricsStaleFramesTests {
         #expect(ring.summary(seconds: 1, now: 100.5).staleFrames == 6)
         #expect(ring.summary(seconds: 0.15, now: 100.4).staleFrames == 4, "the window: the last two ticks")
         #expect(ring.summary(seconds: 1, now: 100.5).description.contains("staleFrames 6"))
+        // B384: the live document's metrics carry the second's count for the status bar
+        #expect(Engine.liveMetrics(ring.summary(seconds: 1, now: 100.5))["staleFrames"]?.int == 6)
     }
 
     /// B391: consecutive stale ticks are one run, a clean tick ends it, and the window cuts a run.
