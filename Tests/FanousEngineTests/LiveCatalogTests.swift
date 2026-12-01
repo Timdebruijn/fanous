@@ -10,6 +10,26 @@ import Testing
 @testable import FanousEngine
 
 @Suite(.cleansTempFiles) struct LiveCatalogTests {
+    /// B335: a hand-edited file may spell one number twice ("1" and "01"); which entry won followed the hash order, and
+    /// the next write of the object dropped the other one. Now the canonical key wins, the others are named.
+    @Test func aNumberSpelledTwiceResolvesToTheCanonicalKey() throws {
+        let file = #"""
+            {"layerCanvas": {"01": 3, "1": 2, "001": 4, "+1": 5, "0001": 6, "00001": 7, "000001": 8, "02": 3},
+             "capture": {"01": {"uid": "cam-b", "name": "B"}, "1": {"uid": "cam-a", "name": "A"}, "002": {"uid": "cam-c", "name": "C"}, "02": {"uid": "cam-d", "name": "D"}}}
+            """#
+        let project = try JSONDecoder().decode(JSONValue.self, from: Data(file.utf8))
+        #expect(ProjectDocument.layerCanvases(from: project) == [1: 2, 2: 3], "a canonical key wins; a number spelled only otherwise still reads")
+        let numbers = ProjectDocument.liveNumbers(.capture, from: project)
+        #expect(numbers.map(\.file) == [1, 2], "one entry per number")
+        #expect(numbers.map(\.source) == ["cam-a", "cam-c"], "the canonical key, else the smallest key")
+        let catalog = LiveCatalog(.capture, numbers: numbers)
+        #expect(ProjectDocument.liveValue(catalog.entries)["1"]?["uid"] == "cam-a")
+        #expect(
+            Set(ProjectDocument.numberKeyIssues(in: project)) == Set(
+                ["/layerCanvas/+1", "/layerCanvas/001", "/layerCanvas/0001", "/layerCanvas/00001", "/layerCanvas/000001", "/layerCanvas/01", "/capture/01", "/capture/02"]
+                    .map { "\($0) names the same number as another key and is ignored" }))
+    }
+
     /// The Syphon state machine on capture devices (B73): files 1–20, `/capture` `{"1": {uid, name, model}}`, kept by uid.
     @Test func captureCatalogNumbersKeepsAndForgetsDevicesLikeSyphon() throws {
         let first = LiveCatalog(.capture)
