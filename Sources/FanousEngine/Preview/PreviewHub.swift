@@ -28,8 +28,10 @@ public final class PreviewHub: @unchecked Sendable {
     /// no such target (refused).
     private let shape: @Sendable (String) -> (width: Int, height: Int)?
     private let streamers = Mutex<[Key: PreviewStreamer]>([:])
-    /// The streamers `tap` walks; replaced (never mutated) when the set changes, so a tick takes one lock and a retain.
-    private let active: Mutex<[PreviewStreamer]>
+    /// The streamers `tap` walks; replaced (never mutated) when the set changes. Internal: a test holds it (B309).
+    let active: Mutex<[PreviewStreamer]>
+    /// Compositor thread: `active` as the tick took it, without waiting; on a busy lock the list taken last (B309).
+    private var tickActive: [PreviewStreamer] = []
     /// Points a new output or layer streamer at its target; false for an unknown target. Set by the engine (output
     /// compile needs its project).
     nonisolated(unsafe) public var configure: (@Sendable (String, PreviewStreamer) -> Bool)?
@@ -239,8 +241,10 @@ public final class PreviewHub: @unchecked Sendable {
             if let streamer = try create(key) { remade[key] = streamer }
         }
         var orphans: [PreviewStreamer.Subscriber] = []
+        var retired: [PreviewStreamer] = []
         streamers.withLock { all in
             let old = canvas
+            retired.append(old)
             fresh.externalJPEGWanted = old.externalJPEGWanted
             for subscriber in old.subscriberList { fresh.subscribe(subscriber) }
             canvasBox.withLock { $0 = fresh }
@@ -252,6 +256,7 @@ public final class PreviewHub: @unchecked Sendable {
                     // `live.canvas` no longer lists that canvas
                     if key.target.hasPrefix("canvas:"), keys.contains(key) {
                         all.removeValue(forKey: key)
+                        retired.append(previous)
                         for s in previous.subscriberList {
                             let index = fallbacks.firstIndex { $0.subscriber.connection === s.connection && $0.subscriber.stream == s.stream }
                             // another target's viewer on this canvas as a fallback, its own target still there (B88)
@@ -267,9 +272,13 @@ public final class PreviewHub: @unchecked Sendable {
                 }
                 for subscriber in previous.subscriberList { replacement.subscribe(subscriber) }
                 all[key] = replacement
+                retired.append(previous)
             }
             publishActive(all)
         }
+        // B309 review: the compositor's list may hold a replaced streamer until its next free try; retired, its encoder
+        // goes on its own queue, so its release on the compositor thread tears down no VideoToolbox session
+        for streamer in retired { streamer.retire() }
         rebalance(placing: orphans)
     }
 
@@ -301,6 +310,7 @@ public final class PreviewHub: @unchecked Sendable {
     /// Output streamers without subscribers go; the canvas one stays.
     private func release(_ all: inout [Key: PreviewStreamer]) {
         let before = all.count
+        for streamer in all.values where !streamer.hasSubscribers { streamer.retire() }
         all = all.filter { $0.value.hasSubscribers }
         if all.count != before { publishActive(all) }
     }
@@ -335,11 +345,16 @@ public final class PreviewHub: @unchecked Sendable {
 
     /// Anyone who needs canvas frames this tick: a subscriber of any target or a CITP console, or thumbnails on their
     /// pass ticks (4 a second).
-    public var wantsFrames: Bool { active.withLock { $0 }.contains { $0.wantsFrames } || thumbnails?.wantsPass == true }
+    public var wantsFrames: Bool { activeThisTick().contains { $0.wantsFrames } || thumbnails?.wantsPass == true }
+
+    private func activeThisTick() -> [PreviewStreamer] {
+        if let taken = active.withLockIfAvailable({ $0 }) { tickActive = taken }  // the replaced list is released after the unlock
+        return tickActive
+    }
 
     /// `Compositor.previewTap`; `live` is the output set the tick draws, as it read it (B107, B110).
     public func tap(canvas texture: MTLTexture, commandBuffer: MTLCommandBuffer, target: Double, live: OutputSet? = nil) {
-        for streamer in active.withLock({ $0 }) {
+        for streamer in activeThisTick() {
             guard let canvas = streamer.canvasID == 1 ? texture : canvasTexture?(streamer.canvasID) else { continue }
             streamer.tap(canvas: canvas, commandBuffer: commandBuffer, target: target, canvases: canvasTexture, live: live)
         }

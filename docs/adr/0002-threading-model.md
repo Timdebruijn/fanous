@@ -196,10 +196,12 @@ a different picture. It is taken once per set, not per frame. Locks inside
 Metal, CoreVideo's pixel buffer pools and texture caches are outside this
 census.
 
-The preview path still takes three blocking locks on the compositor thread:
-`PreviewHub`'s active streamer list on every tick that encodes (`tap` copies it)
-and on every headless tick (`previewWanted`), each `PreviewStreamer`'s
-subscriber list on every tick for each active streamer, and the
-`ThumbnailStreamer`'s subscriber list on every headless tick and every
-thumbnail tap. The writers are subscribes and unsubscribes; the thumbnails'
-`subscribe` holds its lock across the `sub` reply's send.
+The preview path takes no blocking lock on a tick either. `PreviewHub` walks
+the active streamer list the tick took last (a try-lock; a replaced list is
+released after the unlock), and `wantsFrames`, `wantsH264` and the
+thumbnails' `hasSubscribers` read subscriber counts that the subscribes and
+unsubscribes store under the subscribers' lock. A streamer a rebuild replaces
+or the hub releases closes its encoder session on its own queue, so the tick's
+list never holds the last reference to a live session. The thumbnails'
+`subscribe` still sends its `sub` reply under that lock (B94: the reply is
+queued before the first frame), which no render thread takes now.
