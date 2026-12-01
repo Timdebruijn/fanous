@@ -179,5 +179,6 @@ frame while a frozen plan has no copy yet (`missed` or `pending`, retried),
 and in the output preview's tap on those same occasions. The critical
 sections move references and read a command buffer's status. A released
 newest copy is parked for the loader, and the loader allocates and frees its
-textures and the finished copying buffers outside the lock; older copies and a
-newest stranded by a plan dropped while frozen are released by their holders.
+textures and the finished copying buffers outside the lock, as it does a
+superseded newest copy still counted; older copies are released by their
+holders.

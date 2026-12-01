@@ -123,7 +123,7 @@ public final class Compositor: @unchecked Sendable {
     private var tickIndex = 2
     private let outputPass = MTLRenderPassDescriptor()
     /// Freeze's canvas copies (B315): a spare per canvas, made here and refilled by the media loader; only for a compositor
-    /// that draws outputs (`freezes`, the render service's), none for the thumbnailer's.
+    /// that draws outputs (`freezes`, the render service's) it makes spares; the thumbnailer's pool stays empty.
     public let freezePool: FreezePool
     private let freezes: Bool
     private let uniformBuffers: [MTLBuffer]

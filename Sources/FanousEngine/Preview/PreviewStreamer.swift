@@ -225,12 +225,15 @@ public final class PreviewStreamer: @unchecked Sendable {
                 // on the clock-master display: the frame its projector holds, no copy. The tick holds before it taps
                 // (B110), so on the engage tick this is the copy blitted earlier on the same command buffer
                 // its own pooled holds (from an earlier own hold) go back first; the projector's are copied only while the
-                // output is frozen, so the live plan's dictionary is not shared (and copied at its next engage) otherwise
+                // output is frozen and held, so the live plan's dictionary is not shared while it inserts (an engage, or a
+                // retry while `missed` or `pending`, would copy it on write)
                 if plan.pooled { OutputPass.release(plan, to: freezePool) }
-                if OutputPass.fixture(for: plan, in: parameters.current().outputs).control == .freeze {
-                    (plan.held, plan.heldMaster, plan.pooled, plan.missed, plan.pending) = (shown.held, shown.heldMaster, false, shown.missed, shown.pending)
-                } else if !plan.held.isEmpty || plan.missed || plan.pending {
-                    (plan.held, plan.missed, plan.pending) = ([:], false, false)
+                let frozen = OutputPass.fixture(for: plan, in: parameters.current().outputs).control == .freeze
+                if frozen, !shown.missed, !shown.pending {
+                    (plan.held, plan.heldMaster, plan.pooled, plan.missed, plan.pending) = (shown.held, shown.heldMaster, false, false, false)
+                } else {
+                    if !plan.held.isEmpty { plan.held = [:] }
+                    (plan.pooled, plan.missed, plan.pending) = (false, frozen && shown.missed, frozen && shown.pending)
                 }
                 // the live plan carries the hold across a recompile (B111); a replaced preview set's own pooled holds go back
                 // to the pool, as nothing adopts them on this path (B315)

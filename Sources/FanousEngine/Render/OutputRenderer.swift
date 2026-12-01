@@ -206,7 +206,7 @@ public final class FreezePool: @unchecked Sendable {
     }
     /// A newest copy whose buffer completed is shared this long after it was taken (about the loader's interval, which
     /// brings a spare).
-    static let shareWindow = 0.5
+    nonisolated(unsafe) var shareWindow = 0.5  // tests widen it, so a loaded Mac does not decide them
 
     // ponytail: a blocking lock that render threads take when Freeze engages or ends, every frame while a frozen plan has
     // nothing to hold (`missed`, retried) and in the output preview's tap; its critical sections move references and read
@@ -282,11 +282,14 @@ public final class FreezePool: @unchecked Sendable {
             }
             if let spare = s[i].spare {
                 s[i].spare = nil
+                // a superseded newest still counted (a set dropped with pooled holds) may lose its last reference here:
+                // parked, the loader drops it instead of this render thread
+                if let old = s[i].newest, s[i].holders > 0 { s[i].retired.append(old) }
                 (s[i].newest, s[i].newestMaster, s[i].newestBuffer, s[i].newestOK, s[i].newestTime, s[i].holders) = (spare, master, buffer, false, now, 1)
                 return .hold(Hold(texture: spare, master: master, copy: true))
             }
             guard let newest = s[i].newest else { return .none }
-            let fresh = now - s[i].newestTime < Self.shareWindow
+            let fresh = now - s[i].newestTime < shareWindow
             switch s[i].newestBuffer?.status {
             case .notEnqueued?:
                 return .pending  // another thread's tick has not committed its copy yet: ours could run before it
@@ -646,8 +649,8 @@ enum OutputPass {
 
     /// Freeze ends: the plan's pooled holds go back to the pool (the last holder of a canvas's newest copy makes it the
     /// spare or parks it for the loader). `removeAll(keepingCapacity:)` keeps the storage for the next engage. While the
-    /// storage is shared (after an `adopt`, or with an open output preview of this frozen output, which copies `held`) it
-    /// copies it once: an allocation at Freeze end on the render thread, accepted.
+    /// storage is shared (after an `adopt`, or with an open output preview of this output while it is frozen and held,
+    /// which copies `held`) it copies it once: an allocation at Freeze end on the render thread, accepted.
     static func release(_ plan: OutputPlan, to pool: FreezePool?) {
         if plan.pooled, let pool { for (id, texture) in plan.held { pool.release(id, texture) } }
         plan.held.removeAll(keepingCapacity: true)

@@ -890,6 +890,9 @@ struct OutputPassTests {
         let secondary = OutputSet(plans: [try rig.compile(OutputConfig(id: 1))])
         #expect(try rig.present(secondary) == 200, "the other copy is not on the queue: live this frame, not black")
         #expect(secondary.plans[0].pending && secondary.plans[0].held.isEmpty)
+        pool.refill()
+        #expect(pool.slots.withLock { $0[0].newestBuffer === other }, "the loader keeps a buffer that has not run")
+        pool.slots.withLock { $0[0].spare = nil }  // the spare that pass made: still none, as the test's subject
         other.commit()
         other.waitUntilCompleted()
         #expect(Self.near(try rig.present(secondary), 100), "committed: the other thread's copy from the next frame")
@@ -915,6 +918,7 @@ struct OutputPassTests {
     @Test func theLoaderLetsGoOfTheCopyingBufferAndOfReleasedCopies() throws {
         let rig = try Rig(OutputConfig(id: 1), value: 200)
         let pool = rig.compositor.freezePool
+        pool.shareWindow = 60  // the share window is not what this test measures
         #expect(rig.tick(.freeze, master: 1, layer: 1) == 200)  // the tick's buffer copies; `tick` waits for the GPU
         #expect(pool.slots.withLock { $0[0].newestBuffer != nil }, "the copying buffer, until the loader's pass")
         pool.refill()  // the loader's pass: the buffer finished; and a new spare
@@ -930,6 +934,31 @@ struct OutputPassTests {
         #expect(pool.slots.withLock { $0[0].retired.count == 1 && $0[0].newest == nil }, "parked for the loader")
         pool.refill()
         #expect(pool.slots.withLock { $0[0].retired.isEmpty }, "dropped on the loader's pass")
+    }
+
+    /// B315 review: a newest copy still counted when a new freeze supersedes it (its plan was dropped while frozen) is
+    /// parked for the loader, so its last reference is not dropped inside the lock on a render thread.
+    @Test func aSupersededCountedCopyIsParkedForTheLoader() throws {
+        let rig = try Rig(nil, value: 200)
+        let pool = rig.compositor.freezePool
+        let first = try #require(rig.context.queue.makeCommandBuffer())
+        guard case .hold(let stranded) = pool.hold(1, width: Self.width, height: Self.height, master: 1, buffer: first) else {
+            Issue.record("the spare")
+            return
+        }
+        first.commit()
+        first.waitUntilCompleted()  // its plan is gone without a release: still counted
+        pool.refill()
+        let second = try #require(rig.context.queue.makeCommandBuffer())
+        guard case .hold(let fresh) = pool.hold(1, width: Self.width, height: Self.height, master: 1, buffer: second) else {
+            Issue.record("the new spare")
+            return
+        }
+        #expect(fresh.texture !== stranded.texture)
+        #expect(pool.slots.withLock { $0[0].retired.count == 1 && $0[0].retired[0] === stranded.texture }, "parked")
+        second.commit()
+        pool.refill()
+        #expect(pool.slots.withLock { $0[0].retired.isEmpty }, "dropped by the loader")
     }
 
     /// A content slice's canvas factor: 1 live (the canvas carries the Master), the Master since for a held canvas.

@@ -2319,9 +2319,9 @@ When the last plan holding the newest copy releases it, the copy becomes the
 spare if the slot has none (after a Freeze shorter than the loader's refill,
 while the loader is busy, or with no loader, as in tests); otherwise it is
 parked in the slot's `retired` list and the loader drops it, so its last
-release is not on a render thread. Older copies, and a newest copy stranded by
-a plan dropped while frozen, are released by their holders, on whatever
-thread lets go last. Engaging Freeze no longer makes a texture
+release is not on a render thread. A newest copy still counted when a new
+freeze supersedes it (a plan dropped while frozen) is parked the same way.
+Older copies are released by their holders, on whatever thread lets go last. Engaging Freeze no longer makes a texture
 on the render thread (18 to 88 µs at 1080p measured, and the call that could
 fail): a repeated engage allocates 21 on the ticking thread (the blit
 encoder) instead of 37; the first engage in a process is dominated by Metal's
