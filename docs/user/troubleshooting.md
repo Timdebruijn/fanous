@@ -214,9 +214,10 @@ The fixtures hold their last values meanwhile, unless the universe's
 5. Two sources on one universe: Art-Net has no priority, so the first
    Art-Net sender is in control and a second is standby, whose levels do
    not apply until the first has been silent for Signal lost after (at
-   least 4.5 s), or until it sends AcCancelMerge. The universe's source on
-   the Patch screen reads "10.0.0.1 (10.0.0.2 standby)" and the log says
-   "two Art-Net senders on one universe". A console that moves nothing may
+   least 4.5 s), or until it sends AcCancelMerge. The Patch screen's
+   Universes panel reads "two Art-Net senders: 10.0.0.1 in control,
+   10.0.0.2 standby" and the log says "two Art-Net senders on one
+   universe". A console that moves nothing may
    be the standby: stop the other one, or send each universe from one
    console. The pill reads "2 senders" meanwhile, and "3rd sender" when a
    third Art-Net sender is ignored. sACN takes the highest priority.

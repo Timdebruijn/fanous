@@ -232,11 +232,10 @@ export const LIMIT_WINDOW = 60;
 /**
  * B347: what the source limits did on the universe, the first of these: in the last `LIMIT_WINDOW` seconds an sACN
  * source refused (a 17th at a priority not above the weakest of 16), an sACN source replaced (a higher one took the
- * weakest one's place), or packets of a third Art-Net sender ignored (a universe takes two, in every merge mode); else,
- * only from `conflict`, never from a sender count (two senders that are merged on purpose are no conflict), for as long
- * as both send, two Art-Net senders, one in control and one standby (B306). A limit comes before the source text. `text` for the Universes panel, `short` for the
- * status bar's pill (about as wide as "silent", so the bar keeps its height), `title` the counts since the engine
- * started or what to do. Null when none applies.
+ * weakest one's place), or packets of a third Art-Net sender ignored (a universe takes two); else, only from
+ * `conflict`, never from a sender count, for as long as both send, two Art-Net senders, one in control and one
+ * standby (B306). A limit comes before the source text. `text` for the Universes panel, `short` for the status bar's
+ * pill, `title` the counts since the engine started or what to do. Null when none applies.
  */
 export function universeLimit(info: UniverseInfo | undefined): { text: string; short: string; title: string } | null {
   const l = info?.limits;
