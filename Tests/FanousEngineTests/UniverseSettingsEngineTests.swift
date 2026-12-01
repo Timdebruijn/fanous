@@ -356,16 +356,15 @@ struct UniverseSettingsEngineTests {
         #expect(Self.intensity(store, at: 10.5)?.raw == 0x4040, "A left at the tick: B's level at once")
         #expect(lines.all.withLock { $0.contains { $0.hasPrefix("Art-Net sender left the merge") } })
 
-        // on the real clock: the settings apply at the engine's now, and only to a universe that is receiving
+        // time driven explicitly: the settings apply to a universe that is receiving
         let modes = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
-        let t0 = DMXStore.now
         modes.queue.sync {
-            modes.receive(artnet: Self.frame(0x40), from: "10.0.0.1", at: t0)
-            modes.receive(artnet: Self.frame(0x80), from: "10.0.0.2", at: t0 + 0.01)
+            modes.receive(artnet: Self.frame(0x40), from: "10.0.0.1", at: 0)
+            modes.receive(artnet: Self.frame(0x80), from: "10.0.0.2", at: 0.1)
         }
-        #expect(Self.intensity(modes, at: t0 + 0.01)?.raw == 0x4040)
-        modes.setUniverseSettings([Self.a0: settings])
-        #expect(Self.intensity(modes, at: DMXStore.now)?.raw == 0x8080, "standby→htp: the maximum at once")
+        #expect(Self.intensity(modes, at: 0.1)?.raw == 0x4040)
+        modes.queue.sync { modes.configure([Self.a0: settings], at: 0.2) }
+        #expect(Self.intensity(modes, at: 0.2)?.raw == 0x8080, "standby→htp: the maximum at once")
     }
 
     /// B502: changing the mode of a universe that is lost does not restamp its held values: under latest change wins a

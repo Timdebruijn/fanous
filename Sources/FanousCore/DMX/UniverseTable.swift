@@ -179,11 +179,15 @@ public struct ArtNetUniverseState: Sendable, Equatable {
         /// The last packet that passed the sequence gate: an owner whose packets are all refused loses the universe.
         var lastSeen: TimeInterval = 0
         var frame = [UInt8](repeating: 0, count: 512)
+        /// A merge (B502, ours): this sender was alone and silent past the loss timeout when a newcomer joined; it leaves
+        /// after the takeover time from its last packet, not the 10 s hold, unless it sends again.
+        var provisional = false
 
         /// Sequence 0 means "not used" (Art-Net 4): accepted without touching the gate.
         mutating func take(_ packet: ArtDmx, at time: TimeInterval) -> Bool {
             guard packet.sequence == 0 || gate.accept(packet.sequence) else { return false }
             lastSeen = time
+            provisional = false
             UniverseTable.fill(&frame, with: packet.data)
             return true
         }
@@ -192,6 +196,7 @@ public struct ArtNetUniverseState: Sendable, Equatable {
         mutating func take(_ packet: ArtDmx, at time: TimeInterval, ltpInto merged: inout [UInt8]) -> Bool {
             guard packet.sequence == 0 || gate.accept(packet.sequence) else { return false }
             lastSeen = time
+            provisional = false
             frame.withUnsafeMutableBufferPointer { frame in
                 merged.withUnsafeMutableBufferPointer { out in
                     packet.data.withUnsafeBufferPointer { data in
@@ -283,10 +288,12 @@ public struct ArtNetUniverseState: Sendable, Equatable {
     /// over after `max(timeout, refreshFloor)` of the owner's silence.
     public mutating func apply(
         _ packet: ArtDmx, from source: String, at time: TimeInterval, timeout: TimeInterval = UniverseSettings.defaultLossTimeout,
-        merge: UniverseSettings.ArtnetMerge = .standby
+        merge: UniverseSettings.ArtnetMerge = .standby, holdsOnLoss: Bool = true
     ) -> Bool {
         setMode(merge)
-        if merge != .standby { return applyMerging(packet, from: source, at: time, takeover: max(timeout, Self.refreshFloor)) }
+        if merge != .standby {
+            return applyMerging(packet, from: source, at: time, loss: timeout, takeover: max(timeout, Self.refreshFloor), holdsOnLoss: holdsOnLoss)
+        }
         let takeover = max(timeout, Self.refreshFloor)
         let owner = ownerIndex
         var changed = dropSilentStandby(at: time, takeover: takeover)  // a newcomer may take its place
@@ -354,7 +361,7 @@ public struct ArtNetUniverseState: Sendable, Equatable {
     mutating func expire(at time: TimeInterval, timeout: TimeInterval) {
         if mode != .standby {
             // a merge: a source silent for `mergeHold` leaves at the tick too, so a stopped pair stops reading "A + B"
-            dropSilentMergeSources(at: time)
+            dropSilentMergeSources(at: time, takeover: max(timeout, Self.refreshFloor))
             return
         }
         if dropSilentStandby(at: time, takeover: max(timeout, Self.refreshFloor)) { updateSource() }
@@ -386,10 +393,13 @@ public struct ArtNetUniverseState: Sendable, Equatable {
     /// - AcCancelMerge (from one of the two senders only, `cancelMerge`): the asker's next accepted packet makes it the
     ///   only source; every other address is discarded (counted as received, not applied) while it is live.
     /// `takeover`: the universe's standby takeover time; a LONE sender silent that long is no longer a sender.
-    private mutating func applyMerging(_ packet: ArtDmx, from source: String, at time: TimeInterval, takeover: TimeInterval) -> Bool {
+    /// `loss`: the universe's loss timeout; `holdsOnLoss`: whether its loss handling keeps the last values on stage.
+    private mutating func applyMerging(
+        _ packet: ArtDmx, from source: String, at time: TimeInterval, loss: TimeInterval, takeover: TimeInterval, holdsOnLoss: Bool
+    ) -> Bool {
         if merged.isEmpty { merged = [UInt8](repeating: 0, count: 512) }
         func isSender(_ s: Sender) -> Bool { s.host == source && s.physical == packet.physical }
-        var changed = dropSilentMergeSources(at: time)
+        var changed = dropSilentMergeSources(at: time, takeover: takeover)
         if let c = canceller, !(c.host == source && c.physical == packet.physical) {
             return true  // discarded: the universe is receiving, nothing applies (the text names the sender the cancel left out)
         }
@@ -401,6 +411,17 @@ public struct ArtNetUniverseState: Sendable, Equatable {
             // keep-alive stays a sender (`refreshFloor`).
             senders.removeAll()
             changed = true
+        } else if index == nil, senders.count == 1, time - senders[0].lastSeen > loss {
+            // ours: the lone sender is past the loss timeout. Where the loss handling replaced its frame (not "hold last
+            // values"), it gives way at once: a frame the universe already dropped never comes back. Where the frame is
+            // held, the newcomer joins, but the old sender does not earn the 10 s hold from that join: it leaves after the
+            // takeover time from its own last packet, unless it sends again first
+            if holdsOnLoss {
+                senders[0].provisional = true
+            } else {
+                senders.removeAll()
+                changed = true
+            }
         }
         var joined = false
         if index == nil, senders.count < Self.maxSenders {
@@ -480,17 +501,19 @@ public struct ArtNetUniverseState: Sendable, Equatable {
     /// Both silent: the one seen last stays and the last merge result holds. The canceller leaving ends a discard.
     /// True when the senders changed.
     @discardableResult
-    private mutating func dropSilentMergeSources(at time: TimeInterval) -> Bool {
-        guard senders.contains(where: { time - $0.lastSeen > Self.mergeHold }) else { return false }
-        if senders.count == 2, senders.allSatisfy({ time - $0.lastSeen > Self.mergeHold }) {
-            let gone = senders[0].lastSeen < senders[1].lastSeen ? 0 : 1
-            noticeOther = senders[gone].name
-            senders.remove(at: gone)
+    private mutating func dropSilentMergeSources(at time: TimeInterval, takeover: TimeInterval) -> Bool {
+        // a provisional sender (it never sent in this merge) leaves after the takeover time, a member after the 10 s hold
+        func gone(_ s: Sender) -> Bool { time - s.lastSeen > (s.provisional ? takeover : Self.mergeHold) }
+        guard senders.contains(where: gone) else { return false }
+        if senders.count == 2, senders.allSatisfy(gone) {
+            let older = senders[0].lastSeen < senders[1].lastSeen ? 0 : 1
+            noticeOther = senders[older].name
+            senders.remove(at: older)
             notice = .mergeStopped
         } else if senders.count == 2 {
-            let gone = time - senders[0].lastSeen > Self.mergeHold ? 0 : 1
-            noticeOther = senders[gone].name
-            senders.remove(at: gone)
+            let leaver = gone(senders[0]) ? 0 : 1
+            noticeOther = senders[leaver].name
+            senders.remove(at: leaver)
             UniverseTable.fill(&merged, with: senders[0].frame)  // the survivor alone: the visible jump
             notice = .mergeLeft
         } else if let c = canceller, senders[0].host == c.host, senders[0].physical == c.physical {
@@ -674,7 +697,7 @@ public struct UniverseTable: Sendable {
 
     /// The universes the packet fed (empty: wrong interface, out of sequence, or nobody listens).
     public mutating func apply(artnet packet: ArtDmx, from source: String, at time: TimeInterval) -> [UniverseID] {
-        let fed = feed(packet.universeID, from: source, at: time) { $0.artnet.apply(packet, from: source, at: time, timeout: $1.lossTimeout, merge: $1.artnetMerge) }
+        let fed = feed(packet.universeID, from: source, at: time) { $0.artnet.apply(packet, from: source, at: time, timeout: $1.lossTimeout, merge: $1.artnetMerge, holdsOnLoss: $1.holdOnLoss == .hold) }
         // a second sender joined, a cancel moved control: by index, see `entries` (B307); appends only on such an event
         for id in fed {
             guard let i = entries.index(forKey: id), let kind = entries.values[i].artnet.notice else { continue }

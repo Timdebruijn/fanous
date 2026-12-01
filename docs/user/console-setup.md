@@ -183,7 +183,7 @@ thumbnails ([Remote control](remote-control.md#citpmsex)).
 | Port | UDP 6454 | UDP 5568 |
 | Reaches the Mac by | broadcast on the subnet, or unicast to the Mac's address | multicast on `239.255.hi.lo` per universe, joined on every interface that can multicast or on one named interface; or unicast to the Mac |
 | Universe in Fanous | `A net.subnet.universe`, port-address 0 and up | `S 1` to `S 63999` |
-| Two senders on one universe | not merged (Art-Net has no priority): the first sender heard after the engine starts (an address, or one physical input of a node) is in control and only its levels apply; the second is standby, with a warning in the log, and takes over once the first has been silent for the universe's Signal lost after, but at least 4.5 s, or at once when it sends ArtAddress AcCancelMerge. A third sender is ignored. The universe's source reads "10.0.0.1 (10.0.0.2 standby)" | the highest priority wins; at equal priority the latest packet, or a per-channel merge by highest value when the universe is set to Merge equal (HTP). A source silent for 2.5 s drops out; a source that sends the stream-terminated flag (a clean shutdown) drops out at once |
+| Two senders on one universe | not merged unless the universe's Two Art-Net senders setting says so ([Universe settings](#universe-settings)); in the default setting (Art-Net has no priority) the first sender heard after the engine starts (an address, or one physical input of a node) is in control and only its levels apply; the second is standby, with a warning in the log, and takes over once the first has been silent for the universe's Signal lost after, but at least 4.5 s, or at once when it sends ArtAddress AcCancelMerge. A third sender is ignored. The universe's source reads "10.0.0.1 (10.0.0.2 standby)" | the highest priority wins; at equal priority the latest packet, or a per-channel merge by highest value when the universe is set to Merge equal (HTP). A source silent for 2.5 s drops out; a source that sends the stream-terminated flag (a clean shutdown) drops out at once |
 | Not honoured | ArtSync; ArtAddress other than AcCancelMerge (names, switches, merge modes: answered with an ArtPollReply, nothing changes); a packet with a sequence number 0 to 19 behind the last one from the same sender is dropped (sequence 0 switches the check off) | per-address priority (start code 0xDD), sACN sync, and packets flagged as preview or with another start code; the same 0 to 19 sequence check applies per source |
 | What Fanous answers | ArtPoll and ArtAddress, with an ArtPollReply as a media server node naming its patched port-addresses, sent back to the sender | nothing; it only listens |
 | Port conflicts | a program that holds it exclusively is named by the readiness item **Art-Net port 6454 available** (`sudo lsof -nP -iUDP:6454` shows who) | the port is shared with other receivers on the Mac (sACNView, a second engine); unicast reaches only the one that opened it last; a program that holds it exclusively is named by the readiness item **sACN port 5568 available** (`sudo lsof -nP -iUDP:5568` shows who) |
@@ -277,7 +277,14 @@ They apply at once and are part of the project and of undo.
 > - When one console stops, its levels stay in the merge for 10 s; then the
 >   universe jumps to the other console's levels (both modes). A console that
 >   was the only sender and has been silent for Signal lost after (at least
->   4.5 s) is no longer a sender: the next console to send starts afresh.
+>   4.5 s) is no longer a sender: the next console to send starts afresh. If
+>   the universe already went to zero (Hold on signal loss other than Hold
+>   last values), the next console starts afresh as soon as the old one is
+>   past Signal lost after, and the old look never comes back; with Hold last
+>   values the next console merges with the old one until the old one has
+>   been silent for that time. A desk that repeats only every 4 s with Go to
+>   zero and 2.5 s therefore drops out between repeats when another console
+>   sends (give it 5 s, as above).
 > - AcCancelMerge from one of the two consoles makes it the only source at
 >   its next packet; every other console is left out until that one has been
 >   silent for 10 s or this setting is changed. Only the source text shows it
@@ -465,8 +472,8 @@ flowchart TD
   panel reads **sACN source refused** or **sACN source replaced**; the
   tooltips have the counts. On Art-Net a universe takes two senders and
   ignores a third: **3rd sender** (panel: **packets of a third Art-Net
-  sender ignored**), in every Two Art-Net senders setting. In the Standby
-  setting, two Art-Net senders read **2 senders** (panel: "two Art-Net
+  sender ignored**), in every Two Art-Net senders setting. In the "First in control, second
+  standby" setting, two Art-Net senders read **2 senders** (panel: "two Art-Net
   senders: 10.0.0.1 in control, 10.0.0.2 standby") for as long as both send;
   a merge shows no such pill, its source reads "10.0.0.1 + 10.0.0.2 (HTP)". Send each universe from the consoles that need it,
   not from every node on the network.

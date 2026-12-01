@@ -189,7 +189,49 @@ struct ArtNetMergeTests {
             for t in stride(from: 0.0, through: 12, by: 4) { _ = idle.apply(Self.frame([255, 5]), from: "10.0.0.1", at: t, merge: mode) }
             _ = idle.apply(Self.frame([0, 0]), from: "10.0.0.2", at: 12 + phase, merge: mode)
             #expect(idle.merging && idle.notice == .mergeJoined, "\(mode): a keep-alive every 4 s, B at +\(phase) s")
+            // and it lasts: A's next keep-alive comes before the takeover time, B streams on
+            for second in 13...26 {  // A every 4 s (16, 20, 24), B every second
+                if second % 4 == 0 { _ = idle.apply(Self.frame([255, 5]), from: "10.0.0.1", at: Double(second), merge: mode) }
+                _ = idle.apply(Self.frame([0, 0]), from: "10.0.0.2", at: Double(second) + 0.5, merge: mode)
+            }
+            #expect(idle.merging, "\(mode): still a merge after A's keep-alives, B at +\(phase) s")
         }
+    }
+
+    /// Ours: a newcomer after the lone sender is past the loss timeout (2.5 s) but not the takeover time (4.5 s). With Go to
+    /// zero the universe already dropped the old frame: the old sender gives way at once and B shows exactly its own
+    /// frame. With Hold last values B joins, and A leaves 4.5 s after its last packet, not after the 10 s hold; if A sends
+    /// again first it is a member with the 10 s hold. A sender that was part of a real merge keeps the 10 s hold.
+    @Test(arguments: [UniverseSettings.ArtnetMerge.htp, .ltp]) func aNewcomerAfterTheLossTimeout(mode: UniverseSettings.ArtnetMerge) {
+        var zero = ArtNetUniverseState()
+        _ = zero.apply(Self.frame([255, 5]), from: "10.0.0.1", at: 0, merge: mode, holdsOnLoss: false)
+        _ = zero.apply(Self.frame([0, 0]), from: "10.0.0.2", at: 3, merge: mode, holdsOnLoss: false)
+        #expect(zero.slots?.prefix(2) == [0, 0] && zero.notice != .mergeJoined, "\(mode), go to zero")
+
+        var hold = ArtNetUniverseState()
+        _ = hold.apply(Self.frame([255, 5]), from: "10.0.0.1", at: 0, merge: mode)
+        _ = hold.apply(Self.frame([0, 0]), from: "10.0.0.2", at: 3, merge: mode)
+        #expect(hold.merging && hold.notice == .mergeJoined, "\(mode), hold: B joins")
+        _ = hold.apply(Self.frame([0, 0]), from: "10.0.0.2", at: 4.4, merge: mode)
+        #expect(hold.merging, "\(mode): A silent 4.4 s of 4.5")
+        _ = hold.apply(Self.frame([0, 0]), from: "10.0.0.2", at: 4.6, merge: mode)
+        #expect(!hold.merging && hold.slots?.prefix(2) == [0, 0] && hold.lastSource == "10.0.0.2", "\(mode): A left at 4.5 s, not 10 s")
+
+        var resumed = ArtNetUniverseState()
+        _ = resumed.apply(Self.frame([255, 5]), from: "10.0.0.1", at: 0, merge: mode)
+        _ = resumed.apply(Self.frame([0, 0]), from: "10.0.0.2", at: 3, merge: mode)
+        _ = resumed.apply(Self.frame([255, 5]), from: "10.0.0.1", at: 4, merge: mode)  // A sends again before 4.5 s
+        for t in stride(from: 5.0, through: 12, by: 1) { _ = resumed.apply(Self.frame([0, 0]), from: "10.0.0.2", at: t, merge: mode) }
+        #expect(resumed.merging, "\(mode): A resumed at 4 s: a member, held 10 s from then (to 14 s)")
+
+        var member = ArtNetUniverseState()
+        _ = member.apply(Self.frame([255, 5]), from: "10.0.0.1", at: 0, merge: mode)
+        _ = member.apply(Self.frame([0, 0]), from: "10.0.0.2", at: 0.1, merge: mode)
+        _ = member.apply(Self.frame([255, 5]), from: "10.0.0.1", at: 1, merge: mode)
+        for t in stride(from: 2.0, through: 10.5, by: 0.5) { _ = member.apply(Self.frame([0, 0]), from: "10.0.0.2", at: t, merge: mode) }
+        #expect(member.merging, "\(mode): a member silent 9.5 s is still held")
+        _ = member.apply(Self.frame([0, 0]), from: "10.0.0.2", at: 11.2, merge: mode)
+        #expect(!member.merging, "\(mode): left after the 10 s hold")
     }
 
     /// One source silent past the hold, dropped by a streaming third address's packet, which then joins: the leave is

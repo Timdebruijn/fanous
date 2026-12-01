@@ -848,52 +848,64 @@ three existing modes and their footprints alone.
   specification's merge (Art-Net 4, Document Revision 1.4dp, printed pages
   64–66): `htp`, per slot the higher of the two senders' values (the
   specification's default merge mode, AcMergeHtp on page 42), or `ltp`. Two
-  sources at most, a third ignored and counted. Our rules, where the
-  specification is silent or we depart from its letter:
-  - LTP is named and not defined (our reading): a packet writes into the
-    merged frame the slots that differ from its sender's own previous frame,
-    so a sender repeating an unchanged value takes nothing back. A joining
-    sender's first frame only sets that baseline and writes nothing: a
-    console that boots with zeros, or comes back after it left the merge (10 s
-    silent), does not black the universe; its changes win from then on. A
-    console back within the hold is still in the merge, and its first frame
-    writes the slots that differ from its last one.
-  - A sender that is the only source (alone, after the other left, after a
-    cancel's discard ended, or a newcomer after a lone sender gave way) shows
-    its full frame. A console that was the only sender and has been silent for
-    the takeover time (the loss timeout, at least 4.5 s, as in `standby`) is no
-    longer a sender; the 10 s hold is for a source that fails while merging. A
-    lone sender on its 4 s keep-alive stays one.
-    A leave and a join in one packet (a third address's packet drops a source
-    silent past the hold and joins) are both reported, the leave first.
-  - A source silent for 10 s (`ArtNetUniverseState.mergeHold`, page 66)
-    leaves, at a packet or at the 0.5 s tick, and the other's full frame
-    shows (the visible jump; in LTP, a slot the leaver set falls to the
-    other's value). Both silent past the hold at once: the one seen last
-    stays and the last merge result holds. The universe's own loss handling
-    (its last packet against its loss timeout) starts only when neither
-    sender sends, so it can fire while two silent senders are still held.
-    A leave reaches the layers at that tick; a mode change at once, on a
-    universe that is receiving (a lost universe's held values are not
-    restamped, so newer UI values keep their layers under latest change wins).
-  - AcCancelMerge counts only from one of the two senders (as in `standby`,
-    §6.5): the asker's next accepted packet makes it the only source with
-    its full frame, and every other address is discarded (counted as
-    received, so the universe is not lost; not applied) while the canceller
-    is live. The discard ends when the canceller has been silent for 10 s, or
-    when the mode is changed; then the next sender is the only source. A
-    discarded third address is not counted as ignored.
-    (The specification keeps the discard for ever and lets the next ArtDmx
-    from anyone end the merge.)
-  - Changing the mode flushes nothing (sACN is untouched): the Art-Net
-    senders carry over with their last frames as baselines; the merged
-    frame starts as what was shown (HTP: the maximum at once); back to
-    `standby`, the first of the two is in control.
-  - A pair keyed on sACN (`S n` with pair `A x`) merges in `S n`'s entry;
-    the bare wire entry `A x`, when it has no settings of its own, takes
-    `S n`'s mode, so it does not read "A (B standby)" or raise a conflict;
-    GoodOutput for port-address x is "merging" if any universe it feeds
-    merges and "LTP" if any is set to `ltp`.
+  sources at most, a third ignored and counted (spec, p. 66). Each rule is
+  marked: "(spec, p. N)" where the specification says it, "(ours)" where it is
+  silent or we depart from its letter:
+  - LTP (ours: the specification names it, p. 42, and does not define it): a
+    packet writes into the merged frame the slots that differ from its
+    sender's own previous frame, so a sender repeating an unchanged value
+    takes nothing back.
+  - A join (ours): a joining sender's first frame only sets its LTP baseline
+    and writes nothing, so a console that boots with zeros, or comes back
+    after it left the merge (10 s silent), does not black the universe; its
+    changes win from then on. A console back within the hold is still in the
+    merge, and its first frame writes the slots that differ from its last one.
+  - An only source (ours): alone, after the other left, after a cancel's
+    discard ended, or a newcomer after a lone sender gave way, it shows its
+    full frame.
+  - A lone sender (ours): one that was the only sender and has been silent
+    for the takeover time (the loss timeout, at least 4.5 s, as in `standby`)
+    is no longer a sender. A newcomer after a lone sender has been silent
+    past the loss timeout (but not the takeover time): where the loss
+    handling replaced the frame (Hold on signal loss other than Hold last
+    values), the old sender gives way at once, so a frame the universe
+    already dropped never comes back; where the frame is held, the newcomer
+    joins and the old sender leaves after the takeover time from its own last
+    packet, not the 10 s hold, unless it sends again first. A lone sender on
+    a 4 s keep-alive with Hold last values stays a member; with Go to zero
+    and a 2.5 s timeout it already goes black between keep-alives, so a
+    newcomer then makes it give way and it rejoins at its next keep-alive.
+  - A leave (spec, p. 66, for the 10 s hold; ours for the rest): a merge
+    member silent for 10 s (`ArtNetUniverseState.mergeHold`) leaves, at a
+    packet or at the 0.5 s tick, and the other's full frame shows (the
+    visible jump; in LTP, a slot the leaver set falls to the other's value).
+    Both silent past the hold at once: the one seen last stays and the last
+    merge result holds (spec, p. 66). The universe's own loss handling (its
+    last packet against its loss timeout) starts only when neither sender
+    sends, so it can fire while two silent senders are still held. A leave
+    reaches the layers at that tick; a mode change at once, on a universe
+    that is receiving (a lost universe's held values are not restamped, so
+    newer UI values keep their layers under latest change wins). A leave and
+    a join in one packet (a third address's packet drops a member silent past
+    the hold and joins) are both reported, the leave first.
+  - AcCancelMerge (spec, p. 65, for the command; ours for the rule): it counts
+    only from one of the two senders (as in `standby`, §6.5); the asker's
+    next accepted packet makes it the only source with its full frame, and
+    every other address is discarded (counted as received, so the universe
+    is not lost; not applied) while the canceller is live. The discard ends
+    when the canceller has been silent for 10 s, or when the mode is changed;
+    then the next sender is the only source. A discarded third address is not
+    counted as ignored. (The specification keeps the discard for ever and lets
+    the next ArtDmx from anyone end the merge.)
+  - A mode change (ours) flushes nothing (sACN is untouched): the Art-Net
+    senders carry over with their last frames as baselines; the merged frame
+    starts as what was shown (HTP: the maximum at once); back to `standby`,
+    the first of the two is in control.
+  - A pair keyed on sACN (ours): `S n` with pair `A x` merges in `S n`'s
+    entry; the bare wire entry `A x`, when it has no settings of its own,
+    takes `S n`'s mode, so it does not read "A (B standby)" or raise a
+    conflict; GoodOutput for port-address x is "merging" if any universe it
+    feeds merges and "LTP" if any is set to `ltp`.
   Source text: "A + B (HTP)", "A + B (LTP)", "A (B discarded)" during a
   discard; `conflict` is false. Notices, logged at most once a minute per
   universe and kind: a sender joined the merge, a sender left after the hold
