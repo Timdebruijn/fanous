@@ -155,17 +155,21 @@ public final class DMXStore: @unchecked Sendable {
         expireUI(at: now)
     }
 
+    /// Art-Net's dmxToPhoton starts when the queue runs the packet: Network.framework gives a listener's UDP flows no
+    /// receive time (B311).
     func receive(artnet packet: ArtDmx, from source: String, at now: TimeInterval = DMXStore.now) {
         for universe in table.apply(artnet: packet, from: source, at: now) {
             announce(universe, source: source)
-            resolve(universe: universe, at: now)
+            resolve(universe: universe, at: now, receivedAt: now)
         }
     }
 
-    func receive(sacn packet: SACNData, from sender: String = "", at now: TimeInterval = DMXStore.now) {
+    /// `receivedAt`: when the packet reached the socket (the kernel's time, B311), where dmxToPhoton starts; `now`, the
+    /// time the queue runs it, stamps everything else (loss, latest wins), as before.
+    func receive(sacn packet: SACNData, from sender: String = "", at now: TimeInterval = DMXStore.now, receivedAt: TimeInterval? = nil) {
         for universe in table.apply(sacn: packet, from: sender, at: now) {
             announce(universe, source: packet.sourceName, priority: packet.priority)
-            resolve(universe: universe, at: now)
+            resolve(universe: universe, at: now, receivedAt: receivedAt ?? now)
         }
     }
 
@@ -360,7 +364,7 @@ public final class DMXStore: @unchecked Sendable {
         lastWarned = now
     }
 
-    private func resolve(universe: UniverseID, at time: TimeInterval) {
+    private func resolve(universe: UniverseID, at time: TimeInterval, receivedAt: TimeInterval) {
         guard let slots = table.slots(for: universe) else { return }
         var changed = false
         for entry in patch.entries where entry.universe == universe {
@@ -368,7 +372,7 @@ public final class DMXStore: @unchecked Sendable {
             if resolvers[entry.fixture]?.updateDMX(raw, at: time) == true { changed = true }
         }
         // an identical refresh (most packets in a steady show) rebuilds nothing; the render side keeps the last snapshot
-        if changed { publish(receivedAt: time, at: time) }
+        if changed { publish(receivedAt: receivedAt, at: time) }
     }
 
     /// ponytail: iterates the resolver dictionary on every publish (a DMX packet or OSC value that changed a value, every
