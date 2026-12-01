@@ -74,14 +74,49 @@ import Testing
         #expect(playback.holdFrameIndex == 12, "first frame shown: \(playback.holdFrameIndex), expected the chased 12")
     }
 
-    /// Stages a 20-frame 10 fps clip on layer 1 and ticks until it is on air; returns it on the very tick the swap drew
-    /// it, its decoder still running (the caller stops it), and the tick to go on with. `syncAfterFirstTick` changes the
-    /// layer's Sync channel once the hand-off tick has run. `setUp` runs before the first tick, `everyTick` before each,
-    /// with that tick's target.
+    /// B334: after a restart in show mode the layer's first file shows the frame it was on and plays on from there; a
+    /// layer that chases timecode follows its clock, and a file of another length (changed meanwhile) starts at its start.
+    /// The position is taken by the first file either way. Fails on the old code: no `resume`.
+    @Test func aResumedLayerPlaysOnFromItsSavedFrame() async throws {
+        let saved = LayerResume(key: MediaKey(folder: 1, file: 1), frames: 20, frame: 12)!
+        let (playback, _, tick, layer) = try await onAirWithLayer(mode: .loopForward, resume: saved)
+        defer { playback.decoder?.stop() }
+        #expect(playback.holdFrameIndex == 12, "first frame shown: \(playback.holdFrameIndex), expected the saved 12")
+        #expect(layer.resume.load(ordering: .relaxed) == 0, "taken")
+        let start = playback.clock.position
+        for _ in 0..<12 { tick() }  // 0.2 s at 10 fps
+        #expect(playback.clock.position > start + 1, "plays on: from \(start) to \(playback.clock.position)")
+
+        let changed = LayerResume(key: MediaKey(folder: 1, file: 1), frames: 21, frame: 12)!
+        let (other, _, _, otherLayer) = try await onAirWithLayer(mode: .loopForward, resume: changed)
+        defer { other.decoder?.stop() }
+        #expect(other.holdFrameIndex == 0 && otherLayer.resume.load(ordering: .relaxed) == 0, "another length: from the start, \(other.holdFrameIndex)")
+
+        let clock = TimecodeClock()
+        let (chase, _, _, chaseLayer) = try await onAirWithLayer(mode: .timecode, resume: saved.with(frame: 5), setUp: { $0.timecode = clock }) { target in
+            clock.update(Timecode(frameCount: 30, rate: .fps25), at: target, source: "test")  // frame 12 of the clip
+        }
+        defer { chase.decoder?.stop() }
+        #expect(chase.holdFrameIndex == 12 && chaseLayer.resume.load(ordering: .relaxed) == 0, "timecode: the chased frame, \(chase.holdFrameIndex)")
+    }
+
     private func onAir(
         mode: PlayMode, inPoint: Float = 0, sync: LayerSync = .off, syncAfterFirstTick: LayerSync? = nil,
         setUp: (Compositor) -> Void = { _ in }, everyTick: @escaping (Double) -> Void = { _ in }
     ) async throws -> (LayerPlayback, FrameRing, () -> Void) {
+        let (playback, ring, tick, _) = try await onAirWithLayer(
+            mode: mode, inPoint: inPoint, sync: sync, syncAfterFirstTick: syncAfterFirstTick, setUp: setUp, everyTick: everyTick)
+        return (playback, ring, tick)
+    }
+
+    /// Stages a 20-frame 10 fps clip on layer 1 and ticks until it is on air; returns it on the very tick the swap drew
+    /// it, its decoder still running (the caller stops it), and the tick to go on with. `syncAfterFirstTick` changes the
+    /// layer's Sync channel once the hand-off tick has run. `setUp` runs before the first tick, `everyTick` before each,
+    /// with that tick's target. `resume` is the layer's saved position (B334).
+    private func onAirWithLayer(
+        mode: PlayMode, inPoint: Float = 0, sync: LayerSync = .off, syncAfterFirstTick: LayerSync? = nil, resume: LayerResume? = nil,
+        setUp: (Compositor) -> Void = { _ in }, everyTick: @escaping (Double) -> Void = { _ in }
+    ) async throws -> (LayerPlayback, FrameRing, () -> Void, RenderLayer) {
         let directory = try tempDir("fanous-first-frame-tests")
         let url = directory.appending(path: "clip.mov")
         try await IngestQueueTests.writeSource(to: url, seconds: 2, audio: false)  // 20 frames at 10 fps: the in point 0.5 is frame 10, the end 19
@@ -113,6 +148,7 @@ import Testing
         // meanwhile and the swap draws one of them; a decoder that waits for the request decodes nothing yet
         try await Task.sleep(for: .milliseconds(100))
         #expect(ring.isEmpty, "decoded before the hand-off asked for the start frame")
+        if let resume { layer.resume.store(resume.packed, ordering: .relaxed) }
         layer.pending.withLock { $0.set = true; $0.playback = playback }
         var ticks = 0
         let tick = {
@@ -130,6 +166,10 @@ import Testing
         }
         if layer.current !== playback { decoder.stop() }
         try #require(layer.current === playback, "the staged file did not get its first frame")
-        return (playback, ring, tick)
+        return (playback, ring, tick, layer)
     }
+}
+
+extension LayerResume {
+    fileprivate func with(frame: Int) -> LayerResume { LayerResume(key: key, frames: frames, frame: frame)! }
 }

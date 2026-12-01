@@ -447,6 +447,21 @@ public final class DMXStore: @unchecked Sendable {
         if uiClock[fixture] != nil { uiClock[fixture] = (0, now) }
     }
 
+    /// B334, at a start that resumes show mode: the UI, OSC and MIDI values of the last run, each in the one internal slot
+    /// as when it was set, stamped `stamp`: taken before the receivers started, so under ltp every console value of this
+    /// run is later and wins, as a console change after a UI change does, whether its first packet lands before or after
+    /// this. The 10-minute expiry of UI and MIDI values counts from `now`. Run after the resumed cue values (the cue
+    /// runner's `flush`), so a value that had replaced a cue value replaces it again, which a Release gives back.
+    func restore(_ values: [ValueSource: [CueValue]], stamp: TimeInterval, at now: TimeInterval) {
+        for (source, values) in values {
+            for value in values where resolvers[value.fixture] != nil {
+                resolvers[value.fixture]?.setInternal(value.parameter, raw: value.raw, source: source, at: stamp)
+                if Self.isController(source) { uiClock[value.fixture] = (0, now) }
+            }
+        }
+        publish(receivedAt: 0, at: now)
+    }
+
     /// Logs a universe/source pair once (see `announced`) while `lines` has a line left; the text is only built then.
     private func announce(_ universe: UniverseID, source: String, priority: UInt8? = nil) {
         let pair = Announced(universe: universe, source: source, sacn: priority != nil)
@@ -608,6 +623,11 @@ public final class DMXStore: @unchecked Sendable {
     /// A value from the MIDI map (B36): the `midi` internal source, a controller like the UI (same expiry, Keep, Release).
     public func setMIDI(_ fixture: FixtureRef, _ parameter: ParameterID, raw: UInt16) {
         queue.async { [self] in applyUI(fixture, parameter, raw: raw, at: Self.now, source: .midi) }
+    }
+
+    /// See `restore(_:stamp:at:)`.
+    public func restore(_ values: [ValueSource: [CueValue]], stamp: TimeInterval) {
+        queue.async { [self] in restore(values, stamp: stamp, at: Self.now) }
     }
 
     /// Drops MIDI values whose mapping went away or whose source disconnected.

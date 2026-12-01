@@ -51,6 +51,10 @@ public final class CueRunner: @unchecked Sendable {
         }
     }
 
+    /// Returns once what was queued before has run, so what that sent the DMX queue is queued there first (B334: the
+    /// resumed cue values before the restored UI, OSC and MIDI values).
+    public func flush() { queue.sync {} }
+
     public func go() { queue.async { [self] in act { $0.go(at: CACurrentMediaTime(), shown: shown) } } }
     public func back() { queue.async { [self] in act { $0.back(at: CACurrentMediaTime(), shown: shown) } } }
     public func goto(_ number: Double) { queue.async { [self] in act { $0.goto(number: number, at: CACurrentMediaTime(), shown: shown) } } }

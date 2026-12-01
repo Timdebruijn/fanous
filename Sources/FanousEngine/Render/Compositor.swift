@@ -739,6 +739,12 @@ public final class Compositor: @unchecked Sendable {
                 } else if p.playMode == .timecode, let chased = chasePosition(incoming, layer: layer.index, inFrame: inFrame, outFrame: outFrame, at: target) {
                     incoming.clock.position = chased
                 }
+                // B334: the layer's first file after a restart in show mode plays on where it was, when it is that file and
+                // runs on its own clock (no timecode, no sync master); taken by the first file either way
+                if let resume = LayerResume(packed: layer.resume.exchange(0, ordering: .acquiring)), resume.key == incoming.key,
+                    resume.frames == incoming.frameCount, incoming.live == nil, !incoming.following, p.playMode != .timecode {
+                    incoming.clock.resume(at: resume.frame, mode: p.playMode, inFrame: inFrame, outFrame: outFrame, frameCount: incoming.frameCount)
+                }
                 let ranged = !incoming.following && p.playMode != .timecode && (p.playMode == .loopForward || p.playMode == .loopReverse || p.playMode == .bounce) && outFrame > inFrame
                 incoming.decoder?.request(frame: incoming.clock.frame(lo: 0, hi: last), direction: direction, loop: ranged ? inFrame...outFrame : nil, bounce: p.playMode == .bounce)
                 layer.staged = incoming
