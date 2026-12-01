@@ -1394,9 +1394,13 @@ Fanous Library/
   alone, so a partial one can be probed at its first scan and waits from the
   next), is not probed: it reads "probing", its growth is no change for
   `scannedAt` (its starting and ending to wait are), and a rescan 2 s later
-  probes it once both hold still (B430). One rescan is pending at a time, the
-  earliest asked for: an FSEvents burst brings a pending settle rescan
-  forward. A queued probe whose file a later scan found changed is skipped. A
+  probes it once both hold still (B430): it settles only at a scan that finds
+  it as the listing it is compared with, at least 2 s after that listing on
+  the uptime clock (the listing moves only when the file changes), so a scan
+  brought forward right after another (an event, Rescan, a folder create)
+  settles nothing, and every scan that leaves a file waiting schedules the
+  next 2 s on. One rescan is pending at a time, the earliest asked for: an
+  FSEvents burst brings a pending settle rescan forward. A queued probe whose file a later scan found changed is skipped. A
   copy that stalls for more than 2 s is probed at the stall (B518). The
   probe queue's drain stamps `scannedAt` once when it probed anything, so
   clients see the results. Metadata (codec, size, fps, duration, alpha, audio channels,
