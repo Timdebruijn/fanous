@@ -3642,7 +3642,9 @@ groundwork and small engine pieces first):
   (within about the offset less 11 ms of it) is never heard, a silent gap
   until the next file's stamp (30 ms for cuts 40 ms apart at 100 ms, where
   main had 120 ms). A hold that ends on a playing channel lands, so a pause
-  shorter than the hold is heard as a gap of its length; a second stop inside
+  shorter than the hold is heard as a gap of its length (no step: not counted
+  in `landings`). A realign (an offset or device change, a heard-time step)
+  during a hold waits for the hold's end. A second stop inside
   the same hold (pause, resume, pause within about the offset) extends it,
   and the first pause's gap is heard after the second instead of at its own
   time (the total silence is right). Stamps more

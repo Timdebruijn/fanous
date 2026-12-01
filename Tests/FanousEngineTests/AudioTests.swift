@@ -577,6 +577,85 @@ extension LayerAudioChannel {
         #expect(channel.statistics.maxDriftMillis < 1, "on the clock after it: \(channel.statistics.maxDriftMillis) ms")
     }
 
+    /// B472 + B445 second review (the merged tree): a realign during a hold (an offset or device change, or a step in
+    /// the heard time the mixer saw) waits until the hold is over; it used to set `alignNext`, which ends a hold at the
+    /// next pull. Offset 100 ms, 10 ms pulls: a stop's hold plays 9 pulls after the stop (it played 3 after a realign),
+    /// a retrigger's plays the old clip until its stamp (it lost it 5 pulls early, then 4 silent).
+    @Test(arguments: [false, true]) func aRealignDuringAHoldWaitsForItsEnd(retrigger: Bool) {
+        let channel = LayerAudioChannel()
+        let source = RampSource()
+        let lead: Int64 = -72_000_000
+        let t: UInt64 = 10_000_000_000
+        var held: [Int] = [], newFrom: Int?
+        for k in 0..<60 {
+            let now = t + UInt64(k) * 10_000_000
+            let stamp = now + 16_700_000
+            if retrigger {
+                let position = k < 30 ? 2 + Double(k) * 0.01 : 0.5 + Double(k - 30) * 0.01
+                channel.setState(wantedPTS: position, active: true, volume: 1, pan: 0, jumped: k == 30, atHostNanos: stamp)
+            } else if k < 30 {
+                channel.setState(wantedPTS: 2 + Double(k) * 0.01, active: true, volume: 1, pan: 0, atHostNanos: stamp)
+            } else if k == 30 {
+                channel.end(atHostNanos: stamp)
+            }
+            channel.fill(now: now, read: { source.read($0, $1) }, seek: { source.seek($0) })
+            if (31...36).contains(k) { channel.realign() }  // inside the hold, every pull
+            let left = Self.render([channel], now: now, lead: lead).left
+            guard k >= 30 else { continue }
+            if left.contains(where: { $0 >= 2 * 48_000 }) { held.append(k) }  // the old clip (from 2 s)
+            if newFrom == nil, left.contains(where: { $0 > 0 && $0 < 2 * 48_000 }) { newFrom = k }
+        }
+        #expect(held == Array(30...38), "the hold, undisturbed: \(held)")
+        if retrigger { #expect(newFrom == 40, "the new clip after one silent pull (the drain): \(String(describing: newFrom))") }
+    }
+
+    /// The merged tree's `landings` counts steps only: a pause shorter than the hold (offset 100 ms), heard as its own
+    /// gap when the hold ends on the playing channel, is no step and not counted.
+    @Test func thePauseAfterAHoldIsNoLanding() {
+        let channel = LayerAudioChannel()
+        let source = RampSource()
+        let lead: Int64 = -72_000_000
+        let t: UInt64 = 10_000_000_000
+        var silent: [Int] = []
+        for k in 0..<80 {
+            let now = t + UInt64(k) * 10_000_000
+            let paused = (30..<33).contains(k)
+            let position = k < 30 ? 2 + Double(k) * 0.01 : paused ? 2.30 : 2.30 + Double(k - 33) * 0.01
+            channel.setState(wantedPTS: position, active: !paused, volume: 1, pan: 0, atHostNanos: now + 16_700_000)
+            channel.fill(now: now, read: { source.read($0, $1) }, seek: { source.seek($0) })
+            if k >= 30, Self.render([channel], now: now, lead: lead).left.allSatisfy({ $0 == 0 }) { silent.append(k) }
+            if k < 30 { _ = Self.render([channel], now: now, lead: lead) }
+        }
+        #expect(silent == [39, 40, 41], "\(silent)")
+        #expect(channel.statistics.landings == 0, "\(channel.statistics.landings) landings")
+    }
+
+    /// The same with the mixer's own step detection: one callback 6 ms late inside a stop's hold (a step on a host-time
+    /// stamp, so the mixer realigns every channel) does not shorten it (4 pulls instead of 9 before the fix).
+    @Test func aHeardStepDuringAHoldDoesNotEndIt() {
+        let mixer = Self.mixer(channels: 1)
+        let channel = mixer.channels[0]
+        let source = RampSource()
+        let lead: Int64 = -72_000_000
+        let t: UInt64 = 10_000_000_000
+        var held: [Int] = []
+        for k in 0..<60 {
+            let now = t + UInt64(k) * 10_000_000
+            let stamp = now + 16_700_000
+            if k < 30 { channel.setState(wantedPTS: 2 + Double(k) * 0.01, active: true, volume: 1, pan: 0, atHostNanos: stamp) }
+            if k == 30 { channel.end(atHostNanos: stamp) }
+            var heard = UInt64(Int64(now) + lead)
+            if k == 33 { heard += 6_000_000 }
+            if k < 30 { channel.fill(source, wanted: channel.wantedPTS(atHostNanos: heard)) }
+            var left = [Float](repeating: 0, count: 480), right = [Float](repeating: 0, count: 480)
+            left.withUnsafeMutableBufferPointer { l in
+                right.withUnsafeMutableBufferPointer { r in mixer.render(frames: 480, left: l.baseAddress!, right: r.baseAddress!, atHostNanos: heard, hostTimed: true) }
+            }
+            if k >= 30, left.contains(where: { $0 != 0 }) { held.append(k) }
+        }
+        #expect(held == Array(30...38), "\(held)")
+    }
+
     /// B472: a dissolve is unchanged: both channels sound during the fade at their weights, and the outgoing, retired
     /// at the fade's end, plays on at its last volume until that tick's stamp (offset 100 ms, lead −72 ms).
     @Test func aDissolveSoundsBothFilesAtTheirWeights() {
