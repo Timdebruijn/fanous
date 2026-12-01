@@ -95,13 +95,19 @@ public struct NetworkInterface: Equatable, Sendable {
     public var broadcast: Bool
     /// IFF_LOOPBACK.
     public var loopback: Bool
-    public init(name: String, address: String, netmask: String, multicast: Bool = false, broadcast: Bool = false, loopback: Bool = false) {
+    /// The interface's 6-byte hardware address (its AF_LINK entry), for the ArtPollReply (B166); nil without one.
+    public var mac: [UInt8]?
+    public init(
+        name: String, address: String, netmask: String, multicast: Bool = false, broadcast: Bool = false, loopback: Bool = false,
+        mac: [UInt8]? = nil
+    ) {
         self.name = name
         self.address = address
         self.netmask = netmask
         self.multicast = multicast
         self.broadcast = broadcast
         self.loopback = loopback
+        self.mac = mac
     }
 }
 
