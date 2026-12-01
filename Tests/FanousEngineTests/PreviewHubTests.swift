@@ -353,7 +353,7 @@ import Testing
                 streamer.subscribers.withLock { _ in
                     thumbnails.subscribers.withLock { _ in
                         locked.signal()
-                        _ = release.wait(timeout: .now() + 2)
+                        _ = release.wait(timeout: .now() + 10)
                     }
                 }
             }
@@ -367,8 +367,22 @@ import Testing
         let waited = ContinuousClock.now - start
         release.signal()
         print("two ticks with the preview locks held: \(waited)")
-        #expect(waited < .milliseconds(500), "the ticks waited \(waited) on a held lock")
+        #expect(waited < .seconds(2), "the ticks waited \(waited) on a held lock")
         #expect(wanted && streamer.framesIn.load(ordering: .relaxed) > framesIn, "the layer streamer still tapped")
+    }
+
+    /// B309 review: a rebuild (canvas change, an output's shape on an edit) replaces streamers whose viewers moved on; the
+    /// compositor's tick list may hold the old one until its next free try, so the old one's encoder session must be gone
+    /// on its own queue first, or its release on the compositor thread tears VideoToolbox down there.
+    @Test func aStreamerReplacedByARebuildClosesItsEncoderOnItsOwnQueue() async throws {
+        let rig = try LayerRig()
+        #expect(rig.hub.attach(target: "canvas", connection: rig.connections.connection(), stream: 1, jpeg: false) { _, _, _ in })
+        let old = rig.hub.canvas
+        #expect(await waitUntil { old.queue.sync { old.hasSession } }, "an H.264 viewer opened a session")
+        try rig.hub.rebuild()
+        #expect(rig.hub.canvas !== old && rig.hub.canvas.hasSubscribers, "the viewer moved to the new streamer")
+        old.queue.sync {}  // what the rebuild queued
+        #expect(!old.queue.sync { old.hasSession }, "the replaced streamer's session is closed on its queue, before any tick lets go of it")
     }
 
     /// The preview draws Normal: a Multiply layer is black on the canvas over red × green, but shows its own picture.

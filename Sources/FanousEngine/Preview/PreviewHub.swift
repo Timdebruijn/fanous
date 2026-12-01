@@ -208,8 +208,10 @@ public final class PreviewHub: @unchecked Sendable {
             if let streamer = try create(key) { remade[key] = streamer }
         }
         var orphans: [PreviewStreamer.Subscriber] = []
+        var retired: [PreviewStreamer] = []
         streamers.withLock { all in
             let old = canvas
+            retired.append(old)
             fresh.externalJPEGWanted = old.externalJPEGWanted
             for subscriber in old.subscriberList { fresh.subscribe(subscriber) }
             canvasBox.withLock { $0 = fresh }
@@ -221,6 +223,7 @@ public final class PreviewHub: @unchecked Sendable {
                     // `live.canvas` no longer lists that canvas
                     if key.target.hasPrefix("canvas:"), keys.contains(key) {
                         all.removeValue(forKey: key)
+                        retired.append(previous)
                         for s in previous.subscriberList {
                             let index = fallbacks.firstIndex { $0.subscriber.connection === s.connection && $0.subscriber.stream == s.stream }
                             // another target's viewer on this canvas as a fallback, its own target still there (B88)
@@ -236,9 +239,13 @@ public final class PreviewHub: @unchecked Sendable {
                 }
                 for subscriber in previous.subscriberList { replacement.subscribe(subscriber) }
                 all[key] = replacement
+                retired.append(previous)
             }
             publishActive(all)
         }
+        // B309 review: the compositor's list may hold a replaced streamer until its next free try; retired, its encoder
+        // goes on its own queue, so its release on the compositor thread tears down no VideoToolbox session
+        for streamer in retired { streamer.retire() }
         rebalance(placing: orphans)
     }
 
@@ -270,6 +277,7 @@ public final class PreviewHub: @unchecked Sendable {
     /// Output streamers without subscribers go; the canvas one stays.
     private func release(_ all: inout [Key: PreviewStreamer]) {
         let before = all.count
+        for streamer in all.values where !streamer.hasSubscribers { streamer.retire() }
         all = all.filter { $0.value.hasSubscribers }
         if all.count != before { publishActive(all) }
     }
@@ -307,7 +315,7 @@ public final class PreviewHub: @unchecked Sendable {
     public var wantsFrames: Bool { activeThisTick().contains { $0.wantsFrames } || thumbnails?.wantsPass == true }
 
     private func activeThisTick() -> [PreviewStreamer] {
-        active.withLockIfAvailable { tickActive = $0 }
+        if let taken = active.withLockIfAvailable({ $0 }) { tickActive = taken }  // the replaced list is released after the unlock
         return tickActive
     }
 

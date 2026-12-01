@@ -195,6 +195,20 @@ public final class PreviewStreamer: @unchecked Sendable {
         }
     }
 
+    /// Replaced or released by the hub (B309 review): its subscribers moved on or left, and its encoder session goes on the
+    /// preview queue, so whichever thread lets go of it last (the compositor's tick list, after its next free try)
+    /// invalidates no session there.
+    func retire() {
+        subscribers.withLock {
+            $0.removeAll()
+            count($0)
+        }
+        queue.async { [self] in releaseSessionIfUnwanted() }
+    }
+
+    /// Preview queue: an H.264 session is open (tests).
+    var hasSession: Bool { session != nil }
+
     /// Drops `stream` of `connection`, or every stream of it when `stream` is nil.
     public func remove(connection: StateServer.Connection, stream: UInt32? = nil) {
         subscribers.withLock {
