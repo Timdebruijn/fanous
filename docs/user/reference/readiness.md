@@ -35,7 +35,9 @@ show mode on never takes such an answer: there the volume must answer within
 the 3 seconds, or free disk and library read "library volume not answering". Each hanging tool and a volume that does not answer add at most
 3 seconds each to turning show mode on. Checks asked for while one runs
 (Run checks, the 30-second timer) wait as one: a single check follows the
-running one. The last column is
+running one. The Project folder writable row reads the home volume (the
+project folder's) in the same way, also for at most 3 seconds: one that has
+not answered reads "home volume not answering" and fails. The last column is
 the id the API's `readiness.acknowledge` and `readiness.unacknowledge` take and the yellow banner names
 ("readiness: dmx, spotlight").
 
@@ -45,6 +47,7 @@ the id the API's `readiness.acknowledge` and `readiness.unacknowledge` take and 
 | On AC power | The first power source is not mains; a Mac without a battery passes | "AC power (battery N %)", "on battery, N %", "no battery" | Connect the power adapter | Fails | `power` |
 | Thermal state nominal | macOS reports serious or critical; nominal and fair pass | "nominal", "fair", "serious", "critical" | Let the machine cool down, improve airflow | Fails | `thermal` |
 | Free disk > 10 % | The library's volume has 10 % or less free; the volume with the project, the cache and the log is the next item | "N % free (X GB)", the same with ", answered N s ago in M s" (a slow volume's answer from an earlier check), "library volume not answering" | Free space on the library volume; when not answering: reconnect the library volume, or copy the library to the internal disk | Fails | `disk` |
+| Project folder writable | The last project save or show-mode state write failed (a full volume, a folder that cannot be written), `~/Library/Application Support/Fanous` cannot be written, or its volume has less than 1 GB free. It passes again after the next save or write that works (a failed show-mode state write is tried again at each check). When the home volume does not answer within 3 seconds it fails ("home volume not answering"); when it answers without its free space it is manual ("free space unknown") | "writable, X GB free", "X GB free", "folder not writable", "project not saved: …", "show mode state not saved: …", "free space unknown", "home volume not answering" | Free space on the volume of your home folder, or make `~/Library/Application Support/Fanous` writable | Fails | `home` |
 | Memory headroom | 15 % or less of the memory is free, inactive or purgeable | "N % free" | Quit other applications | Fails | `memory` |
 | All patched universes receiving | A patched universe has had no packet within its Signal lost after time (2.5 s to start), or none ever | "all receiving", "silent: artnet:0.0.1" | Check the console's output and the network | Fails | `dmx` |
 | Universe interfaces usable | A universe is set to an interface this Mac lacks, or one without sACN multicast | "present, or any interface", "not usable: …" | Connect the network adapter, or pick another interface for the universe (Patch › Interface) | Warns | `interfaces` |

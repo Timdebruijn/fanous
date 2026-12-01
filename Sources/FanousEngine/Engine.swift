@@ -137,6 +137,8 @@ public final class Engine: @unchecked Sendable {
     private var lastUniverseIssues: [String] = []
     /// B281: why the project did not come from `project.json` at start (readiness item `project`); nil when it did.
     let projectProblem = Mutex<String?>(nil)
+    /// B188: why the last project save failed; nil once one works (readiness item `home`).
+    private let projectSaveFailure = Mutex<String?>(nil)
     /// B281: the problem the operator acknowledged as seen, for Take back.
     private let projectSeen = Mutex<String?>(nil)
     /// The project's library root as last seen by `projectChanged` (B51).
@@ -1418,7 +1420,12 @@ public final class Engine: @unchecked Sendable {
         }
     }
 
-    private func readinessContext() -> ReadinessContext {
+    /// B188: the readiness `home` failure text: the last project save's, else the last show-mode state write's.
+    private func saveFailure() -> String? {
+        projectSaveFailure.withLock { $0 }.map { "project not saved: \($0)" } ?? showMode.stateWriteFailure.map { "show mode state not saved: \($0)" }
+    }
+
+    func readinessContext() -> ReadinessContext {  // internal: a test reads it (B188)
         var context = ReadinessContext()
         context.hardwareSupported = SystemInfo.hasProResEngine
         if let dmx {
@@ -1438,6 +1445,9 @@ public final class Engine: @unchecked Sendable {
         context.oscError = osc?.failure
         context.sacnError = sacn?.failure
         context.projectProblem = projectProblem.withLock { $0 }
+        context.saveFailure = saveFailure()
+        // a started engine that saves nothing (B281) still checks the folder it would save to; one never started, none
+        context.saveFolder = (projectFile ?? (restartPendingFile == nil ? nil : AppPaths.projectFile))?.deletingLastPathComponent().path ?? ""
         let statuses = outputStatus.withLock { $0 }
         context.outputsLost = statuses.filter { $0.state == .lost }.map(\.id)
         context.outputsUnassigned = statuses.filter { $0.state == .unassigned }.map(\.id)
@@ -1504,7 +1514,10 @@ public final class Engine: @unchecked Sendable {
         }
         if waiting { return }
         readinessQueue.async { [self] in
-            guard let context = readinessWaiting.withLock({ waiting in defer { waiting = nil }; return waiting }) else { return }
+            guard var context = readinessWaiting.withLock({ waiting in defer { waiting = nil }; return waiting }) else { return }
+            // B188: a failed show-mode state write is tried again here, off the control queue and the main actor
+            showMode.retryFailedWrite()
+            context.saveFailure = saveFailure()
             _ = checkReadiness(context)
             publishReadiness()
         }
@@ -1583,6 +1596,7 @@ public final class Engine: @unchecked Sendable {
             // already on: a console that repeats /fanous/show/mode 1 must not run the entry checks again, which drop an
             // acknowledgement on a pass as if show mode were off
             if showMode.isOn { return nil }
+            showMode.retryFailedWrite()  // B188: as a readiness run does, before the context reads the failure
             if librarySwitches.load(ordering: .relaxed) > 0 { return ["libraryRootChanging"] }  // B51: a moment, not a readiness item
             let switches = librarySwitchesStarted.load(ordering: .relaxed)
             // decided on this run's items as the acknowledgements are when it lands (a run on the readiness queue may
@@ -1921,7 +1935,7 @@ public final class Engine: @unchecked Sendable {
             return unsaved
         }) else { return }
         do {
-            try ProjectDocument.save(document, to: file)
+            try saveProject(document, to: file)
             savedShowLock.withLock { $0 = showLock }
             if saveFailureLogged != nil {
                 saveFailureLogged = nil
@@ -1950,6 +1964,17 @@ public final class Engine: @unchecked Sendable {
                     self?.saveUnsavedProject()
                 }
             }
+        }
+    }
+
+    /// The project save, its failure kept for readiness item `home` until a save works (B188).
+    private func saveProject(_ document: JSONValue, to file: URL) throws {
+        do {
+            try ProjectDocument.save(document, to: file)
+            projectSaveFailure.withLock { $0 = nil }
+        } catch {
+            projectSaveFailure.withLock { $0 = error.clientText }
+            throw error
         }
     }
 

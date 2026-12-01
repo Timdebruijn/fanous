@@ -619,17 +619,20 @@ log show --predicate 'subsystem == "org.fanous"' --last 1h
 | "the engine stopped while a layer or a mask decoded this library file", "the engine stopped twice while a layer or a mask decoded this library file" | The same for a file a layer was opening or decoding its first frames of (or a frame that had taken over a second, which logs "decode call not returning" first), or a still an image mask was decoding, when the engine last stopped. The first time it is opened once more (an open of the file whose first frames come through in between starts the count again; a stop in a frame that had taken over a second counts apart, `in` says which: `decode` or `long decode call`, and a playback of the file that decoded its first frames and has stopped without such a frame starts that count again); the second time in two starts in a row the Media screen lists it as unreadable with the same reason, a layer that selects it shows that reason as its error instead of playing it, and an image mask on it covers nothing (the readiness check lists the mask as "(unreadable)") |
 | "the engine stopped during this ingest job", "the engine stopped twice during this ingest job: failed; no file is moved or deleted for it" | The same for the ingest job of `source`: the first time it starts over, the second time it fails, "the engine stopped twice during this job"; failing moves or deletes no file. Remove the job and queue it again to try once more |
 | "the engine stopped before this ingest job put its original away", "the engine stopped before this ingest job was done and its output is missing" | The engine stopped after the job's result was in the library. The first: the job is done and the original is left where it was; move or delete it yourself (an upload's copy in `_incoming/` goes to the Trash when you **Remove** the job). The second: the result was removed since; the job fails and the source is left in place |
-| "autosave failed", "show mode state not saved" | The disk or the folder is not writable: the engine plays on and saves nothing; it tries the project again every 10 seconds, so it is saved once there is room again |
+| "autosave failed", "show mode state not saved" | The disk or the folder is not writable: the engine plays on and saves nothing; it tries the project again every 10 seconds, so it is saved once there is room again, and the readiness item **Project folder writable** fails until a save works again |
 | "OSC/MIDI command refused" | A show-control command from OSC did nothing; in practice `/fanous/show/mode 1` while readiness blocks. `command` is the message in its plain form, `code` and `reason` say why (`notReady` names the blocking readiness items). One line per command and code every 3 s at most; `repeats` counts the refusals in the 3 s after the previous line, so after a burst that stopped, the rest of its count comes with the next refusal, whenever that is, unless that command was taken from OSC or MIDI in between: then the next refusal logs at once and the old count is dropped |
 
 ## Disk full, or the folder not writable
 
-The readiness item checks the library's volume only; the project, the
-versions and the log live on the home volume. When that is full or
+The readiness item **Free disk > 10 %** checks the library's volume; the
+project, the versions, the cache and the log live on the home volume, which
+**Project folder writable** checks (under 1 GB free, the folder not writable,
+or the last save failed). When that volume is full or
 `~/Library/Application Support/Fanous` is not writable, the engine keeps
-playing but saves nothing and the UI does not say so: the log reads
-"autosave failed". Free space, or fix the folder's owner and permissions,
-then save a named version.
+playing, the log reads "autosave failed" and that item fails; the engine
+tries the project again every 10 seconds. Free space, or fix the folder's
+owner and permissions; the item passes after the next save that works. Then
+save a named version.
 
 ## Restart the engine
 

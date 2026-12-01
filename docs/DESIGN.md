@@ -5012,7 +5012,8 @@ with public APIs:
 
 **Readiness check** (runs on entering show mode, re-checked every 30 s, each
 item with a one-line fix): on AC power; thermal state nominal; free disk > 10
-%; memory headroom; all patched universes receiving; "Camera permission
+%; the project folder writable (`home`: the last project save and show-state
+write worked and its volume has 1 GB free, B188); memory headroom; all patched universes receiving; "Camera permission
 granted" and "Screen recording granted" (`camera` and `screen`, only for
 inputs a layer shows or a scene entry names, the screen warning while in use and granted; B73 steps 2b and 3,
 B122; §8.2.1) and "Microphone permission granted" (`microphone`, only while
