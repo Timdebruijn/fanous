@@ -517,6 +517,20 @@ struct UniverseSettingsEngineTests {
         #expect(ArtNetReceiver.replyAddress(for: "10.10.3.4", in: [Self.lo]) == ([127, 0, 0, 1], [0, 0, 0, 0, 0, 0]))
     }
 
+    /// Overlapping subnets: the longest mask answers in either getifaddrs order (a VPN on 10.0.0.0/8 next to the show
+    /// adapter on 10.10.0.0/16); a poller only the wider one holds gets that one; equal masks: the first.
+    @Test func theLongestMatchingMaskAnswers() {
+        let vpn = NetworkInterface(name: "utun4", address: "10.1.2.3", netmask: "255.0.0.0", mac: nil)
+        for table in [[vpn, Self.show], [Self.show, vpn]] {
+            #expect(ArtNetReceiver.replyAddress(for: "10.10.3.4", in: table) == ([10, 10, 0, 5], Self.show.mac!))
+            #expect(ArtNetReceiver.replyAddress(for: "10.99.0.1", in: table) == ([10, 1, 2, 3], [0, 0, 0, 0, 0, 0]))
+        }
+        var twin = Self.show
+        twin.address = "10.10.0.6"
+        #expect(ArtNetReceiver.replyAddress(for: "10.10.3.4", in: [Self.show, twin]).ip == [10, 10, 0, 5])
+        #expect(ArtNetReceiver.replyAddress(for: "10.10.3.4", in: [twin, Self.show]).ip == [10, 10, 0, 6])
+    }
+
     /// Over the wire with a real console's ArtPoll (QLC+, `Tests/Fixtures/captures/artnet/qlcplus-poll-000.bin`) from
     /// 127.0.0.1 and an injected table: with an interface whose subnet holds 127.0.0.1 (not flagged loopback) the reply
     /// names it and its MAC; without one, the first interface. The bytes differ from the reply before B166 (the first

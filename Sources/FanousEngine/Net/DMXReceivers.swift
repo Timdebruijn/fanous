@@ -89,12 +89,21 @@ public final class ArtNetReceiver: @unchecked Sendable {
         }
     }
 
-    /// The IP and MAC an ArtPollReply names (B166): the interface whose subnet holds the poller, so a desk that unicasts
-    /// to the nodes it found reaches the show adapter and not the Wi-Fi; otherwise the first non-loopback interface, as
+    /// The IP and MAC an ArtPollReply names (B166): the interface whose subnet holds the poller, the longest mask when
+    /// several do (a VPN's 10.0.0.0/8 next to a show adapter's 10.10.0.0/16; ties: the first), so a desk that unicasts to
+    /// the nodes it found reaches the show adapter and not the Wi-Fi; otherwise the first non-loopback interface, as
     /// before; 127.0.0.1 without one. The MAC is zero when the interface has none.
     static func replyAddress(for source: String, in interfaces: [NetworkInterface]) -> (ip: [UInt8], mac: [UInt8]) {
         let candidates = interfaces.filter { !$0.loopback }
-        let match = candidates.first { IPv4Subnet(address: $0.address, netmask: $0.netmask)?.contains(source) == true } ?? candidates.first
+        var match: NetworkInterface?
+        var longest: UInt32 = 0
+        for candidate in candidates {
+            guard let subnet = IPv4Subnet(address: candidate.address, netmask: candidate.netmask), subnet.contains(source),
+                match == nil || subnet.mask > longest  // a contiguous mask: the larger one is the longer prefix
+            else { continue }
+            (match, longest) = (candidate, subnet.mask)
+        }
+        match = match ?? candidates.first
         guard let match, let address = IPv4Subnet.parse(match.address) else { return ([127, 0, 0, 1], [0, 0, 0, 0, 0, 0]) }
         return (withUnsafeBytes(of: address.bigEndian) { Array($0) }, match.mac ?? [0, 0, 0, 0, 0, 0])
     }
