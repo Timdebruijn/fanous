@@ -10,6 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- Engine tests: no tick returns a ring slot the decode thread may write, over 5000 ticks of seeks and turns (B296, done by #453) (PR #N)
 - Web: svelte-check 4.7.8 → 4.7.9; TypeScript 7 still outside its peer range (B247) (PR #507)
 - Web: svelte 5.59.1 → 5.59.2, runtime fixes (stale derived after a disconnect, effect flushing) (PR #506)
 
