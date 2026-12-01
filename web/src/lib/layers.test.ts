@@ -109,6 +109,14 @@ describe('mediaLine and layerState', () => {
     const live = layer({ folder: 0, file: 21, kind: 'live', name: 'Display: Studio', error: '3/7 next.mov is not answering: the volume is slow or gone' });
     expect(mediaLine(live)).toMatchObject({ text: 'Display: Studio · Live · 1920×1080 · next: next.mov', tone: 'normal' });
     expect(layerState(live).chip).toBe('Not answering');
+    // B366 (#531): a selection that waited 2 s for a free open slot
+    const waiting = (over: Partial<LayerStatus>) => layer({ ...over, error: '3/7 next.mov is waiting: earlier files are not answering' });
+    expect(layerState(waiting({}))).toEqual({ dot: 'yellow', chip: 'Waiting', label: 'Selection 3/7 next.mov is waiting: earlier files are not answering; the layer keeps its picture' });
+    expect(mediaLine(waiting({})).text).toBe('2 / 5 · intro.mov · HEVC · 1080p25 · next: next.mov');
+    expect(mediaLine(waiting({ kind: 'still', name: 'logo.png' }))).toMatchObject({ text: '2 / 5 · logo.png · Still · 1920×1080 · next: next.mov', tone: 'normal' });
+    expect(layerState(waiting({ kind: 'still', name: 'logo.png' })).chip).toBe('Waiting');
+    expect(mediaLine(waiting({ kind: 'none', folder: 0, file: 0 }))).toMatchObject({ text: 'no media · next: next.mov', tone: 'faint' });
+    expect(layerState(waiting({ kind: 'none', folder: 0, file: 0 }))).toMatchObject({ dot: 'yellow', chip: 'Waiting' });
     const blank = layer({ kind: 'none', folder: 0, file: 0, error: '3/7 next.mov: no video track' });
     expect(layerState(blank)).toMatchObject({ dot: 'yellow', chip: 'Open failed' });
     expect(mediaLine(blank)).toMatchObject({ text: 'no media · next: next.mov', tone: 'faint' });

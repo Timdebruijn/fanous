@@ -230,13 +230,15 @@ function fpsText(fps: number): string {
 }
 
 /** B277: a selection that did not come, from the error the engine adds to the status of the picture the layer keeps
- * showing (`Playback.notCome`): "3/7 clip.mov is not answering: …" or "3/7 clip.mov: <why>". Null for any other error. */
-export function selectionError(layer: LayerStatus | undefined): { file: string; answering: boolean } | null {
+ * showing (`Playback.notCome`): "3/7 clip.mov is not answering: …", "3/7 clip.mov is waiting: …" (no free open slot,
+ * B366) or "3/7 clip.mov: <why>". Null for any other error. */
+export function selectionError(layer: LayerStatus | undefined): { file: string; chip: string } | null {
   const error = layer?.error ?? '';
-  const late = /^\d+\/\d+ (.+) is not answering: /.exec(error);
-  if (late) return { file: late[1]!, answering: true };
-  const failed = /^\d+\/\d+ (.+?): ./.exec(error);
-  return failed ? { file: failed[1]!, answering: false } : null;
+  for (const [shape, chip] of [[/^\d+\/\d+ (.+) is not answering: /, 'Not answering'], [/^\d+\/\d+ (.+) is waiting: /, 'Waiting'], [/^\d+\/\d+ (.+?): ./, 'Open failed']] as const) {
+    const match = shape.exec(error);
+    if (match) return { file: match[1]!, chip };
+  }
+  return null;
 }
 
 /**
@@ -273,7 +275,7 @@ export function layerState(layer: LayerStatus | undefined): { dot: DotTone; labe
   const late = selectionError(layer);
   // a missing number stays red: the selection after it did not come either
   if (layer?.kind === 'missing') return { dot: 'red', label: late ? `Media file is missing; selection ${layer.error}` : 'Media file is missing', chip: 'Missing file' };
-  if (late) return { dot: 'yellow', label: `Selection ${layer!.error}; the layer keeps its picture`, chip: late.answering ? 'Not answering' : 'Open failed' };
+  if (late) return { dot: 'yellow', label: `Selection ${layer!.error}; the layer keeps its picture`, chip: late.chip };
   if (!layer || layer.kind === 'none') return { dot: 'off', label: 'No media', chip: 'No media' };
   // Syphon: "not running" or "could not connect"
   if (layer.kind === 'live' && layer.error) return { dot: 'red', label: `Live input ${layer.error}`, chip: layer.error[0].toUpperCase() + layer.error.slice(1) };
