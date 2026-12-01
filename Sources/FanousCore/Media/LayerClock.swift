@@ -70,7 +70,10 @@ public struct LayerClock: Sendable, Equatable {
             return Int(lo)
         }
         switch mode {
-        case .freeze, .scrub, .timecode:
+        case .scrub:  // the position is the In point (DESIGN.md §6, channel 5): Out does not hold it when In moves down
+            position = lo
+            return frame(lo: Int(lo), hi: Int(hi))
+        case .freeze, .timecode:
             position = min(hi, max(lo, position))
             return frame(lo: Int(lo), hi: Int(hi))
         default:

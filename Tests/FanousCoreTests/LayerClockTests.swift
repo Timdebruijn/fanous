@@ -152,6 +152,21 @@ import Testing
         }
     }
 
+    // B506: Scrub shows the frame at the In point (DESIGN.md §6, channel 5). In moved down with Out above the position scrubs
+    // back (before: the clock clamped it into In…Out like Freeze and stayed), In moved up scrubs forward, and Out at or below
+    // In changes nothing
+    @Test func scrubShowsTheFrameAtTheInPoint() {
+        var clock = LayerClock()
+        clock.retrigger(mode: .scrub, inFrame: 50, outFrame: 99, frameCount: 100)
+        func scrub(_ inFrame: Int, out: Int = 99) -> Int? {
+            clock.advance(dt: 1.0 / 60, fps: 25, speed: 100, mode: .scrub, inFrame: inFrame, outFrame: out, frameCount: 100)
+        }
+        for inFrame in [50, 49, 40, 30, 31, 60, 0] { #expect(scrub(inFrame) == inFrame, "In at \(inFrame)") }
+        #expect(scrub(20, out: 10) == 20)
+        #expect(scrub(30, out: 30) == 30)
+        #expect(scrub(10, out: 99) == 10 && clock.position == 10)
+    }
+
     @Test func aDMXSpeedStepSlipsOnlyByTheDrift() {
         // a 16-bit speed fader one step off 100 % or 50 %: the clock drifts; the picture slips only where the drift says
         for (fps, hz, speed) in [(60.0, 60.0, 98.999), (25.0, 50.0, 49.9985)] {
