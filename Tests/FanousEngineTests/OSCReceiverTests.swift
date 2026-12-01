@@ -67,6 +67,27 @@ struct OSCReceiverTests {
         #expect(store.queue.sync { (receiver.held, receiver.ranEarly) } == (0, 1))
     }
 
+    /// B312: a bundle held noticeably (0.5 s: a sender whose clock runs half a second ahead) still waits for its time, and
+    /// the log says so, so a slow GO has a visible cause.
+    @Test func aNoticeablyDelayedBundleIsLogged() async throws {
+        let lines = HTTPSServerLogTests.Lines()
+        let logger = Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) }
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        let seen = Mutex<[Double]>([])
+        store.onCommand = { if case .cueGoto(let n) = $0 { seen.withLock { $0.append(n) } } }
+        let receiver = OSCReceiver(store: store, logger: logger, port: 0)
+        try receiver.start()
+        defer { receiver.stop() }
+        let port = try await listeningPort { receiver.boundUDPPort }
+        #expect(await waitUntil(every: .milliseconds(50)) {
+            sendUDP(OSCMessage("/fanous/cue/goto", [.int32(0)]).encoded(), to: port)
+            return seen.withLock { $0.contains(0) }
+        })
+        sendUDP(gotoBundle(5, ahead: 0.5), to: port)
+        #expect(await waitUntil(.seconds(5)) { seen.withLock { $0.contains(5) } })
+        #expect(lines.all.withLock { $0.contains { $0.contains("OSC bundle delayed by its timetag") } })
+    }
+
     /// B312: at most `heldLimit` future bundles wait at once; the ones over it run at once (counted), the held ones at
     /// their time, so a flood of future bundles holds a bounded number of closures.
     @Test func futureBundlesOverTheLimitRunAtOnce() async throws {

@@ -393,6 +393,7 @@ public final class OSCReceiver: @unchecked Sendable {
             if delay > 0.001 {
                 if delay <= horizon, held < heldLimit {
                     held += 1
+                    if delay > Self.noticeable { delayed(by: delay) }
                     store.queue.asyncAfter(deadline: .now() + delay) { [self] in
                         held -= 1
                         for element in bundle.elements { dispatch(element, from: source) }
@@ -408,13 +409,30 @@ public final class OSCReceiver: @unchecked Sendable {
     /// B312: a bundle timetag at most this many seconds ahead of the Mac's clock delays its contents; further ahead (a
     /// sender whose clock runs ahead: its GO must not wait for it) they run at once and are counted. At most `heldLimit`
     /// bundles wait at once (a flood of future bundles holds no more memory); over it they run at once too. Tests set
-    /// both before the receiver starts.
+    /// both before the receiver starts. `stop()` does not cancel held bundles: they run within `horizon` (1 s).
     var horizon: Double = 1
     var heldLimit = 256
-    /// DMX queue only: bundles waiting for their time, and those run early since the receiver was made.
+    /// A bundle held longer than this is counted and logged (once a minute): a sender whose clock runs 0.1 to 1 s ahead
+    /// delays its commands by that much, which the operator should see.
+    static let noticeable: Double = 0.1
+    /// DMX queue only: bundles waiting for their time, those run early, and those held longer than `noticeable`, since
+    /// the receiver was made.
     private(set) var held = 0
     private(set) var ranEarly = 0
+    private(set) var delayedLong = 0
     private var lastEarlyWarning: UInt64 = 0
+    private var lastDelayWarning: UInt64 = 0
+
+    private func delayed(by delay: Double) {
+        delayedLong += 1
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard lastDelayWarning == 0 || now - lastDelayWarning > 60_000_000_000 else { return }
+        lastDelayWarning = now
+        logger.warning(
+            "OSC bundle delayed by its timetag: the sender's clock may run ahead", metadata: [
+                "delay": "\(String(format: "%.3f", delay)) s", "total": "\(delayedLong)",
+            ])
+    }
 
     private func runEarly(ahead: Double) {
         ranEarly += 1
