@@ -11,7 +11,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 ## Unreleased
 
 - CI: a draft pull request runs no jobs; marking it ready starts its run. The one macOS runner stood queued behind
-  drafts while main's run waited (PR #NNN)
+  drafts while main's run waited (PR #559)
 - Engine: a layer whose file selection has not come keeps saying so through the shown clip's own errors, says when a selection waits for a free open, and reopens a live input it still shows when that comes back (B380, B366) (PR #531)
 - Web: a test pins that the client reconnects when the engine drops it instead of sending a snapshot; B304 struck as done by #480 (PR #534)
 - Docs: show-day checklist items that keep the output displays black while the engine restarts or after a crash, a troubleshooting section "An output shows the desktop" and a known limitation; B327 keeps the engine part (PR #544)
