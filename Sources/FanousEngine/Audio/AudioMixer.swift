@@ -50,8 +50,13 @@ public final class AudioMixer: @unchecked Sendable {
     private let control = DispatchQueue(label: "org.fanous.audio.control", qos: .utility)
     private var watchdog: DispatchSourceTimer?  // control queue only
     private var lastBusy = 0.0  // control queue only (host seconds)
-    /// Show mode keeps the device open: no first-sound latency during a show.
-    nonisolated(unsafe) public var keepRunning: (@Sendable () -> Bool)?
+    /// Show mode keeps the device open: no first-sound latency during a show. Read by the watchdog on the control queue
+    /// once a second, set from any thread.
+    public var keepRunning: (@Sendable () -> Bool)? {
+        get { keepRunningBox.withLock { $0 } }
+        set { keepRunningBox.withLock { $0 = newValue } }
+    }
+    private let keepRunningBox = Mutex<(@Sendable () -> Bool)?>(nil)
     /// The engine opened the output device, one second later: its name, the device and stream latency `start` read
     /// (B406), and which time the callbacks read the clocks at (`clockSource`), for the log. Control queue.
     nonisolated(unsafe) public var onOutputLatency: (@Sendable (_ device: String, _ millis: Double, _ clock: String) -> Void)?
