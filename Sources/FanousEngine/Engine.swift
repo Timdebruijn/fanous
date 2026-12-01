@@ -1050,7 +1050,7 @@ public final class Engine: @unchecked Sendable {
         switch command {
         case .cueGo: return "\(p)/cue/go"
         case .cueBack: return "\(p)/cue/back"
-        case .cueGoto(let n): return "\(p)/cue/goto \(n)"
+        case .cueGoto(let n): return "\(p)/cue/goto \(CueList.text(n))"
         case .showLock(let on): return "\(p)/show/lock \(on ? 1 : 0)"
         case .showMode(let on): return "\(p)/show/mode \(on ? 1 : 0)"
         case .timecodeEnable(let on): return "\(p)/timecode/enable \(on ? 1 : 0)"

@@ -104,7 +104,7 @@ version has ("no project version Doors").
 | `/fanous/keystone/{n}/{key}` | f or i | A Keystone parameter (`topLeftX` … `bottomLeftY`) |
 | `/fanous/cue/go`, `/fanous/cue/back` | none | The next or the previous cue |
 | `/fanous/cue/goto` | i or f | The cue with that number (2.5 works) |
-| `/fanous/cue/{number}/go` | none | That cue |
+| `/fanous/cue/{number}/go` | none | That cue; refused when no cue has it |
 | `/fanous/show/lock`, `/fanous/show/mode` | i | 1 locks or enters, 0 unlocks or leaves |
 | `/fanous/timecode/enable` | i | The timecode switch |
 | `/fanous/timecode/{key}` | f or i | A Timecode fixture parameter (`control`, `hours`, `minutes`, `seconds`, `frames`, `rate`, `source`); nothing reads it yet |
@@ -169,7 +169,8 @@ sequenceDiagram
 The host must be the sender's own IP address (a name fails), else
 `/fanous/error` comes back. A value goes out at most 20 times a second,
 always as its latest value, so a console fading a layer does not flood the
-controller; every cue go sends the cue addresses again. Values come in the
+controller; every cue go, back or go-to that is taken sends the cue
+addresses again (a refused one sends nothing). Values come in the
 units you send: a parameter as 0 to 1, so a fader can follow a layer and
 send the same value back. The readable addresses are in
 [OSC reference](reference/osc.md#reading-state-and-subscribing): every

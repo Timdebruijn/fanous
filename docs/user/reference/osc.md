@@ -49,7 +49,7 @@ show, and they are never refused by the show lock or show mode.
 | `/fanous/cue/go` | none | The next cue; refused while the last cue is current | operator |
 | `/fanous/cue/back` | none | The previous cue; refused while the first cue or none is current | operator |
 | `/fanous/cue/goto` | 1 number (`i f h d`, or `T`/`F`) | The cue with that number (decimals work); refused when no cue has it; a non-number is ignored | operator |
-| `/fanous/cue/{number}/go` | none | That cue | operator |
+| `/fanous/cue/{number}/go` | none | That cue; refused when no cue has it | operator |
 | `/fanous/show/lock` | 1 bool-like (`i` or `f` non-zero, `T`, `F`, or an impulse `I` for true; `h` and `d` are ignored) | Locks or unlocks | programmer, also while locked |
 | `/fanous/show/mode` | 1 bool-like | Enters or leaves show mode; entering is refused while readiness items block, with a warning in the engine log | operator |
 | `/fanous/timecode/enable` | 1 bool-like | The timecode switch | operator |
@@ -103,8 +103,9 @@ A confirmed subscription gets every change under its prefixes: changes are
 collected for 50 ms and sent together, latest value only, so an address
 goes out at most 20 times a second; at most 200 messages per subscription
 per 50 ms (the rest follow in the next ticks, so the first full sync of a
-large project spans several ticks). Every cue go, back or go-to from any
-source sends the `/fanous/cue` addresses again. A subscription lasts 60 s
+large project spans several ticks). Every cue go, back or go-to that is
+taken, from any source, sends the `/fanous/cue` addresses again (a refused
+one sends nothing). A subscription lasts 60 s
 and is renewed by `/fanous/subscribe` or `/fanous/ping`; at most 16 are
 confirmed at once and 64 pending.
 

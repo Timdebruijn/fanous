@@ -27,6 +27,15 @@ export function isRootSwitch(message: string): boolean {
 }
 
 /**
+ * A refusal that says nothing the screen does not show already (B324): GO at the last cue and Back at the first. The
+ * transport reads "Next: no further cue"; a banner would move it under the pointer, and pressing GO at the end would push
+ * real refusals out of Recent messages. A Go to a missing number keeps its banner.
+ */
+export function isQuietRefusal(command: string, code: string): boolean {
+  return code === 'notFound' && (command === 'cue.go' || command === 'cue.back');
+}
+
+/**
  * The next step for a command refusal code (engine `CommandError` codes), or '' for an unknown one. `message` is the
  * engine's text: a `notReady` for `libraryRootChanging` is the root switch (B239), not a failed readiness check.
  */

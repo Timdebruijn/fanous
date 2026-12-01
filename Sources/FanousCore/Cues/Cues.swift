@@ -54,7 +54,22 @@ public struct CueList: Codable, Equatable, Sendable {
 
     public mutating func remove(id: UUID) { cues.removeAll { $0.id == id } }
 
-    public func index(ofNumber number: Double) -> Int? { cues.firstIndex { $0.number == number } }
+    /// The cue with this number; else the one cue whose number is the same as a Float32, since an OSC `f` argument
+    /// arrives rounded (2.1 as 2.0999999046…, B324). Two such cues: neither.
+    public func index(ofNumber number: Double) -> Int? {
+        if let exact = cues.firstIndex(where: { $0.number == number }) { return exact }
+        let near = cues.indices.filter { Float(cues[$0].number) == Float(number) }
+        return near.count == 1 ? near[0] : nil
+    }
+
+    /// A cue number as the web UI's cue list prints it (`formatNumber`): up to three decimals, no trailing zeros.
+    public static func text(_ number: Double) -> String {
+        guard number.isFinite else { return "—" }
+        var text = String(format: "%.3f", number)
+        while text.hasSuffix("0") { text.removeLast() }
+        if text.hasSuffix(".") { text.removeLast() }
+        return text == "-0" ? "0" : text
+    }
 
     /// The cue a resume lands on (B284): that cue if it is still in the list, else the nearest one numbered before it,
     /// as `CueEngine.replace(list:)` falls back for a removed current cue; nil when there is none.

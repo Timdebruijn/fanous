@@ -53,9 +53,11 @@ public final class CueRunner: @unchecked Sendable {
         }
     }
 
-    /// GO, BACK and GOTO return false, and queue nothing, when they would fire nothing for certain (B324): past the last
-    /// cue, before the first, a number not in the list. That is known only while nothing waits on the cue queue (a list
-    /// edit, another GO, a timecode frame): then they are queued and answer true, as before.
+    /// GO, BACK and GOTO return false, and queue nothing, when they would fire nothing (B324): past the last cue, before
+    /// the first, a number not in the list. That is known only while nothing waits on the cue queue (a list edit, another
+    /// GO, a timecode frame): then they are queued and answer true, as before. The follow timer's ticks are not counted:
+    /// a follow only moves forward, so a refused GO is never wrong; a BACK at the first cue in the instant its follow is
+    /// due is refused, where the old code fired the first cue again (the follow ran first, then the BACK).
     @discardableResult public func go() -> Bool {
         guard fires({ ($0.currentIndex ?? -1) + 1 < $0.list.cues.count }) else { return false }
         enqueue { [self] in act { $0.go(at: CACurrentMediaTime(), shown: shown) } }

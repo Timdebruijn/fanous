@@ -84,6 +84,29 @@ import Testing
         #expect(list.cues.count == 2)
     }
 
+    /// B324: an OSC `f` argument arrives as Float32 (2.1 as 2.0999999046…): it finds the one cue that is the same as a
+    /// Float32; a double finds the cue by its exact number; two cues that are one Float32 match neither.
+    @Test func aFloat32CueNumberFindsItsCue() throws {
+        func goto(_ argument: OSCArgument) throws -> Double {
+            guard case .cueGoto(let number)? = OSCAddressMap.command(for: OSCMessage("/fanous/cue/goto", [argument])) else { throw CancellationError() }
+            return number
+        }
+        let list = CueList(cues: [Cue(number: 1), Cue(number: 2.1), Cue(number: 2.5)])
+        #expect(try goto(.float32(2.1)) != 2.1, "the premise: the float arrives rounded")
+        #expect(list.index(ofNumber: try goto(.float32(2.1))) == 1)
+        #expect(list.index(ofNumber: try goto(.float32(2.5))) == 2)
+        #expect(list.index(ofNumber: try goto(.double(2.1))) == 1)
+        #expect(list.index(ofNumber: try goto(.float32(2.2))) == nil)
+        let twins = CueList(cues: [Cue(number: 2.1), Cue(number: 2.10000001)])
+        #expect(Float(2.1) == Float(2.10000001), "the premise: one Float32")
+        #expect(twins.index(ofNumber: 2.10000001) == 1, "an exact number still finds its cue")
+        #expect(twins.index(ofNumber: try goto(.float32(2.1))) == nil, "ambiguous: neither")
+    }
+
+    @Test func cueNumbersReadAsTheCueListPrintsThem() {
+        #expect([3, 2.5, 2.125, 2.1, 1_234_567.5, 0.0004, -0.0].map(CueList.text) == ["3", "2.5", "2.125", "2.1", "1234567.5", "0", "0"])
+    }
+
     @Test func timecodeTriggerComparesInSecondsAcrossRates() {
         let cue = Cue(number: 1, timecodeTrigger: Timecode(hours: 0, minutes: 0, seconds: 10, frames: 0, rate: .fps25))
         func tc30(_ s: Int, _ f: Int) -> Timecode { Timecode(hours: 0, minutes: 0, seconds: s, frames: f, rate: .fps30) }

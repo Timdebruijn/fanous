@@ -164,7 +164,7 @@ public enum ShowCommands {
         })
         store.register(CommandSpec(name: "cue.goto", role: .operator, mutatesConfig: false, undoable: false, summary: "Fire the cue with this number; refused (notFound) when no cue has it.", argsType: "{ number: number }", unqueued: true) { _, args in
             guard let number = args["number"]?.double else { throw CommandError.invalidArgs("args: { number }") }
-            guard hooks.goto(number) else { throw CommandError("notFound", "no cue \(String(format: "%g", number))") }
+            guard hooks.goto(number) else { throw CommandError("notFound", "no cue \(CueList.text(number))") }
             return nil
         })
         store.register(

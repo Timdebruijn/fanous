@@ -1619,7 +1619,8 @@ struct ShowControlTests {
         func settled(at current: Double?) async -> Bool {
             await waitUntil { runner.status.withLock { $0.current == current && $0.count == 2 } && runner.waiting.load(ordering: .relaxed) == 0 }
         }
-        runner.replace(list: CueList(cues: [Cue(number: 1, fadeTime: 0), Cue(number: 2.5, fadeTime: 0)]))
+        let cues = [Cue(number: 1, fadeTime: 0), Cue(number: 2.5, fadeTime: 0)]
+        runner.replace(list: CueList(cues: cues))
         #expect(await settled(at: nil))
         #expect(run("cue.back") == CommandError("notFound", "no previous cue"), "nothing is current")
         #expect(run("cue.goto", ["number": 7]) == CommandError("notFound", "no cue 7"))
@@ -1631,6 +1632,11 @@ struct ShowControlTests {
         #expect(run("cue.back") == CommandError("notFound", "no previous cue"), "the first cue is current")
         #expect(run("cue.go") == nil)
         #expect(await settled(at: 2.5))
+        #expect(run("cue.goto", ["number": 1234567.5]) == CommandError("notFound", "no cue 1234567.5"))
+        // a cue added after the current last one: a GO right behind the list edit is taken, never refused
+        runner.replace(list: CueList(cues: cues + [Cue(number: 3, fadeTime: 0)]))
+        #expect(runner.go())
+        #expect(await waitUntil { runner.status.withLock { $0.current == 3 } })
     }
 
     /// B324: a refused OSC `/fanous/project/load` (here: no such version) logged a line per message, outside the
@@ -1645,6 +1651,7 @@ struct ShowControlTests {
         let warnings = lines.all.withLock { $0 }.filter { $0.contains("project") && $0.contains("Doors") }
         #expect(warnings == ["OSC/MIDI command refused code=notFound command=/fanous/project/load Doors reason=no project version Doors"])
         #expect(engine.refusedLive()["command"] == "/fanous/project/load Doors" && engine.refusedLive()["code"] == "notFound")
+        #expect(Engine.oscSpelling(.cueGoto(7)) == "/fanous/cue/goto 7" && Engine.oscSpelling(.cueGoto(2.5)) == "/fanous/cue/goto 2.5", "as the guide quotes it")
     }
 
     /// B210: the live document carries the last refused command for the OSC panel. A 40-message burst changes it once
