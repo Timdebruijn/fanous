@@ -98,7 +98,8 @@ public final class Engine: @unchecked Sendable {
         get { timecodeInputs.withLock { $0.mtc } }
         set { timecodeInputs.withLock { $0.mtc = newValue } }
     }
-    private let timecodeInputs = Mutex<(ltc: LTCInput?, mtc: MTCInput?)>((nil, nil))
+    /// `stopped`: set by `stop()` when it takes the inputs to stop them; no input is adopted after that (B360).
+    private let timecodeInputs = Mutex<(ltc: LTCInput?, mtc: MTCInput?, stopped: Bool)>((nil, nil, false))
     private var lastTimecodeSettings = ShowCommands.TimecodeSettings()
     /// Timecode set to LTC (the switch aside), for readiness off the control queue (B137).
     private let ltcInUse = Atomic<Bool>(false)
@@ -119,7 +120,8 @@ public final class Engine: @unchecked Sendable {
     private let readinessWaiting = Mutex<ReadinessContext?>(nil)
     /// The checks; a test replaces them with a probe that hangs.
     var readinessCheck: @Sendable (ReadinessContext, Set<String>) -> [ReadinessItem] = Readiness.check
-    private var readinessTimer: DispatchSourceTimer?
+    /// Swapped by Control (show mode on or off) and by the stopping thread (B357).
+    private let readinessTimer = Mutex<DispatchSourceTimer?>(nil)
     /// When show mode came back by itself at start (live `show.resumedAt`) and whether that was a kept-for-restart one
     /// rather than an unclean stop (live `show.resumedRestart`, B181); cleared when show mode is left.
     private let showResumed = Mutex<(at: Double, restart: Bool)?>(nil)
@@ -731,6 +733,7 @@ public final class Engine: @unchecked Sendable {
                     m["completionWaits"] = .number(Double(render.compositor.completionWaits.load(ordering: .relaxed)))
                     // frames a frozen output drew black for lack of a copy to hold, since start (B315)
                     m["freezeMisses"] = .number(Double(render.compositor.freezePool.misses.load(ordering: .relaxed)))
+                    m["drawablesMissed"] = .number(Double(render.compositor.missedDrawables.load(ordering: .relaxed)))  // display ticks that ran without a drawable (B275)
                     m["gpuErrors"] = .number(Double(render.compositor.gpuErrors.load(ordering: .relaxed)))  // the compositor's tick buffers that ended in error, booked a few ticks late (B99)
                 }
                 if let audio = self.render?.mixer?.statistics {
@@ -1168,7 +1171,7 @@ public final class Engine: @unchecked Sendable {
 
     func timecodeLive() -> JSONValue {  // internal for the B273 test
         let s = timecodeClock.current()
-        let (ltc, mtc) = timecodeInputs.withLock { $0 }
+        let (ltc, mtc) = timecodeInputs.withLock { ($0.ltc, $0.mtc) }
         let mtcStatus = mtc?.status.withLock { $0 }
         return [
             "state": .string(s.state.rawValue), "source": .string(s.source), "value": .string(s.state == .off ? "--:--:--:--" : s.timecode.description),
@@ -1335,12 +1338,23 @@ public final class Engine: @unchecked Sendable {
         case .off: break
         case .ltc:
             let input = LTCInput(clock: timecodeClock, channel: settings.channel, logger: logger) { [weak self] input in self?.reopenLTC(input) }
-            ltc = input
+            guard adopt(ltc: input) else { return }
             Task { _ = await input.start(device: settings.device) }
         case .mtc:
             let input = MTCInput(clock: timecodeClock, logger: logger)
-            mtc = input
+            guard adopt(mtc: input) else { return }
             input.start(source: settings.device)
+        }
+    }
+
+    /// B360: the new input becomes the running one, unless `stop()` has taken the inputs; then it is never started. One
+    /// that `stop()` takes between this and its start does not start either (a stopped input does not open).
+    private func adopt(ltc: LTCInput? = nil, mtc: MTCInput? = nil) -> Bool {
+        timecodeInputs.withLock { inputs in
+            guard !inputs.stopped else { return false }
+            if let ltc { inputs.ltc = ltc }
+            if let mtc { inputs.mtc = mtc }
+            return true
         }
     }
 
@@ -1594,17 +1608,22 @@ public final class Engine: @unchecked Sendable {
         ]
     }
 
-    private func startReadinessTimer() {
-        stopReadinessTimer()
-        readinessTimer = DispatchSource.repeating(every: 30, on: feedQueue) { [weak self] in
+    func startReadinessTimer() {  // internal for the B357 test
+        let timer = DispatchSource.repeating(every: 30, on: feedQueue) { [weak self] in
             self?.runReadiness()
             self?.showMode.touch()  // a long show still resumes after a crash or power loss (ShowModeState.maxAge)
         }
+        readinessTimer.withLock { running in
+            running?.cancel()
+            running = timer
+        }
     }
 
-    private func stopReadinessTimer() {
-        readinessTimer?.cancel()
-        readinessTimer = nil
+    func stopReadinessTimer() {
+        readinessTimer.withLock { running in
+            running?.cancel()
+            running = nil
+        }
     }
 
     /// After a canvas switch (B31): previews at the new aspect and rate, caps for new clients, display-mode checks.
@@ -2214,6 +2233,12 @@ public final class Engine: @unchecked Sendable {
         cues?.stop()
         feedQueue.sync {}
         let keepShow = showMode.stop(keepingState: restartPendingFile.map { ShowModeState.takeRestartMarker(at: $0) } ?? false)
+        // B360: under the lock `adopt` takes, so an `applyTimecodeSettings` running on Control meanwhile (not waited for)
+        // either hands its input over here or starts none
+        let (ltc, mtc) = timecodeInputs.withLock { inputs in
+            inputs.stopped = true
+            return (inputs.ltc, inputs.mtc)
+        }
         ltc?.stop()
         mtc?.stop()
         midi?.stop()
