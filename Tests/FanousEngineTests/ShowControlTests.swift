@@ -1656,8 +1656,9 @@ struct ShowControlTests {
         try withMap.set(["map": [["kind": "note", "channel": 1, "number": 60]]], at: "/midi")
         midi.projectChanged(withMap)  // sends the id correction to a global queue
         let refused = { @Sendable in lines.all.withLock { $0 }.contains { $0.hasPrefix("project change refused: the engine stopped") && $0.contains("/midi/map") } }
-        // the correction runs on a utility-QoS global queue: in two full suite runs it had not run within the default
-        // 10 s (never so when the suite ran alone). 60 s tells late from never; what is tested is the outcome, not how soon
+        // in two full suite runs the correction had neither been refused nor committed within the default 10 s (never so
+        // with the suite alone; late or never: not measured). What is tested is the outcome, not how soon, hence 60 s;
+        // `waitUntil` prints its margin line when it held after more than half of that
         #expect(await waitUntil(.seconds(60)) { refused() || store4.rev != 0 }, "the MIDI id correction never ran")
         #expect(store4.rev == 0, "the MIDI id correction committed after the stop")
     }
