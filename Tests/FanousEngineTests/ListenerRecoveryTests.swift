@@ -182,8 +182,10 @@ import Testing
     }
 
     /// A subscribed controller across a failure of the OSC UDP listener after it was ready: the old listener's flows,
-    /// the subscriber's among them, are cancelled; the new listener takes datagrams on the same port, and once the
-    /// controller sends again its feedback comes from the OSC port, on its new flow.
+    /// the subscriber's among them, are cancelled; its feedback goes on from a port of its own before it sends anything
+    /// (B352: the connection took the OSC listener's port and waited with EADDRINUSE, 19 of 20 runs got nothing); the
+    /// new listener takes datagrams on the same port, and once the controller sends again its feedback comes from the
+    /// OSC port, on its new flow.
     @Test func aSubscriberGetsFeedbackAgainAfterARecreate() async throws {
         let picked = try holdUDP()  // a free port, picked by the kernel
         close(picked.fd)
@@ -213,6 +215,10 @@ import Testing
         store.queue.sync { osc.udp.stateChanged(.failed(.posix(.ENETDOWN)), of: old) }
         #expect(await waitUntil { store.queue.sync { osc.flows.flows.isEmpty } }, "flows of the failed listener left")
         #expect(await waitUntil { osc.failure == nil && osc.udp.listener !== old && osc.boundUDPPort == port })
+        box.state.withLock { $0["/fanous/cue/current"] = [.float32(3)] }
+        let silent = try await offPool { Self.receive(p, timeout: 2) }
+        #expect(silent?.0.map(OSCFeedbackServerTests.Client.flatten) == [OSCMessage("/fanous/cue/current", [.float32(3)])], "no feedback before the controller sent again")
+        #expect(silent.map { $0.1 != port } == true)
 
         let (pong, from) = try await offPool { () -> (OSCPacket?, UInt16) in
             for _ in 0..<50 {
@@ -233,6 +239,41 @@ import Testing
         }
         #expect(change.0.map(OSCFeedbackServerTests.Client.flatten) == [OSCMessage("/fanous/cue/current", [.float32(2)])])
         #expect(change.1 == port, "feedback came from \(change.1), not from the OSC port \(port)")
+    }
+
+    /// The fixed feedback target (`settings.json`) that sent once and then only listens: after the listener's flows went
+    /// with its failure, it gets the next change without sending anything (B352: the connection of our own took the OSC
+    /// listener's port and waited with EADDRINUSE).
+    @Test func theFixedTargetGetsFeedbackAfterARecreateWithoutSending() async throws {
+        let picked = try holdUDP()
+        close(picked.fd)
+        let port = picked.port
+        let box = OSCFeedbackServerTests.StateBox()
+        box.state.withLock { $0 = ["/fanous/show/mode": [.int32(0)]] }
+        let target = try OSCFeedbackServerTests.Client()
+        defer { target.close() }
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        let feedback = OSCFeedbackServer(
+            fixed: OSCFeedbackTarget(host: "127.0.0.1", port: target.port), logger: testLogger, fixtures: { [:] }, engine: { box.state.withLock { $0 } })
+        let osc = OSCReceiver(store: store, logger: testLogger, port: port, feedback: feedback)
+        osc.udp.backoff = Self.fast
+        try osc.start()
+        feedback.start()
+        defer {
+            osc.stop()
+            feedback.stop()
+        }
+        _ = try await listeningPort { osc.boundUDPPort }
+        #expect(try await offPool { target.messages(for: 0.3) } == [OSCMessage("/fanous/show/mode", [.int32(0)])])
+        target.send(OSCMessage("/fanous/ping"), to: port)  // its flow is now its reply path
+        #expect(try await offPool { target.messages(for: 0.3).map(\.address) } == ["/fanous/pong"])
+        #expect(await waitUntil { store.queue.sync { !osc.flows.flows.isEmpty } })
+
+        let old = try #require(osc.udp.listener)
+        store.queue.sync { osc.udp.stateChanged(.failed(.posix(.ENETDOWN)), of: old) }
+        #expect(await waitUntil { store.queue.sync { osc.flows.flows.isEmpty } })
+        box.state.withLock { $0["/fanous/show/mode"] = [.int32(1)] }
+        #expect(try await offPool { target.messages(for: 0.3) } == [OSCMessage("/fanous/show/mode", [.int32(1)])])
     }
 
     /// The next datagram at `client` and the port it came from.
