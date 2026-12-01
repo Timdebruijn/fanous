@@ -63,6 +63,47 @@ import Testing
         #expect(Set((0..<4).compactMap { ring.peek($0)?.poolIndex } + [held.poolIndex]).count == 5, "pool indices are a permutation")
     }
 
+    /// B296: whatever the ticks do (play, seek, turn, a decoder behind or ahead), the frame a tick returns is either the
+    /// playback's own held frame or a slot between the ring's head and tail, which the decode thread's `slotForWriting`
+    /// cannot hand out until a later tick pops it. Before B386 a drain returned the freed slot it had just shown.
+    @Test func noTickReturnsASlotTheDecodeThreadMayWrite() async throws {
+        let directory = try tempDir("fanous-held-frame-tests")
+        let url = directory.appending(path: "clip.mov")
+        try await IngestQueueTests.writeSource(to: url, seconds: 2, audio: false)  // 20 frames
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let source = try await MovieSource.open(url: url, device: device, poolSize: 5)
+        let ring = FrameRing(capacity: 4)
+        let playback = LayerPlayback(key: MediaKey(folder: 1, file: 1), movie: source, decoder: LayerDecoder(source: source, ring: ring, logger: testLogger), ring: ring)
+        let n = playback.frameCount
+        var seed: UInt64 = 296
+        func random(_ bound: Int) -> Int {  // an LCG: the same ticks on every run
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int((seed >> 33) % UInt64(bound))
+        }
+        var index = 0
+        var direction = 1
+        var next = 0  // the decoder's next frame
+        for tick in 0..<5000 {
+            switch random(20) {
+            case 0: index = random(n); next = index  // a seek, with the request the tick makes
+            case 1: direction = -direction; next = index  // a turn
+            default: index = (index + direction + n) % n
+            }
+            for _ in 0..<random(3) {  // the decode thread's work between two ticks
+                guard let slot = ring.slotForWriting() else { break }
+                slot.clear()
+                slot.frameIndex = next
+                ring.commit()
+                next = (next + direction + n) % n
+            }
+            guard let frame = playback.frame(at: index, direction: direction) else { continue }
+            let inRing = (0..<ring.count).contains { ring.peek($0) === frame }
+            let isSlot = ring.slots.contains { $0 === frame }
+            #expect(inRing || !isSlot, "tick \(tick): returned slot \(frame.poolIndex) (frame \(frame.frameIndex)) is free for the decode thread")
+            if isSlot && !inRing { return }
+        }
+    }
+
     /// The real decoder on a HAP movie, whose frames are decoded in place into the pool texture of the slot's index: the
     /// freed slot decodes into the spare, nothing fails, and the picture after the seek arrives.
     @Test func aHAPLayerDecodesIntoTheSpareAfterASeek() async throws {
