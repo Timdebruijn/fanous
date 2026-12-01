@@ -182,6 +182,45 @@ import Testing
         }
     }
 
+    // Scrub shows the frame at the In point (DESIGN.md §6, channel 5). In moved down with Out above the position scrubs back
+    // (before: the clock clamped it into In…Out like Freeze and stayed), In moved up scrubs forward. Out at or below In goes
+    // through the single-frame branch, which set the In point before this fix too: kept as guards, unchanged by it.
+    // Switching into Scrub cuts to the In point (before: a running position stayed, like Freeze); leaving it, play goes on
+    // from there
+    @Test func scrubShowsTheFrameAtTheInPoint() {
+        var clock = LayerClock()
+        clock.retrigger(mode: .scrub, inFrame: 50, outFrame: 99, frameCount: 100)
+        func scrub(_ inFrame: Int, out: Int = 99) -> Int? {
+            clock.advance(dt: 1.0 / 60, fps: 25, speed: 100, mode: .scrub, inFrame: inFrame, outFrame: out, frameCount: 100)
+        }
+        for inFrame in [50, 49, 40, 30, 31, 60, 0] { #expect(scrub(inFrame) == inFrame, "In at \(inFrame)") }
+        #expect(scrub(20, out: 10) == 20)
+        #expect(scrub(30, out: 30) == 30)
+        #expect(scrub(10, out: 99) == 10 && clock.position == 10)
+        var play = LayerClock()
+        func advance(_ mode: PlayMode) -> Int? { play.advance(dt: 1.0 / 25, fps: 25, speed: 100, mode: mode, inFrame: 10, outFrame: 99, frameCount: 100) }
+        play.retrigger(mode: .loopForward, inFrame: 10, outFrame: 99, frameCount: 100)
+        for _ in 0..<20 { _ = advance(.loopForward) }
+        #expect(advance(.loopForward) == 30)  // the trigger tick shows 10, each tick after one frame more
+        #expect(advance(.scrub) == 10, "into Scrub: the In point's frame")
+        #expect(advance(.loopForward) == 11, "out of Scrub: play goes on from the In point")
+        // a once run that finished (held on its out frame) goes on from the In point too: Scrub clears the end
+        for _ in 0..<120 { _ = advance(.onceHold) }
+        #expect(play.finished && advance(.onceHold) == 99)
+        #expect(advance(.scrub) == 10)
+        #expect(!play.finished && advance(.loopForward) == 11, "out of Scrub after a finished once run")
+        // the same with In = Out during the scrub (the single-frame branch): a once-then-black run that finished goes on too
+        var black = LayerClock()
+        func step(_ mode: PlayMode, _ i: Int, _ o: Int) -> Int? {
+            black.advance(dt: 1.0 / 25, fps: 25, speed: 100, mode: mode, inFrame: i, outFrame: o, frameCount: 100)
+        }
+        black.retrigger(mode: .onceBlack, inFrame: 0, outFrame: 99, frameCount: 100)
+        for _ in 0..<120 { _ = step(.onceBlack, 0, 99) }
+        #expect(black.finished && step(.onceBlack, 0, 99) == nil)
+        #expect(step(.scrub, 20, 20) == 20 && !black.finished, "Scrub with In = Out clears the end")
+        #expect(step(.onceBlack, 20, 99) == 21, "out of Scrub: plays on from the In point, not black")
+    }
+
     @Test func aDMXSpeedStepSlipsOnlyByTheDrift() {
         // a 16-bit speed fader one step off 100 % or 50 %: the clock drifts; the picture slips only where the drift says
         for (fps, hz, speed) in [(60.0, 60.0, 98.999), (25.0, 50.0, 49.9985)] {
