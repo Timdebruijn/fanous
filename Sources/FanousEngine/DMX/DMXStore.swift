@@ -27,6 +27,25 @@ public struct UniverseInfo: Encodable, Sendable {
     public var ageSeconds: Double
     /// Two Art-Net senders: the first in control, the other standby (B306); Art-Net cannot rank them.
     public var conflict: Bool
+    /// B347: what the caps did on this universe since the engine started; absent when nothing.
+    public var limits: Limits? = nil
+
+    /// Packets of new sACN sources refused (16 per universe), sACN sources replaced by a higher priority, packets of a
+    /// third Art-Net sender ignored (a universe takes two): per kind the count since the engine started and the
+    /// seconds since the last one; a kind that never happened is absent.
+    public struct Limits: Encodable, Sendable, Equatable {
+        public var sourcesRefused: Count?, sourcesReplaced: Count?, sendersIgnored: Count?
+        public struct Count: Encodable, Sendable, Equatable {
+            public var count: Int
+            public var ageSeconds: Double
+        }
+    }
+}
+
+/// B347: packets of universes refused past the 256 held since the engine started, and the seconds since the last one.
+public struct UniversesRefusedInfo: Encodable, Sendable, Equatable {
+    public var packets: Int
+    public var ageSeconds: Double
 }
 
 public struct InternalValueInfo: Encodable, Sendable {
@@ -43,6 +62,8 @@ public struct LiveSnapshot: Encodable, Sendable {
     public var internalValues: [String: [InternalValueInfo]]
     /// Seconds until the UI values of a fixture are released, for fixtures whose console is being received (B27).
     public var uiExpiresIn: [String: Double]
+    /// B347: universes refused past the 256 held since the engine started; absent when none.
+    public var universesRefused: UniversesRefusedInfo? = nil
 }
 
 /// Owns the universe table and one resolver per fixture that exists, patched or not (DESIGN.md §6.6). Everything
@@ -778,7 +799,7 @@ public final class DMXStore: @unchecked Sendable {
     /// Only copies on the DMX queue (B285: formatting every parameter there held it about 1 ms at the limits); the
     /// specs, labels and strings are made on the caller's thread.
     func snapshot(at now: TimeInterval) -> LiveSnapshot {
-        let (statuses, copies) = queue.sync {
+        let (statuses, copies, universesRefused) = queue.sync {
             (
                 Set(table.knownUniverses + patch.universes).sorted().map { table.status(for: $0, at: now) },
                 resolvers.map { fixture, resolver in
@@ -787,14 +808,20 @@ public final class DMXStore: @unchecked Sendable {
                         // UI values mask the console (`masksConsole`) only with DMX coming in
                         uiLeft: resolver.hasDMX ? uiClock[fixture].map { max(0, Self.uiExpiry - $0.masked - (now - $0.tick)) } : nil
                     )
-                }
+                },
+                table.universesRefused
             )
         }
+        let age = { (at: TimeInterval) in ((now - at) * 1000).rounded() / 1000 }
         whileFormatting?()
         let universes = statuses.map { status in
             UniverseInfo(
                 id: status.universe.description, active: status.active, packets: status.packets, source: status.source,
-                ageSeconds: status.lastSeen > 0 ? ((now - status.lastSeen) * 1000).rounded() / 1000 : -1, conflict: status.conflict)
+                ageSeconds: status.lastSeen > 0 ? age(status.lastSeen) : -1, conflict: status.conflict,
+                limits: status.limits.map { l in
+                    let count = { (c: UniverseLimits.Count) in c.count > 0 ? UniverseInfo.Limits.Count(count: c.count, ageSeconds: age(c.at)) : nil }
+                    return UniverseInfo.Limits(sourcesRefused: count(l.sourcesRefused), sourcesReplaced: count(l.sourcesReplaced), sendersIgnored: count(l.sendersIgnored))
+                })
         }
         var fixtures: [String: [ResolvedParameterInfo]] = [:]
         var policies: [String: String] = [:]
@@ -813,7 +840,9 @@ public final class DMXStore: @unchecked Sendable {
             policies[name] = copy.policy.rawValue
             if let left = copy.uiLeft, copy.resolved.contains(where: { Self.isController($0.source) }) { uiExpiresIn[name] = left.rounded(.up) }
         }
-        return LiveSnapshot(universes: universes, fixtures: fixtures, policies: policies, internalValues: internalValues, uiExpiresIn: uiExpiresIn)
+        return LiveSnapshot(
+            universes: universes, fixtures: fixtures, policies: policies, internalValues: internalValues, uiExpiresIn: uiExpiresIn,
+            universesRefused: universesRefused.packets > 0 ? UniversesRefusedInfo(packets: universesRefused.packets, ageSeconds: age(universesRefused.at)) : nil)
     }
 
     /// Test hook: called once per snapshot, after the copy and before the formatting.

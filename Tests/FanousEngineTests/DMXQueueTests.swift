@@ -192,7 +192,8 @@ struct DMXQueueTests {
         }
 
         // the 0.5 s housekeeping tick (`UniverseTable.expire` and the rest of `DMXStore.tick`) with 32 universes held,
-        // one of them patched and fed by two sACN sources merged HTP (A 0.0.0 listening to sACN 1)
+        // one of them patched and fed by two sACN sources merged HTP (A 0.0.0 listening to sACN 1), and A 0.0.1 with an
+        // owner, a standby and a third sender whose ignored packets each tick adds to the universe's limits (B347)
         let store = DMXStore(patch: .standard(layers: 16, outputs: 1), logger: testLogger)
         var merged = UniverseSettings(for: UniverseID(.artnet, 0))
         merged.protocols = .sacn
@@ -207,18 +208,23 @@ struct DMXQueueTests {
                 if case .dmx(let dmx)? = try? ArtNet.parse(artnet(100, u)) { store.receive(artnet: dmx, from: "10.0.0.5", at: 1) }
                 u += 1
             }
+            guard case .dmx(let other)? = try? ArtNet.parse(artnet(50, 1)) else { return Double.nan }
+            store.receive(artnet: other, from: "10.0.0.8", at: 1)  // the standby
             store.tick(at: 1.5)
+            store.receive(artnet: other, from: "10.0.0.9", at: 1.9)  // a third: ignored
             store.tick(at: 2)
             return Double(MallocCounter.count {
                 var tick = 0
                 while tick < 20 {
+                    store.receive(artnet: other, from: "10.0.0.9", at: 2.1 + Double(tick) / 100)
                     store.tick(at: 2.1 + Double(tick) / 100)
                     tick += 1
                 }
             }) / 20
         }
-        print("DMX tick, 32 universes held, one patched with two sACN sources merged HTP: \(perTick) allocations per tick")
+        print("DMX tick, 32 universes held, one patched with two sACN sources merged HTP, one with an ignored third Art-Net sender: \(perTick) allocations per tick")
         #expect(store.snapshot(at: 2.4).universes.first { $0.id == "artnet:0.0.0" }?.source == "sACNView + sACNView (p100)")
+        #expect(store.snapshot(at: 2.4).universes.first { $0.id == "artnet:0.0.1" }?.limits?.sendersIgnored?.count == 21)
         if MaskTests.release { #expect(perTick == 0, "\(perTick) per tick") }
     }
 }

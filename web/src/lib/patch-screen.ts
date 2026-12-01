@@ -221,10 +221,60 @@ export const HOLD_LABELS: Record<UniverseSettingsDoc['holdOnLoss'], string> = { 
 export interface Health {
   tone: 'green' | 'yellow' | 'red';
   text: string;
+  /** the longer text for the pill's tooltip, when there is more than `text` */
+  title?: string;
+}
+
+/** B347: what the engine's caps did on a universe is shown for this long after the last time (the log's "DMX limits
+ * reached in the last minute" has the same window). */
+export const LIMIT_WINDOW = 60;
+
+/**
+ * B347: what the source limits did on the universe, the first of these: in the last `LIMIT_WINDOW` seconds an sACN
+ * source refused (a 17th at a priority not above the weakest of 16), an sACN source replaced (a higher one took the
+ * weakest one's place), or packets of a third Art-Net sender ignored (a universe takes two); else, only from
+ * `conflict`, never from a sender count, for as long as both send, two Art-Net senders, one in control and one
+ * standby (B306). A limit comes before the source text. `text` for the Universes panel, `short` for the status bar's
+ * pill, `title` the counts since the engine started or what to do. Null when none applies.
+ */
+export function universeLimit(info: UniverseInfo | undefined): { text: string; short: string; title: string } | null {
+  const l = info?.limits;
+  const recent = (c: { ageSeconds: number } | undefined) => !!c && c.ageSeconds <= LIMIT_WINDOW;
+  const kind = recent(l?.sourcesRefused) ? 0 : recent(l?.sourcesReplaced) ? 1 : recent(l?.sendersIgnored) ? 2 : -1;
+  if (!l || kind < 0) {
+    if (!info?.conflict) return null;
+    // the source text names them: "10.0.0.1 (10.0.0.2 standby)"
+    const names = /^(.+?) \((.+?) standby\)/.exec(info.source);
+    return {
+      text: names ? `two Art-Net senders: ${names[1]} in control, ${names[2]} standby` : 'two Art-Net senders: one in control, one standby',
+      short: '2 senders',
+      title: 'Art-Net has no priority: stop one console, send AcCancelMerge from the one that should be in control, or use sACN with priorities',
+    };
+  }
+  const ago = (c: { ageSeconds: number }) => `the last one ${Math.round(c.ageSeconds)} s ago`;
+  const counts = [
+    l.sourcesRefused && `${plural(l.sourcesRefused.count, 'packet')} of new sACN sources refused, ${ago(l.sourcesRefused)}`,
+    l.sourcesReplaced && `${plural(l.sourcesReplaced.count, 'sACN source')} replaced by a higher priority, ${ago(l.sourcesReplaced)}`,
+    l.sendersIgnored && `${plural(l.sendersIgnored.count, 'packet')} of a third Art-Net sender ignored, ${ago(l.sendersIgnored)}`,
+  ].filter(Boolean);
+  return {
+    text: ['sACN source refused', 'sACN source replaced', 'packets of a third Art-Net sender ignored'][kind]!,
+    short: ['refused', 'replaced', '3rd sender'][kind]!,
+    title: `sACN: 16 sources per universe; Art-Net: two senders per universe, packets of a third are ignored. Since the engine started: ${counts.join('; ')}`,
+  };
+}
+
+/** B347: "256-universe limit: N packets of unpatched universes refused …" while the last one is at most `LIMIT_WINDOW` old, else null. */
+export function universesRefusedText(refused: { packets: number; ageSeconds: number } | undefined): string | null {
+  if (!refused || refused.ageSeconds > LIMIT_WINDOW) return null;
+  return `256-universe limit: ${plural(refused.packets, 'packet')} of unpatched universes refused since the engine started, the last one ${Math.round(refused.ageSeconds)} s ago`;
 }
 
 /** active -> green, silent for at most the loss timeout or never seen -> yellow, lost after having received -> red (DESIGN §12: red = look now). */
 export function universeHealth(info: UniverseInfo | undefined, lossTimeout = 2.5): Health {
+  const limit = universeLimit(info);
+  // a lost universe stays red; otherwise the refusal is the news: a console refused looks like one that is silent
+  if (limit && !(info!.ageSeconds > lossTimeout && !info!.active)) return { tone: 'yellow', text: limit.text, title: limit.title };
   if (info?.active) return { tone: 'green', text: `${plural(info.packets, 'packet')} · ${info.source}` };
   if (!info || info.ageSeconds < 0) return { tone: 'yellow', text: 'never seen' };
   if (info.ageSeconds <= lossTimeout) return { tone: 'yellow', text: `${info.ageSeconds.toFixed(1)} s` };
@@ -707,7 +757,7 @@ export interface UniverseRow {
   /** the fixtures on it, "feeds A 0.0.0" (its pair), "heard, nothing patched" (a console sending to the wrong universe) or "not used" */
   text: string;
   tone: 'ok' | 'warn' | 'faint';
-  /** the pill as a word, without the live packet count: receiving, quiet, lost or never seen */
+  /** the pill as a word, without the live packet count: receiving, quiet, lost, never seen, or what a source limit did (B347) */
   state: string;
 }
 
@@ -753,7 +803,7 @@ export function universeRows(
       : { text: 'not used', tone: 'faint' };
     let health = universeHealth(info, settings.lossTimeout);
     if (on.length === 0 && health.tone === 'red') health = { tone: 'yellow', text: 'quiet' };
-    const state = health.tone === 'green' ? 'receiving' : health.tone === 'red' ? 'lost' : health.text === 'never seen' ? 'never seen' : 'quiet';
+    const state = health.title ? health.text : health.tone === 'green' ? 'receiving' : health.tone === 'red' ? 'lost' : health.text === 'never seen' ? 'never seen' : 'quiet';
     return { id, settings, health, line, ...what, state };
   });
 }
