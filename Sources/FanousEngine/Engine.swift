@@ -581,7 +581,7 @@ public final class Engine: @unchecked Sendable {
                     streamer.freezePool = pool
                     return streamer
                 },
-                shape: { [weak self] target in self?.previewShape(target) })
+                shape: { [weak self] target in self?.previewShape(target) }, logger: logger)
             preview.canvasTexture = { [unowned compositor = render.compositor] id in compositor.tickCanvas(id) }
             // live layer thumbnails (B29): an atlas pass every 250 ms while a `thumbs` subscriber or a CITP layer stream wants them
             // (optional: without it `thumbs` is refused with noPreview and the engine runs on)
