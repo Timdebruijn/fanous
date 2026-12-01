@@ -363,7 +363,7 @@ public struct ReadinessContext: Sendable {
     public var artnetError: String?
     /// The same for the OSC listeners, UDP and TCP 8000 (B272).
     public var oscError: String?
-    /// Why the sACN port could not be bound at start; nil when sACN runs.
+    /// Why the sACN port is not bound (UDP 5568 held exclusively; bound again by itself, B355); nil when sACN listens.
     public var sacnError: String?
     /// B281: the project did not come from `project.json` at start, and what runs instead.
     public var projectProblem: String?
@@ -435,8 +435,8 @@ public enum Readiness {
             "artnetport", "Art-Net port 6454 available", context.artnetError == nil, context.artnetError.map { "not listening: \($0)" } ?? "listening",
             "Quit a program that holds UDP 6454 (sudo lsof -nP -iUDP:6454), or check the network: the engine listens again by itself within 5 s", failing: .warn)
         add(
-            "sacnport", "sACN port 5568 available", context.sacnError == nil, context.sacnError.map { "in use, running without sACN: \($0)" } ?? "listening",
-            "Quit the program that holds UDP 5568 (sudo lsof -nP -iUDP:5568), then Engine › Restart Engine", failing: .warn)
+            "sacnport", "sACN port 5568 available", context.sacnError == nil, context.sacnError.map { "not listening: \($0)" } ?? "listening",
+            "Quit a program that holds UDP 5568 (sudo lsof -nP -iUDP:5568): the engine listens again by itself within 5 s", failing: .warn)
         add(
             "oscport", "OSC port 8000 available", context.oscError == nil, context.oscError.map { "not listening: \($0)" } ?? "listening",
             "Quit a program that holds port 8000 (sudo lsof -nP -i:8000), or check the network: the engine listens again by itself within 5 s", failing: .warn)

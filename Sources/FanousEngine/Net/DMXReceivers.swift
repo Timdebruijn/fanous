@@ -92,7 +92,9 @@ public final class ArtNetReceiver: @unchecked Sendable {
 /// Changing a universe adds or drops only its own memberships; the socket is never rebound. Memberships are re-asserted
 /// on every path change and every 5 s, so an adapter that is replugged (the kernel drops its memberships) or comes up
 /// later is joined again (B28). SO_REUSEPORT lets another receiver (sACNView, a second Fanous) bind the port too: both
-/// get multicast, but unicast goes to only one of them, the later one.
+/// get multicast, but unicast goes to only one of them, the later one. A program that holds the port exclusively fails
+/// the bind: the receiver keeps why (`failure`, readiness) and binds again after 1, 2, 4, then every 5 s, as
+/// `RecoveringListener` does for the `NWListener`s (B355).
 public final class SACNReceiver: @unchecked Sendable {
     private let store: DMXStore
     private let logger: Logger
@@ -114,6 +116,14 @@ public final class SACNReceiver: @unchecked Sendable {
     private var placeholder = false
     private let monitor = NWPathMonitor()
     static let reassertInterval: TimeInterval = 5
+    /// Seconds before bind attempt n (from 0), as `RecoveringListener.backoff`: 1, 2, 4, then every 5 s. Tests set it
+    /// before `start`.
+    var backoff = (first: 1.0, max: 5.0)
+    private let problem = Mutex<String?>(nil)
+    /// DMX queue only.
+    private var attempts = 0
+    private var retry: DispatchWorkItem?
+    private var stopped = false
 
     public init(store: DMXStore, logger: Logger, port: UInt16 = SACN.port) {
         self.store = store
@@ -122,39 +132,74 @@ public final class SACNReceiver: @unchecked Sendable {
     }
 
     /// Binds the port (shared with other receivers, SO_REUSEPORT) and joins `groups` (interface → universes); returns
-    /// the port bound, which differs only for port 0 (tests only: the kernel picks one).
+    /// the port bound, which differs only for port 0 (tests only: the kernel picks one), or nil when the bind failed
+    /// and is tried again (`failure`).
     @discardableResult
-    public func start(groups: [String: [Int]]) throws -> UInt16 {
-        // 32 universes at 44 Hz while the DMX queue is busy for a moment: 4 MB holds several seconds of packets
-        let fd = try UDPSend.bound(port: port, address: INADDR_ANY, receiveBuffer: 4 << 20)
-        let port = UDPSend.localPort(fd) ?? port
-        let reader = DispatchSource.makeReadSource(fileDescriptor: fd, queue: store.queue)
-        reader.setEventHandler { [weak self] in self?.read() }
-        reader.setCancelHandler { close(fd) }
+    public func start(groups: [String: [Int]]) -> UInt16? {
         let timer = DispatchSource.makeTimerSource(queue: store.queue)
         timer.schedule(deadline: .now() + Self.reassertInterval, repeating: Self.reassertInterval)
         timer.setEventHandler { [weak self] in self?.apply() }
-        store.queue.sync {
-            self.fd = fd
-            self.reader = reader
-            self.timer = timer
-        }
-        reader.resume()
         timer.resume()
         monitor.pathUpdateHandler = { [weak self] _ in self?.apply() }
         monitor.start(queue: store.queue)
+        return store.queue.sync {
+            self.timer = timer
+            want(groups)
+            return open()
+        }
+    }
+
+    /// Why the port is not bound ("…, trying again"), for readiness; nil while it is.
+    public var failure: String? { problem.withLock { $0 } }
+
+    /// On the DMX queue: binds the port and reads it, or keeps why it failed and tries again after the backoff. One log
+    /// line per change of outcome, not one per attempt.
+    private func open() -> UInt16? {
+        retry = nil
+        guard !stopped else { return nil }
+        let fd: Int32
+        do {
+            // 32 universes at 44 Hz while the DMX queue is busy for a moment: 4 MB holds several seconds of packets
+            fd = try UDPSend.bound(port: port, address: INADDR_ANY, receiveBuffer: 4 << 20)
+        } catch {
+            let reason = (error as? POSIXError).map { String(cString: strerror($0.code.rawValue)) } ?? "\(error)"
+            let text = "\(reason), trying again"
+            if problem.withLock({ $0 }) != text {
+                logger.error("sACN port in use; trying again", metadata: ["port": "\(port)", "error": "\(reason)", "retry": "\(String(format: "every %g s at most", backoff.max))"])
+            }
+            problem.withLock { $0 = text }
+            let item = DispatchWorkItem { [weak self] in _ = self?.open() }
+            retry = item
+            store.queue.asyncAfter(deadline: .now() + min(backoff.first * pow(2, Double(attempts)), backoff.max), execute: item)
+            attempts = min(attempts + 1, 30)
+            return nil
+        }
+        attempts = 0
+        problem.withLock { $0 = nil }
+        let reader = DispatchSource.makeReadSource(fileDescriptor: fd, queue: store.queue)
+        reader.setEventHandler { [weak self] in self?.read() }
+        reader.setCancelHandler { close(fd) }
+        self.fd = fd
+        self.reader = reader
+        reader.resume()
+        let port = UDPSend.localPort(fd) ?? port
         logger.info("sACN listening", metadata: ["port": "\(port)"])
-        update(groups: groups)
+        joined = []  // a new socket has no memberships
+        apply()
         return port
     }
 
     /// Patch or universe settings changed. Without sACN universes, universe 1 is joined on any interface (as before B28).
     public func update(groups: [String: [Int]]) {
         store.queue.async { [self] in
-            placeholder = groups.isEmpty
-            wanted = placeholder ? [UniverseSettings.anyInterface: [1]] : groups
+            want(groups)
             apply()
         }
+    }
+
+    private func want(_ groups: [String: [Int]]) {
+        placeholder = groups.isEmpty
+        wanted = placeholder ? [UniverseSettings.anyInterface: [1]] : groups
     }
 
     /// Interfaces whose universes are not joined, for readiness: a named interface, "any" (no multicast interface at
@@ -250,6 +295,8 @@ public final class SACNReceiver: @unchecked Sendable {
     public func stop() {
         monitor.cancel()
         store.queue.async { [self] in
+            stopped = true
+            retry?.cancel()
             timer?.cancel()
             reader?.cancel()  // closes the socket, which drops its memberships
             fd = -1
