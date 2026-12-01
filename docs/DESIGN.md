@@ -2494,8 +2494,12 @@ applied entirely on the GPU in the final output pass" is satisfied.
 - `OutputCoordinator` binds project outputs to displays by UUID, owns one
   window per display, drives the compositor from the clock-master display and
   presents the other displays from the latest completed canvas on their own
-  threads; drivers join on stop so the compositor never ticks twice. Without
-  a bound output the compositor runs headless. `DisplayManager` enumerates
+  threads; drivers join on stop (at most 1 s). A driver that did not join may
+  still be in a tick when the next one starts, so the tick admits one thread
+  at a time with a compare-exchange that never waits: a later driver's ticks
+  are skipped and counted while the stray is in one, and a late tick whose
+  target is a whole interval or more behind the last one is skipped too (B276).
+  Without a bound output the compositor runs headless. `DisplayManager` enumerates
   displays with `CGDisplayCreateUUIDFromDisplayID` and debounces
   reconfiguration callbacks (300 ms).
 - Commands `output.add/remove/set` (JSON-pointer edits validated as a whole),
