@@ -52,15 +52,16 @@ public final class IngestAPI: @unchecked Sendable {
         return jobs.contains { $0.source.resolvingSymlinksInPath().path == path }
     }
 
-    /// How `removeUnheldUploads` takes a file away: to the Trash, so a file that was not the engine's can be put back.
-    /// A test replaces it, so it never touches the real Trash.
+    /// How the engine takes a file in `_incoming` away: to the Trash (the volume's own), so a file that was not the engine's
+    /// can be put back. A test replaces it, so it never touches the real Trash.
     var discard: @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
 
     /// B158: moves to the Trash every regular file in `_incoming` (the engine's own folder) that no listed ingest job
     /// holds as its source: in practice an upload the process exited during (a stop, a crash, a power cut; the
     /// connection's own cleanup never ran), one that finished just before its job was queued, or a cancelled job's copy
     /// after the job left the list. Call before the server listens, so no upload is being written. Does nothing when the
-    /// queue did not load cleanly (its list is not the saved one), and skips hidden names (`.DS_Store`). A file the Trash
+    /// queue did not load cleanly (its list is not the saved one, or a set-aside queue is still there), and skips hidden
+    /// names (`.DS_Store`). A file the Trash
     /// refuses (a volume without one) stays, with a warning.
     public func removeUnheldUploads() {
         let directory = library.incomingDirectory
@@ -75,7 +76,7 @@ public final class IngestAPI: @unchecked Sendable {
                 try discard(file)
                 logger.notice("moved a file in _incoming that no ingest job held to the Trash", metadata: ["file": "\(file.lastPathComponent)"])
             } catch {
-                logger.warning("kept a file in _incoming that no ingest job held: it cannot go to the Trash", metadata: ["file": "\(file.lastPathComponent)", "error": "\(error)"])
+                logger.warning("kept a file in _incoming that no ingest job held: it cannot go to the Trash; delete it by hand if it is not needed", metadata: ["file": "\(file.lastPathComponent)", "error": "\(error)"])
             }
         }
     }

@@ -96,32 +96,47 @@ public final class IngestQueue: @unchecked Sendable {
     private let state = Mutex(State())
     private let wake = DispatchSemaphore(value: 0)
     private let exited = DispatchSemaphore(value: 0)
-    /// B158: the job list is the one saved: the file was read and decoded, or there was none. False after a read error or
-    /// an undecodable file (the queue then starts empty), so nothing may conclude from the list that a file is no job's.
+    /// B158: the job list is the one saved: the file was read and decoded, or there was none, and no earlier queue was set
+    /// aside as `<file>.corrupt`. False after a read error or an undecodable file (the queue then starts empty), and at
+    /// every start after that until someone moves the `.corrupt` file away, so nothing may conclude from the list that a
+    /// file is no job's.
     public let loadedCleanly: Bool
+    /// A queue file that could not be read or decoded and could not be set aside either: never saved over (B158).
+    private let savesBlocked: Bool
 
     /// Loads the queue persisted at `persistenceURL` (if any); every later change is saved there.
     public init(persistenceURL: URL, logger: Logger = Logger(label: "fanous.ingest")) {
         url = persistenceURL
         self.logger = logger
         var jobs: [IngestJob] = []
-        var clean = true
+        let corrupt = persistenceURL.appendingPathExtension("corrupt")
+        var clean = !FileManager.default.fileExists(atPath: corrupt.path)
+        var blocked = false
+        // the jobs of a file that cannot be read or decoded are unknown: it goes aside (kept, and the next starts stay
+        // unclean while it is there), and where that fails it is never saved over
+        let setAside = { (problem: String, error: Error) in
+            clean = false
+            logger.error("ingest queue file \(problem), starting empty", metadata: ["file": "\(persistenceURL.path)", "error": "\(error)"])
+            do {
+                try FileManager.default.moveItem(at: persistenceURL, to: corrupt)
+            } catch let moveError {
+                blocked = true
+                logger.error("ingest queue file cannot be set aside: the queue is not saved until the engine restarts", metadata: ["file": "\(persistenceURL.path)", "error": "\(moveError)"])
+            }
+        }
         do {
             let data = try Data(contentsOf: persistenceURL)
-            do {
-                jobs = try Self.decoder.decode([IngestJob].self, from: data)
-            } catch {
-                clean = false
-                logger.error("ingest queue file unreadable, starting empty", metadata: ["file": "\(persistenceURL.path)", "error": "\(error)"])
-                try? FileManager.default.moveItem(at: persistenceURL, to: persistenceURL.appendingPathExtension("corrupt"))
-            }
+            do { jobs = try Self.decoder.decode([IngestJob].self, from: data) } catch let decodeError { setAside("unreadable", decodeError) }
         } catch CocoaError.fileReadNoSuchFile {
-            // no queue saved yet: clean and empty
-        } catch {
-            clean = false
-            logger.error("ingest queue file cannot be read, starting empty", metadata: ["file": "\(persistenceURL.path)", "error": "\(error)"])
+            // no queue saved yet: clean and empty, unless a set-aside one is still there
+        } catch let readError {
+            setAside("cannot be read", readError)
+        }
+        if clean == false, FileManager.default.fileExists(atPath: corrupt.path) {
+            logger.warning("an ingest queue was set aside: move it away once its jobs are dealt with", metadata: ["file": "\(corrupt.path)"])
         }
         loadedCleanly = clean
+        savesBlocked = blocked
         var changed = false
         for index in jobs.indices {
             if case .running = jobs[index].state {
@@ -444,6 +459,10 @@ public final class IngestQueue: @unchecked Sendable {
     /// False (logged) when the file could not be written.
     @discardableResult
     private func save(_ jobs: [IngestJob]) -> Bool {
+        guard !savesBlocked else {
+            logger.error("ingest queue not saved: its file could not be read or set aside", metadata: ["file": "\(url.path)"])
+            return false
+        }
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Self.encoder.encode(jobs).write(to: url, options: .atomic)
