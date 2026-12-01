@@ -271,6 +271,7 @@ public final class OutputCoordinator {
         }
 
         var statuses: [OutputStatus] = []
+        var started = false  // a driver that ticks the compositor starts in this rebind
         for (displayID, ids) in binding.byDisplay {
             guard let display = displays.first(where: { $0.id == displayID }) else { continue }
             let window: OutputWindow
@@ -319,6 +320,7 @@ public final class OutputCoordinator {
                 if masterDriver == nil {
                     masterDriver = DrawableLoopDriver(layer: window.metalLayer, fps: fps, compositor: compositor)
                     masterDisplay = displayID
+                    started = true
                     logger.info("clock master", metadata: ["display": "\(display.name)"])
                 }
                 bound[displayID] = Bound(window: window, display: display, set: set, secondary: nil)
@@ -338,7 +340,13 @@ public final class OutputCoordinator {
         if masterDriver == nil, headless == nil {
             compositor.outputSet = nil
             headless = HeadlessDriver(fps: fps, compositor: compositor)
+            started = true
             logger.info(newMaster == nil ? "no bound output: headless compositor" : "the master display has no screen yet: headless compositor")
+        }
+        // B276: the compositor lets one thread tick at a time, so the new driver's ticks are skipped while a stray is in one
+        strays.removeAll { $0() }
+        if started, !strays.isEmpty {
+            logger.warning("a render thread that did not stop may still tick: the new one skips its ticks while it does", metadata: ["strays": "\(strays.count)"])
         }
         for id in binding.lost {
             let config = outputs.first { $0.id == id }
