@@ -329,7 +329,7 @@ public final class LibraryIndex: @unchecked Sendable {
         }
 
         /// A marker of the hang kind on the same file, from the same index (B440: a decode call of the layer that runs long
-        /// after the open's marker went), with the hang count: every long call of one run carries the same value.
+        /// after the open's marker went), with the file's hang count at that moment.
         public func again() -> DecodeMarker? { index.beginDecoding(url, hang: true) }
 
         /// B440: a playback of the file decoded its first frames and stopped with no long call: the hang count is used up.
