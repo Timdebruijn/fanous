@@ -297,7 +297,10 @@ import Testing
         defer { f.server.stop() }
         let wentAt = Mutex<ContinuousClock.Instant?>(nil)
         var hooks = ShowCommands.Hooks.noop
-        hooks.go = { wentAt.withLock { $0 = .now } }
+        hooks.go = {
+            wentAt.withLock { $0 = .now }
+            return true
+        }
         hooks.showMode = { on in
             if on { Thread.sleep(forTimeInterval: 2) }
             return on ? ["outputs"] : []

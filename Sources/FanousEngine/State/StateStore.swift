@@ -33,8 +33,9 @@ public struct CommandSpec: Sendable {
     /// could still refuse.
     public var prepare: (@Sendable (JSONValue) throws -> JSONValue)?
     /// B286: `executeUnqueued` runs it on the caller's thread without the control queue: for a command that neither reads
-    /// nor changes the project and is refused by nothing but its role (`cue.go`, `cue.back`, `cue.goto`: OSC and MIDI fire
-    /// them, and a GO must not wait behind a welcome or a project change). Needs `mutatesConfig` false.
+    /// nor changes the project and is refused by nothing but its role, and by its own handler (`cue.go`, `cue.back`,
+    /// `cue.goto`: `notFound` for a cue action that would fire nothing, B324; OSC and MIDI fire them, and a GO must not
+    /// wait behind a welcome or a project change). Needs `mutatesConfig` false.
     public var unqueued = false
     public var run: @Sendable (inout JSONValue, JSONValue) throws -> JSONValue?
 }

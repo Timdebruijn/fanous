@@ -93,11 +93,11 @@ export interface CommandArgs {
   'capture.renumber': { file: number; to: number };
   /** Add a cue: { number, name, fade?, values?: [{fixture, parameter, raw, fade?}], trigger?: "hh:mm:ss:ff@rate", follow? }. Role: programmer, refused under show lock, undoable. */
   'cue.add': { number: number; name: string; fade?: number; values?: { fixture: string; parameter: string; raw: number; fade?: number }[]; trigger?: string | null; follow?: number | null };
-  /** Fire the previous cue. Role: operator. */
+  /** Fire the previous cue; refused (notFound) while the first one or none is current. Role: operator. */
   'cue.back': Record<string, never>;
-  /** Fire the next cue. Role: operator. */
+  /** Fire the next cue; refused (notFound) while the last one is current. Role: operator. */
   'cue.go': Record<string, never>;
-  /** Fire the cue with this number. Role: operator. */
+  /** Fire the cue with this number; refused (notFound) when no cue has it. Role: operator. */
   'cue.goto': { number: number };
   /** Remove a cue by id. Role: programmer, refused under show lock, undoable. */
   'cue.remove': { id: string };

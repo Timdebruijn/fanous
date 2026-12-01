@@ -226,8 +226,8 @@ while the show is locked. A fixture is written `Layer n`, `Master`,
 | `cue.add` | `number, name, fade?, values?, trigger?, follow?` | Adds a cue and returns its id. A value is `{fixture, parameter, raw, fade?}` with `parameter` an OSC key and `raw` 0 to the parameter's maximum; `fade` and `follow` are seconds; the trigger is `hh:mm:ss:ff@rate`, each field one or two digits without a sign, `:` before the frames (also at drop frame) and nothing after the rate, with the rate written `24`, `25`, `29.97df`, `29.97ndf` or `30` (`29.97 DF` and `29.97 NDF` work too; case and spaces in the rate do not matter), 25 without `@rate`. Without `number` the cue is number 0. A trigger in another form ("trigger is hh:mm:ss:ff@rate, …"), a trigger field out of range (hours over 23, minutes or seconds over 59, frames at or above the rate, a 29.97df frame number that drop frame skips) or a number in use (0 included) fails with `invalidArgs` | programmer | refused | yes |
 | `cue.set` | `id, cue` | Replaces a cue by id; `cue` is the stored shape `{id, number, name, fade, values, trigger, follow}`, checked like `cue.add` | programmer | refused | yes |
 | `cue.remove` | `id` | Removes a cue and releases what it held | programmer | refused | yes |
-| `cue.go`, `cue.back` | none | The next or previous cue | operator | allowed | no |
-| `cue.goto` | `number` | That cue | operator | allowed | no |
+| `cue.go`, `cue.back` | none | The next or previous cue; `notFound` ("no next cue", "no previous cue") while the last cue (for `cue.back` the first, or none) is current | operator | allowed | no |
+| `cue.goto` | `number` | That cue; `notFound` ("no cue 7") when no cue has the number | operator | allowed | no |
 | `fixture.set` | `fixture, parameter, raw` | Sets a parameter from the UI | programmer | refused | no |
 | `fixture.release` | `fixture?` | Drops the UI and MIDI values of one fixture, or all | programmer | allowed | no |
 | `fixture.keep` | `fixture` | Restarts the 10-minute expiry of a fixture's UI values | programmer | refused | no |

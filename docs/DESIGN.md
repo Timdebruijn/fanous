@@ -5122,7 +5122,7 @@ diffs the map against what each was last sent on a 50 ms tick: per address at
 most 20 messages/s, latest wins, at most 200 messages per subscriber per tick
 (rotating). The tick runs only while a confirmed subscriber or a fixed target
 with a prefix under `/fanous` exists, and only after `Engine.start` finished.
-Every cue go invalidates `/fanous/cue` so it is re-sent unchanged. Output is OSC
+Every cue go, back or go-to that is taken invalidates `/fanous/cue` so it is re-sent unchanged (a refused one sends nothing, B324). Output is OSC
 bundles with timetag 1 (a real timestamp would be delayed by a receiver whose
 clock runs behind) packed under 1 200 bytes. A subscriber whose port is its
 source port, and the fixed target once it sends from that port, are answered on
