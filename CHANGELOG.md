@@ -14,7 +14,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Docs: backlog rows B274 and B359 struck as done by PR #560 and PR #532, B276 narrowed to what is still open (PR #571)
 - Docs: DESIGN §4.2 describes the decoder request, the frame selection and the ring depth as the code has them (B374) (PR #572)
 - Docs: the release checklist pins the readiness probes to the macOS release the notes name (B38) (PR #573)
-- Engine: no project change commits after the stop's last flush; a command arriving then (an open WebSocket or REST connection, a running OSC or MIDI command, an OSC project load, the MIDI id correction) is refused with `stopping` instead of being lost at the exit (B244) (PR #N)
+- Engine: no project change commits after the stop's last flush; a command arriving then (an open WebSocket or REST connection, a running OSC or MIDI command, an OSC project load, the MIDI id correction) is refused with `stopping` instead of being lost at the exit (B244) (PR #589)
 - Engine: each command buffer in flight has its own uniform set, so a headless or offscreen tick under GPU load no longer draws with a later tick's uniforms (B314) (PR #537)
 - Tests: the B405 test in `StaleFrameTests` marks the closures its tick thread calls `@Sendable`, which removes three compiler warnings on Swift 6.4 (PR #569)
 - Tests: the slow-reader and quiet-client checks of `ConnectionLimitTests` drive the HTTPS server's deadlines with a virtual clock (`HTTPSServer.uptime`, test-only) instead of real sleeps, so a starved runner can no longer make them fail (PR #565)
