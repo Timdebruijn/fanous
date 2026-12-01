@@ -24,6 +24,17 @@ struct MovieSourceSmallFrameTests {
         #expect(slot.texture0 != nil)  // a decoded plane (v216 on the software decoder here)
     }
 
+    /// B149: a still of a packed 4:2:2 frame (two pixels per texel, as `.v216` or `.yuy2`) is as wide as the picture, not
+    /// as its texture: the still took the texture's width, 128 for a 256-pixel frame. No decoder involved.
+    @Test(arguments: [SourcePixelKind.v216, .yuy2]) func aPackedStillIsAsWideAsItsPicture(kind: SourcePixelKind) throws {
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let frame = DecodedFrame(poolIndex: 0)
+        frame.texture0 = try MovieSource.makeTexture(device, .rgba16Unorm, 128, 64)
+        frame.kind = kind
+        let still = LayerPlayback(key: MediaKey(folder: 1, file: 1), still: frame)
+        #expect(still.width == 256 && still.height == 64, "\(kind): \(still.width)x\(still.height)")
+    }
+
     /// B149: the thumbnail of a packed 4:2:2 frame (v216 from the software decoder, at 256x64) fills its 320x80 canvas.
     /// The still took its width from the texture, which holds two pixels per texel, so the picture was drawn 160 px wide
     /// between black bars (columns 0-79 and 240-319 black).
@@ -34,7 +45,11 @@ struct MovieSourceSmallFrameTests {
         try await writePatternMovie(to: url, size: (256, 64), fps: 25, frames: 3, codec: .proRes422)
         let slot = DecodedFrame(poolIndex: 0)
         try await MovieSource.open(url: url, device: device, poolSize: 1).decode(frame: 1, into: slot)
-        try #require(slot.kind == .v216, "the software decoder's packed output at this size (B5, M1 Pro)")
+        // the software decoder's packed output at this size (B5, M1 Pro); another chip's hardware decoder may take the size
+        guard slot.kind == .v216 else {
+            print("aPackedThumbnailFillsItsWidth skipped: 256x64 decoded as \(slot.kind), not v216")
+            return
+        }
         var metadata = MediaMetadata()
         (metadata.width, metadata.height) = (256, 64)
         let thumbnails = Thumbnailer(context: try MetalContext(), directory: directory.appending(path: "thumbs"), logger: testLogger)
