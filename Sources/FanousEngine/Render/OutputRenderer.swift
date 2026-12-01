@@ -123,7 +123,7 @@ public final class OutputPlan: @unchecked Sendable {
         var canvases: [Int] = []
         for slice in slices + presets.values.flatMap(\.slices) where !canvases.contains(slice.canvas) { canvases.append(slice.canvas) }
         self.canvases = canvases
-        held.reserveCapacity(canvases.count)  // engaging Freeze inserts without allocating (B315)
+        held.reserveCapacity(canvases.count)  // engaging Freeze inserts without allocating while the storage is this plan's alone (B315)
         self.color = color
         self.id = id
         self.index = index
@@ -174,7 +174,10 @@ public final class FreezePool: @unchecked Sendable {
         /// The newest hold, the Master its canvas was drawn with, the command buffer that copies it and when (host time).
         var newest: MTLTexture?
         var newestMaster: Float = 1
+        /// Dropped by the loader once it has run (`refill`, B315 review): a completed buffer is not kept by a render thread's
+        /// slot for as long as Freeze is held (it may retain that tick's drawable). `newestOK`: it completed without error.
         var newestBuffer: MTLCommandBuffer?
+        var newestOK = false
         var newestTime = 0.0
         /// Plans holding `newest` (counted holds only, `OutputPlan.pooled`).
         var holders = 0
@@ -201,7 +204,8 @@ public final class FreezePool: @unchecked Sendable {
         /// The caller blits the canvas into `texture` on its command buffer.
         let copy: Bool
     }
-    /// A completed newest copy is shared this long after it was made (about the loader's interval, which brings a spare).
+    /// A newest copy whose buffer completed is shared this long after it was taken (about the loader's interval, which
+    /// brings a spare).
     static let shareWindow = 0.5
 
     // ponytail: a blocking lock that render threads take when Freeze engages or ends, every frame while a frozen plan has
@@ -231,24 +235,33 @@ public final class FreezePool: @unchecked Sendable {
         _ = slots.withLock { s in defer { s = made }; return s }  // the old slots are released after the unlock
     }
 
-    /// Media loader, every pass: drops the retired copies, makes a spare for every canvas without one (outside the
-    /// lock), and logs frozen outputs that drew black.
+    /// Media loader, every pass: drops the retired copies and the newest copy's finished command buffer, makes a spare for
+    /// every canvas without one (outside the lock), and logs frozen outputs that drew black.
     public func refill(now: Double = CACurrentMediaTime()) {
         let missed = misses.load(ordering: .relaxed)
         if missed != missesLogged, now - missLoggedAt >= 10 {
             logger?.warning("Freeze had no copy to hold: frozen outputs drew black", metadata: ["frames": "\(missed - missesLogged)"])
             (missesLogged, missLoggedAt) = (missed, now)
         }
-        guard slots.withLock({ $0.contains { $0.spare == nil || !$0.retired.isEmpty } }) else { return }
+        func finished(_ buffer: MTLCommandBuffer?) -> Bool { buffer.map { $0.status == .completed || $0.status == .error } ?? false }
+        guard slots.withLock({ $0.contains { $0.spare == nil || !$0.retired.isEmpty || finished($0.newestBuffer) } }) else { return }
         var dropped: [MTLTexture] = []
+        var buffers: [MTLCommandBuffer] = []
         let wanted = slots.withLock { s -> [(Int, Int, Int)] in
-            for i in s.indices where !s[i].retired.isEmpty {
-                dropped += s[i].retired
-                s[i].retired.removeAll(keepingCapacity: true)
+            for i in s.indices {
+                if !s[i].retired.isEmpty {
+                    dropped += s[i].retired
+                    s[i].retired.removeAll(keepingCapacity: true)
+                }
+                if let buffer = s[i].newestBuffer, finished(buffer) {
+                    s[i].newestOK = buffer.status == .completed
+                    s[i].newestBuffer = nil
+                    buffers.append(buffer)
+                }
             }
             return s.filter { $0.spare == nil }.map { ($0.id, $0.width, $0.height) }
         }
-        dropped.removeAll()  // released here, on the loader thread
+        (dropped, buffers) = ([], [])  // released here, on the loader thread
         for (id, width, height) in wanted {
             guard let copy = Self.makeCopy(queue, width, height) else { continue }
             slots.withLock { s in
@@ -269,16 +282,17 @@ public final class FreezePool: @unchecked Sendable {
             }
             if let spare = s[i].spare {
                 s[i].spare = nil
-                (s[i].newest, s[i].newestMaster, s[i].newestBuffer, s[i].newestTime, s[i].holders) = (spare, master, buffer, now, 1)
+                (s[i].newest, s[i].newestMaster, s[i].newestBuffer, s[i].newestOK, s[i].newestTime, s[i].holders) = (spare, master, buffer, false, now, 1)
                 return .hold(Hold(texture: spare, master: master, copy: true))
             }
-            guard let newest = s[i].newest, let copying = s[i].newestBuffer else { return .none }
-            switch copying.status {
-            case .notEnqueued:
+            guard let newest = s[i].newest else { return .none }
+            let fresh = now - s[i].newestTime < Self.shareWindow
+            switch s[i].newestBuffer?.status {
+            case .notEnqueued?:
                 return .pending  // another thread's tick has not committed its copy yet: ours could run before it
-            case .enqueued, .committed, .scheduled:
+            case .enqueued?, .committed?, .scheduled?:
                 break  // on the queue before ours: share
-            case .completed where now - s[i].newestTime < Self.shareWindow:
+            case .completed? where fresh, nil where fresh && s[i].newestOK:  // nil: completed, and the loader let go of the buffer
                 break
             default:
                 return .none  // an old copy (a stranded newest, or Metal refusing spares) or a failed one: black, not stale
@@ -631,9 +645,10 @@ enum OutputPass {
     }
 
     /// Freeze ends: the plan's pooled holds go back to the pool (the last holder of a canvas's newest copy makes it the
-    /// spare or parks it for the loader). `removeAll(keepingCapacity:)` keeps the storage for the next engage; after an
-    /// `adopt` the storage is shared with the replaced plan and this copies it once (an allocation at Freeze end, accepted).
-    private static func release(_ plan: OutputPlan, to pool: FreezePool?) {
+    /// spare or parks it for the loader). `removeAll(keepingCapacity:)` keeps the storage for the next engage. While the
+    /// storage is shared (after an `adopt`, or with an open output preview of this frozen output, which copies `held`) it
+    /// copies it once: an allocation at Freeze end on the render thread, accepted.
+    static func release(_ plan: OutputPlan, to pool: FreezePool?) {
         if plan.pooled, let pool { for (id, texture) in plan.held { pool.release(id, texture) } }
         plan.held.removeAll(keepingCapacity: true)
         (plan.pooled, plan.missed, plan.pending) = (false, false, false)

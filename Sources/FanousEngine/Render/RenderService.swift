@@ -102,7 +102,7 @@ public final class RenderService {
         let count = ParameterSnapshotSlot.maxLayers
         compositor = try Compositor(
             context: context, canvasWidth: scene.canvasWidth, canvasHeight: scene.canvasHeight, fps: scene.fps,
-            maxLayers: count, metrics: metrics, parameters: parameters)
+            maxLayers: count, metrics: metrics, parameters: parameters, freezes: true)
         layers = (0..<count).map { RenderLayer(index: $0) }
         loader = MediaLoader(layers: layers, media: scene.media, device: context.device, ringCapacity: scene.ringCapacity, logger: logger)
         compositor.setLayers(layers)

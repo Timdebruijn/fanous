@@ -908,6 +908,30 @@ struct OutputPassTests {
         #expect(secondary.plans[0].missed && rig.compositor.freezePool.misses.load(ordering: .relaxed) == misses + 1)
     }
 
+    /// B315 review: the pool keeps the command buffer that copied the newest hold only until the loader sees it finished
+    /// (a render thread's tick buffer, which may retain its drawable, is not kept for as long as Freeze is held); a copy
+    /// whose buffer the loader dropped is still shared while fresh. A released copy with a spare present is parked for
+    /// the loader, which drops it on its next pass.
+    @Test func theLoaderLetsGoOfTheCopyingBufferAndOfReleasedCopies() throws {
+        let rig = try Rig(OutputConfig(id: 1), value: 200)
+        let pool = rig.compositor.freezePool
+        #expect(rig.tick(.freeze, master: 1, layer: 1) == 200)  // the tick's buffer copies; `tick` waits for the GPU
+        #expect(pool.slots.withLock { $0[0].newestBuffer != nil }, "the copying buffer, until the loader's pass")
+        pool.refill()  // the loader's pass: the buffer finished; and a new spare
+        #expect(pool.slots.withLock { $0[0].newestBuffer == nil && $0[0].newestOK && $0[0].newest != nil && $0[0].spare != nil })
+        pool.slots.withLock { $0[0].spare = nil }  // a second freeze finds no spare: it shares the fresh copy
+        let secondary = OutputSet(plans: [try rig.compile(OutputConfig(id: 1))])
+        #expect(try rig.present(secondary) == 200)
+        #expect(secondary.plans[0].held[1] === rig.compositor.outputSet?.plans.first?.held[1], "shared without its buffer")
+        pool.refill()  // a spare again
+        rig.write(.normal, master: 1, layer: 1)
+        _ = try rig.present(secondary)  // the secondary lets go
+        #expect(rig.tick(.normal, master: 1, layer: 1) == 200)  // the projector lets go: the last holder, a spare is there
+        #expect(pool.slots.withLock { $0[0].retired.count == 1 && $0[0].newest == nil }, "parked for the loader")
+        pool.refill()
+        #expect(pool.slots.withLock { $0[0].retired.isEmpty }, "dropped on the loader's pass")
+    }
+
     /// A content slice's canvas factor: 1 live (the canvas carries the Master), the Master since for a held canvas.
     @Test func contentScaleFollowsTheMasterOnlyWhenHeld() {
         let cases: [(master: Float, held: Float?, scale: Float)] = [

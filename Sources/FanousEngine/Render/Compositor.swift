@@ -122,8 +122,10 @@ public final class Compositor: @unchecked Sendable {
     /// Texture index the outputs and taps of the running tick read (the drawn one, or the latest on reuse).
     private var tickIndex = 2
     private let outputPass = MTLRenderPassDescriptor()
-    /// Freeze's canvas copies (B315): a spare per canvas, made here and refilled by the media loader.
+    /// Freeze's canvas copies (B315): a spare per canvas, made here and refilled by the media loader; only for a compositor
+    /// that draws outputs (`freezes`, the render service's), none for the thumbnailer's.
     public let freezePool: FreezePool
+    private let freezes: Bool
     private let uniformBuffers: [MTLBuffer]
     private let outputUniformBuffers: [MTLBuffer]
     static let uniformStride = 256
@@ -191,9 +193,10 @@ public final class Compositor: @unchecked Sendable {
 
     public init(
         context: MetalContext, canvasWidth: Int, canvasHeight: Int, fps: Double, maxLayers: Int, metrics: MetricsRing,
-        parameters: TripleBuffer<ParameterSnapshotSlot>
+        parameters: TripleBuffer<ParameterSnapshotSlot>, freezes: Bool = false
     ) throws {
         self.context = context
+        self.freezes = freezes
         self.fps = fps
         canvasSize = Atomic(Self.pack(canvasWidth, canvasHeight))
         self.maxLayers = maxLayers
@@ -204,7 +207,7 @@ public final class Compositor: @unchecked Sendable {
         syncClocks.reserveCapacity(SyncPacket.maxLayers)
         targets = [try CanvasTarget(device: context.device, id: 1, width: canvasWidth, height: canvasHeight)]
         freezePool = FreezePool(queue: context.queue)
-        freezePool.configure([(1, canvasWidth, canvasHeight)])
+        if freezes { freezePool.configure([(1, canvasWidth, canvasHeight)]) }
         outputPass.colorAttachments[0].loadAction = .dontCare
         outputPass.colorAttachments[0].storeAction = .store
         // two uniform slots per layer: the playing media and the outgoing one during a dissolve
@@ -269,7 +272,7 @@ public final class Compositor: @unchecked Sendable {
         commandBuffer.commit()
         commandBuffer.waitUntilCompleted()
         targets = made
-        freezePool.configure(made.map { ($0.id, $0.width, $0.height) })
+        if freezes { freezePool.configure(made.map { ($0.id, $0.width, $0.height) }) }
         self.fps = layout.fps
         canvasSize.store(Self.pack(made[0].width, made[0].height), ordering: .releasing)
         completedCanvas.store(Self.packCompleted(index: 2, master: 0), ordering: .releasing)
