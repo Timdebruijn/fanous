@@ -213,6 +213,7 @@ while the show is locked. A fixture is written `Layer n`, `Master`,
 
 | Command | Args | Does | Role | Lock | Undo |
 |---|---|---|---|---|---|
+| `audio.set` | `device?` (a UID from `live.audio.outputs`, or null for the system default), `offsetMs?` (−200 to 200) | The audio output device and A/V offset (`settings.json` › `audio`), applied at once; a device that is not connected plays nothing; refused in show mode | programmer | refused | no |
 | `canvas.add` | `width, height, fps?, name?` | Adds a canvas (4 at most, together at most 4 × 3840 × 2160; even sizes 320–8192; fps 23.976, 24, 25, 29.97, 30, 50, 59.94 or 60); refused in show mode; returns the id | programmer | refused | yes |
 | `canvas.remove` | `id` | Removes a canvas (not 1); its layers and slices move to Canvas 1; refused in show mode | programmer | refused | yes |
 | `canvas.set` | `id, path: /name or /clockMaster, value` or `id, width, height, fps` | Name, clock master, or size and rate (on Canvas 1 for every canvas; outputs blank briefly; refused in show mode) | programmer | refused | yes |
@@ -257,7 +258,6 @@ while the show is locked. A fixture is written `Layer n`, `Master`,
 | `show.lock`, `show.unlock` | none | The show lock | programmer | allowed | no |
 | `show.mode` | `on` | Enters or leaves show mode; refused with the blocking items. `on: true` while show mode is on does nothing | operator | allowed | no |
 | `sync.set` | `interface?, port?, target?` | The sync settings; refused in show mode | programmer | refused | no |
-| `audio.set` | `device?` (a UID from `live.audio.outputs`, or null for the system default), `offsetMs?` (−200 to 200) | The audio output device and A/V offset (`settings.json` › `audio`), applied at once; a device that is not connected plays nothing; refused in show mode | programmer | refused | no |
 | `syphon.forget` | `file?` | Frees a Syphon number (150–169) | programmer | refused | yes |
 | `syphon.renumber` | `file, to` | Moves a Syphon server to another number; refused in show mode | programmer | refused | yes |
 | `timecode.set` | `path, value` | `/source` (`off`, `ltc`, `mtc`), `/device`, `/channel` (0-based), `/offset` (frames), `/freewheel` (s), `/layerOffsets/<n>` (frames; `<n>` is the layer number as written, `3`, and a new `03` is refused; one a project already holds is kept) | programmer | refused | yes |

@@ -3588,7 +3588,8 @@ groundwork and small engine pieces first):
   speakers; 0 for a property a device does not have); a stamp without a
   host time reads the clock at the callback plus that latency (the open log
   names which of the two the callbacks used). The machine's A/V offset
-  (settings.json `audio.offsetMs`, read at start, §12.1) moves that read
+  (settings.json `audio.offsetMs`, read at start and set live by
+  `audio.set`, which lands every playing layer on the clock, §12.1) moves that read
   earlier by the offset. Each callback publishes how far ahead of now it
   read (its lead, about 28 ms on MacBook Pro speakers, negative for an
   offset above the latency), and the decoder reads its clock as far ahead,
@@ -4499,7 +4500,14 @@ under another uid.
   `audiodevice` fails whenever the chosen device is missing, whether a layer
   has audio or not, and there is no status bar audio item yet; a missing
   device is logged at start, and the mixer tries again at the next channel
-  start (a cue) without logging the same error twice. A device that
+  start (a cue), or when CoreAudio's device list changes while a layer plays
+  or show mode holds the output, without logging the same error twice. An
+  offset change or a device rebuild moves the heard time, so every channel
+  lands on the clock at its next pull (`realign()`). An `audio.set` that
+  names a device always builds the output again, and an engine kept across an
+  idle stop is built again when the UID resolves to another CoreAudio id
+  than its output unit holds (a replugged device). The readiness item and
+  `live.audio.output.state` read the cached device list. A device that
   disappears while the engine plays stops `AVAudioEngine` (B279: nothing
   restarts it until an idle stop outside show mode or an `audio.set` to another
   device).
