@@ -21,6 +21,9 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Tests: an empty password or an empty salt reaches PBKDF2 without a trap and is refused at login; the B330 suspicion is cleared (PR #566)
 - Engine: a thumbnail is written to a temporary file and renamed into place, so a crash or a full disk part way leaves
   no truncated JPEG that the Media and Layers screens and CITP would serve (PR #568)
+- Engine: a display driver whose `nextDrawable()` times out now ticks the compositor without a drawable instead of skipping the tick, counts it
+  in `/metrics` `drawablesMissed` and logs the first miss of each run, every 60th miss in it and the drawables' return, so the other outputs,
+  previews and sync get a tick about once a second instead of none; the 1 s wait stays (own clock: ADR-0006) (B275) (PR #567)
 - Engine: two closures in the audio mixer no longer use `$0` inside a `defer`, which Swift 6.3 on the CI runner does not
   compile (main's CI could not build since PR #528; Swift 6.4 accepts it) (PR #561)
 - Engine: a library file being written settles only 2 s after the listing it is compared with, not at a second scan right after the first; a test baseline race on the hosted VM fixed with it (B430 follow-up) (PR #562)

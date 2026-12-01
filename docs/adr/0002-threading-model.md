@@ -82,7 +82,10 @@ pass, no previews).
 When the ring is full (the GPU 8 ticks behind), the compositor thread blocks in
 `waitUntilCompleted` on the oldest buffer, and `/metrics` counts it as
 `completionWaits`. Only headless or offscreen ticking can get there: the
-display paths cap at 3 drawables in flight.
+display paths cap at 3 drawables in flight, except for a display driver's
+ticks that got no drawable (B275), which commit too, so in a GPU hang the
+master's thread blocks here after 8 of them, not in `nextDrawable()`, and its
+`stop()` join can time out.
 
 ## Amendment 2026-10-29 (B113): a driver's stop joins its thread
 

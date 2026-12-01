@@ -731,6 +731,7 @@ public final class Engine: @unchecked Sendable {
                     m["completionWaits"] = .number(Double(render.compositor.completionWaits.load(ordering: .relaxed)))
                     // frames a frozen output drew black for lack of a copy to hold, since start (B315)
                     m["freezeMisses"] = .number(Double(render.compositor.freezePool.misses.load(ordering: .relaxed)))
+                    m["drawablesMissed"] = .number(Double(render.compositor.missedDrawables.load(ordering: .relaxed)))  // display ticks that ran without a drawable (B275)
                     m["gpuErrors"] = .number(Double(render.compositor.gpuErrors.load(ordering: .relaxed)))  // the compositor's tick buffers that ended in error, booked a few ticks late (B99)
                 }
                 if let audio = self.render?.mixer?.statistics {
