@@ -130,8 +130,6 @@ public final class Engine: @unchecked Sendable {
     /// The fixtures that exist as the DMX store last got them (DESIGN.md §6.6).
     private var lastFixtures: Set<FixtureRef> = []
     private var lastUniverseIssues: [String] = []
-    /// Why the sACN port could not be bound at start (readiness); nil while sACN runs.
-    private let sacnError = Mutex<String?>(nil)
     /// B281: why the project did not come from `project.json` at start (readiness item `project`); nil when it did.
     let projectProblem = Mutex<String?>(nil)
     /// B281: the problem the operator acknowledged as seen, for Take back.
@@ -294,15 +292,9 @@ public final class Engine: @unchecked Sendable {
         if options.network {
             let artnet = ArtNetReceiver(store: dmx, logger: logger, nodeName: Attribution.projectName)
             try artnet.start()
-            // a held sACN port never stops the engine: it runs without sACN and readiness says so
-            var sacn: SACNReceiver? = SACNReceiver(store: dmx, logger: logger)
-            do {
-                try sacn?.start(groups: UniverseSettings.wire(patch.universes, over: .sacn, settings: universeSettings))
-            } catch {
-                logger.error("sACN port in use; running without sACN", metadata: ["port": "\(SACN.port)", "error": "\(error)"])
-                sacnError.withLock { $0 = "\(error)" }
-                sacn = nil
-            }
+            // a held sACN port never stops the engine: it binds again by itself (B355) and readiness says so meanwhile
+            let sacn = SACNReceiver(store: dmx, logger: logger)
+            sacn.start(groups: UniverseSettings.wire(patch.universes, over: .sacn, settings: universeSettings))
             // OSC feedback (B36) only with the network: no feedback target is reached under --no-network
             let oscFeedback = OSCFeedbackServer(
                 fixed: MachineSettings.load(from: AppPaths.settingsFile).oscFeedback, logger: logger,  // RoleAuth logs the file's problems
@@ -1316,7 +1308,7 @@ public final class Engine: @unchecked Sendable {
         }
         context.artnetError = artnet?.failure
         context.oscError = osc?.failure
-        context.sacnError = sacnError.withLock { $0 }
+        context.sacnError = sacn?.failure
         context.projectProblem = projectProblem.withLock { $0 }
         let statuses = outputStatus.withLock { $0 }
         context.outputsLost = statuses.filter { $0.state == .lost }.map(\.id)

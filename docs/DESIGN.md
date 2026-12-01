@@ -844,7 +844,8 @@ three existing modes and their footprints alone.
   receiving, a second Fanous) also gets multicast, but unicast is delivered
   to one socket only, the one bound last. A port held exclusively
   (`nc -u -l 5568`) fails the bind: the engine logs it, runs without sACN,
-  and readiness warns (`sacnport`).
+  readiness warns (`sacnport`), and the receiver binds again after 1, 2,
+  4, then every 5 s, as the `NWListener`s do (B355).
 - Readiness warns (`interfaces`) for a patched universe whose interface is
   missing or whose sACN membership could not be joined, including `any`
   (no multicast interface at all, or a failed join on one of them, e.g.
