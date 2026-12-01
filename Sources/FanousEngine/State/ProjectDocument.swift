@@ -103,11 +103,20 @@ public enum ProjectDocument {
         return (entries, ignored)
     }
 
-    /// One line per key `numberedEntries` ignores in the project's number-keyed objects (a hand-edited file), for the log.
+    /// The keys the project's number-keyed objects lose (a hand-edited file), for the log: one line per key
+    /// `numberedEntries` ignores, and one per object naming the keys that are no number (`" 1"`, `"1.0"`). Both are
+    /// dropped at the next save of that object; the start version keeps the file as it was loaded.
     static func numberKeyIssues(in project: JSONValue) -> [String] {
         (["layerCanvas"] + LiveCatalog.Kind.allCases.map(\.rawValue)).flatMap { name -> [String] in
             guard case .object(let map)? = project[name] else { return [] }
-            return numberedEntries(map).ignored.map { "/\(name)/\($0) names the same number as another key and is ignored" }
+            var issues = numberedEntries(map).ignored.map {
+                "/\(name)/\($0) names the same number as another key and is dropped at the next save; the start version keeps it"
+            }
+            let notNumbers = map.keys.filter { Int($0) == nil }.sorted()
+            if !notNumbers.isEmpty {
+                issues.append("/\(name): keys that are no number are dropped at the next save (the start version keeps them): \(notNumbers.map { "\"\($0)\"" }.joined(separator: ", "))")
+            }
+            return issues
         }
     }
 

@@ -27,7 +27,13 @@ import Testing
         #expect(
             Set(ProjectDocument.numberKeyIssues(in: project)) == Set(
                 ["/layerCanvas/+1", "/layerCanvas/001", "/layerCanvas/0001", "/layerCanvas/00001", "/layerCanvas/000001", "/layerCanvas/01", "/capture/01", "/capture/02"]
-                    .map { "\($0) names the same number as another key and is ignored" }))
+                    .map { "\($0) names the same number as another key and is dropped at the next save; the start version keeps it" }))
+        // keys that are no number: read as nothing (no trap), and named
+        let odd = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"layerCanvas": {" 1": 3, "1.0": 2, "99999999999999999999": 4, "2": 2}}"#.utf8))
+        #expect(ProjectDocument.layerCanvases(from: odd) == [2: 2])
+        #expect(ProjectDocument.numberKeyIssues(in: odd) == [
+            #"/layerCanvas: keys that are no number are dropped at the next save (the start version keeps them): " 1", "1.0", "99999999999999999999""#
+        ])
     }
 
     /// The Syphon state machine on capture devices (B73): files 1–20, `/capture` `{"1": {uid, name, model}}`, kept by uid.
