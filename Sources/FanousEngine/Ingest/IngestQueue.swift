@@ -59,6 +59,10 @@ public struct IngestJob: Codable, Sendable, Identifiable {
     var outputWritten: Bool?
     /// B267: shown under a finished job in the queue; a done job that has one stays listed until it is removed.
     public var note: String?
+    /// B215: the source is a copy an upload claimed in `_incoming` for this job (`PUT /api/upload`): its creation date
+    /// (seconds since 1970, exact in the JSON), so **Remove** deletes that file and no later one of the same name. Nil
+    /// for every other source, and absent from the JSON while nil.
+    public var uploadCopyCreated: Double?
 
     public init(
         source: URL, destination: URL, kind: Kind, originalsDirectory: URL? = nil, deleteSource: Bool = false

@@ -63,7 +63,7 @@ public final class IngestAPI: @unchecked Sendable {
                     return .text(500, "cannot store upload: \(error)")
                 }
             }
-            let response = enqueue(source: file, folder: folder, file: nil, name: name, codec: nil, fps: nil, keepOriginal: false)
+            let response = enqueue(source: file, folder: folder, file: nil, name: name, codec: nil, fps: nil, keepOriginal: false, uploadCopyCreated: Self.created(file))
             if response.status != 202 { try? FileManager.default.removeItem(at: file) }  // a refused upload (hold, folder full) leaves nothing
             return response
         }
@@ -90,20 +90,33 @@ public final class IngestAPI: @unchecked Sendable {
         }
     }
 
-    /// B215: a removed upload job takes its copy in `_incoming` with it (a failed or cancelled one kept it, and a done one
-    /// the engine stopped in before it was deleted). Only a copy in `_incoming` that the job was to delete: a source the
-    /// user named (`POST /api/ingest`) lies elsewhere and stays, and so does a copy another listed job still holds.
+    /// Whether a listed job holds `file` as its source; paths compared with symlinks resolved (/tmp and /private/tmp are one).
+    static func held(_ file: URL, by jobs: [IngestJob]) -> Bool {
+        let path = file.resolvingSymlinksInPath().path
+        return jobs.contains { $0.source.resolvingSymlinksInPath().path == path }
+    }
+
+    /// A file's creation date in seconds since 1970, read afresh (a URL caches its resource values); nil when unknown.
+    static func created(_ file: URL) -> Double? {
+        ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.creationDate] as? Date)?.timeIntervalSince1970
+    }
+
+    /// B215: a removed upload job takes its copy in `_incoming` with it (a failed or cancelled one kept it, and so did a
+    /// done one the engine stopped in before it was deleted). Only the copy this job's upload claimed: the job recorded
+    /// that file's creation date, and a later upload of the same name (a new file, without a job while its body streams)
+    /// or a file put there by hand has another. No recorded or readable date, or a listed job holding the file: it stays.
+    /// Under the enqueue lock, so no job takes the file between the check and the delete.
     private func removeUploadCopy(of job: IngestJob) {
-        let source = job.source.resolvingSymlinksInPath()
-        guard job.deleteSource, source.deletingLastPathComponent().path == library.incomingDirectory.resolvingSymlinksInPath().path,
-            !queue.jobs.contains(where: { $0.id == job.id || $0.source.resolvingSymlinksInPath().path == source.path }),
-            FileManager.default.fileExists(atPath: source.path)
-        else { return }
-        do {
-            try FileManager.default.removeItem(at: source)
-            logger.info("removed the upload's copy with its ingest job", metadata: ["file": "\(source.lastPathComponent)"])
-        } catch {
-            logger.warning("cannot remove the upload's copy", metadata: ["file": "\(source.lastPathComponent)", "error": "\(error)"])
+        guard let recorded = job.uploadCopyCreated else { return }
+        hold.withLock { _ in
+            let file = job.source
+            guard Self.created(file) == recorded, !Self.held(file, by: queue.jobs) else { return }
+            do {
+                try FileManager.default.removeItem(at: file)
+                logger.info("removed the upload's copy with its ingest job", metadata: ["file": "\(file.lastPathComponent)"])
+            } catch {
+                logger.warning("cannot remove the upload's copy", metadata: ["file": "\(file.lastPathComponent)", "error": "\(error)"])
+            }
         }
     }
 
@@ -116,15 +129,15 @@ public final class IngestAPI: @unchecked Sendable {
     public func holdEnqueue(_ reason: String) { hold.withLock { $0 = ($0.count + 1, reason) } }
     public func releaseEnqueue() { hold.withLock { $0.count = max(0, $0.count - 1) } }
 
-    func enqueue(source: URL, folder: Int, file: Int?, name: String?, codec: String?, fps: Int32?, keepOriginal: Bool) -> HTTPResponse {
+    func enqueue(source: URL, folder: Int, file: Int?, name: String?, codec: String?, fps: Int32?, keepOriginal: Bool, uploadCopyCreated: Double? = nil) -> HTTPResponse {
         // under the hold lock: a root change that takes the hold never sees a job appear after its check
         hold.withLock { hold in
             if hold.count > 0 { return .text(409, hold.reason) }
-            return enqueueNow(source: source, folder: folder, file: file, name: name, codec: codec, fps: fps, keepOriginal: keepOriginal)
+            return enqueueNow(source: source, folder: folder, file: file, name: name, codec: codec, fps: fps, keepOriginal: keepOriginal, uploadCopyCreated: uploadCopyCreated)
         }
     }
 
-    private func enqueueNow(source: URL, folder: Int, file: Int?, name: String?, codec: String?, fps: Int32?, keepOriginal: Bool) -> HTTPResponse {
+    private func enqueueNow(source: URL, folder: Int, file: Int?, name: String?, codec: String?, fps: Int32?, keepOriginal: Bool, uploadCopyCreated: Double?) -> HTTPResponse {
         let library = self.library  // one index for the whole job, also if the root changes meanwhile
         guard (1...255).contains(folder) else { return .text(400, "folder must be 1–255") }
         guard (1...240).contains(fps ?? 25) else { return .text(400, "fps must be 1–240") }  // 0 reached MovieWriter and trapped the engine
@@ -154,6 +167,7 @@ public final class IngestAPI: @unchecked Sendable {
         let destination = folderURL.appending(path: LibraryIndex.destinationName(number: number, originalName: originalName, pathExtension: destinationExtension))
         let originals = keepOriginal ? folderURL.appending(path: "_originals") : nil
         var job = IngestJob(source: source, destination: destination, kind: kind, originalsDirectory: originals, deleteSource: !keepOriginal)
+        job.uploadCopyCreated = uploadCopyCreated
         job = queue.enqueue(job)
         logger.info("ingest queued", metadata: ["source": "\(source.lastPathComponent)", "destination": "\(destination.lastPathComponent)", "id": "\(job.id)"])
         return .json(202, Array((try? encoder.encode(job)) ?? Data()))
