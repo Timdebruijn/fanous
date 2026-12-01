@@ -1751,6 +1751,7 @@ struct ShowControlTests {
             return String(line[..<error.lowerBound] + line[count.lowerBound...])  // the error text is the OS's
         }
         #expect(autosave == ["autosave failed failedSince=1", "autosave failed failedSince=4", "autosave works again"])
+        #expect(lines.levels.withLock { $0["autosave works again"] } == .warning, "the end of a warning: show mode writes it too (B42)")
     }
 
     /// B322: a failed save is tried again by itself after `autosaveLimit` (shortened here), without a newer change or a

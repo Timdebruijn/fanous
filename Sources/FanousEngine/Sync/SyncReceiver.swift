@@ -96,6 +96,8 @@ final class SyncReceiver: @unchecked Sendable {
     private var reader: DispatchSourceRead?
     private var lastErrorLog = -Double.infinity
     private var lastSameIdLog = -Double.infinity
+    /// The last bind failed (`start`, called by one caller at a time: the engine's start, then its control queue).
+    private var bindFailed = false
 
     init(machine: UUID, ownPort: UInt16 = 0, logger: Logger) {
         self.machine = machine
@@ -107,7 +109,13 @@ final class SyncReceiver: @unchecked Sendable {
     /// only for port 0 (tests only: the kernel picks one).
     @discardableResult
     func start(port: UInt16, loopbackOnly: Bool) throws -> UInt16 {
-        let fd = try UDPSend.bound(port: port, address: loopbackOnly ? inet_addr("127.0.0.1") : INADDR_ANY)
+        let fd: Int32
+        do {
+            fd = try UDPSend.bound(port: port, address: loopbackOnly ? inet_addr("127.0.0.1") : INADDR_ANY)
+        } catch {
+            bindFailed = true  // the engine logs "sync port in use"
+            throw error
+        }
         var on: Int32 = 1  // each datagram carries the mach time the kernel queued it at (SCM_TIMESTAMP_MONOTONIC)
         setsockopt(fd, SOL_SOCKET, SO_TIMESTAMP_MONOTONIC, &on, socklen_t(MemoryLayout<Int32>.size))
         let port = UDPSend.localPort(fd) ?? port
@@ -116,8 +124,10 @@ final class SyncReceiver: @unchecked Sendable {
         reader.setCancelHandler { close(fd) }
         queue.sync { self.reader = reader }
         reader.resume()
-        logger.info(
-            "sync listening", metadata: ["port": "\(port)", "address": "\(loopbackOnly ? "127.0.0.1" : "any")"])
+        // a warning when it ends "sync port in use; not receiving sync packets" (B42)
+        logger.log(
+            level: bindFailed ? .warning : .info, "sync listening", metadata: ["port": "\(port)", "address": "\(loopbackOnly ? "127.0.0.1" : "any")"])
+        bindFailed = false
         return port
     }
 

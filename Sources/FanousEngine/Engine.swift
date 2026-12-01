@@ -1948,7 +1948,7 @@ public final class Engine: @unchecked Sendable {
             savedShowLock.withLock { $0 = showLock }
             if saveFailureLogged != nil {
                 saveFailureLogged = nil
-                logger.notice("autosave works again")
+                logger.warning("autosave works again")  // ends "autosave failed": show mode writes warnings only (B42)
             }
         } catch {
             let now = uptime()

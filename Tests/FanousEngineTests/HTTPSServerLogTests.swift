@@ -13,6 +13,8 @@ import Testing
 struct HTTPSServerLogTests {
     final class Lines: Sendable {
         let all = Mutex<[String]>([])
+        /// The level each message was last logged at, by message (B42: show mode writes warnings and errors only).
+        let levels = Mutex<[String: Logger.Level]>([:])
     }
 
     struct Capture: LogHandler {
@@ -27,6 +29,7 @@ struct HTTPSServerLogTests {
         func log(event: LogEvent) {
             let pairs = (event.metadata ?? [:]).sorted { $0.key < $1.key }.map { " \($0.key)=\($0.value)" }.joined()
             lines.all.withLock { $0.append("\(event.message)\(pairs)") }
+            lines.levels.withLock { $0[event.message.description] = event.level }
         }
     }
 

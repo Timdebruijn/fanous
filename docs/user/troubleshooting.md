@@ -581,24 +581,30 @@ leave show mode when you need the info lines; warnings and errors are always
 there. "show mode entered" and "show mode left" are warnings. So is a line
 that ends a problem logged before it: "… listening" after "… failed; trying
 again" (at a normal start these are info), "sACN multicast joined" after "not
-joined", `decode recovered`, "drawables from the master display back after N
-missed", "sync sending" after "sync not sent", "LTC input running" after a
-failed input, "capture …: <format>" after "capture … could not start",
-"preview encoder ready" after "not ready after 5 s", "CITP client caught up"
-after "CITP client behind", "client caught up; snapshot sent" after "client
-lagging; live patches dropped", "DMX limits: nothing refused for a minute",
-and the readiness lines in show mode. "audio output device not connected"
-has no end line: the readiness item **Audio device connected** turns green
-when the device is back. Also
-warnings: "CITP client" (a console connects) and "WebSocket closed: client
-silent" or "… no hello", each at most once a minute per address, "CITP client
-closed: stalled", the Art-Net hand-overs ("Art-Net control of a universe
-passed to the standby …", "… taken (AcCancelMerge)"), "displays changed",
-and "no bound output: headless compositor" after an output was lost or bound
-before (info at a start without outputs). Info lines on this page that are
-not written in show mode: "media open answered after a newer selection,
-dropped", "OSC/MIDI command held until the engine is ready" and "DMX
-receiving".
+joined", "sync listening" after "sync port in use", "sync sending" after
+"sync not sent", "sync packets sent again" after "sync packet not sent" or
+"sync packets dropped", "MIDI input listening" and "MTC input listening"
+after a failed input, "LTC input running" after a failed input, `decode
+recovered`, "decode call returned" after "decode call not returning",
+"drawables from the master display back after N missed", "output window"
+after "display has no screen", "capture …: <format>" after "capture … could
+not start" or "capture … failed", "media open answered after it was given
+up; the file plays" and "media open answered after a newer selection,
+dropped" after "media open not answering", "audio output opened" after
+"audio output unavailable", "audio output restarted" or "audio output device
+not connected", "autosave works again", "preview encoder ready" after "not
+ready after 5 s", "CITP PLoc beacon every 5 s" after "CITP PLoc beacon
+failed", "CITP client caught up" after "CITP client behind", "client caught
+up; snapshot sent" after "client lagging; live patches dropped", "watchdog: …
+moves again", "DMX limits: nothing refused for a minute", and the readiness
+lines in show mode. Also warnings: "CITP client" (a console connects) and
+"WebSocket closed: client silent" or "… no hello", each at most once a minute
+per address, "CITP client closed: stalled", the Art-Net hand-overs ("Art-Net
+control of a universe passed to the standby …", "… taken (AcCancelMerge)"),
+"displays changed", and "no bound output: headless compositor" after an
+output was lost or bound before (info at a start without outputs). Info lines
+on this page that are not written in show mode: "OSC/MIDI command held until
+the engine is ready" and "DMX receiving".
 
 | Line | Means |
 |---|---|
@@ -609,7 +615,7 @@ receiving".
 | "sync port in use; not receiving sync packets" | System › Sync: apply a free port |
 | "CITP start failed", "CITP PLoc beacon failed (firewall?)" | The console will not list Fanous |
 | "media not found", "media open failed" | The layer's row says the same |
-| "media open not answering" | A file did not open within 2 seconds (`file`, `layer`): the section [above](#a-layer-shows-an-error-or-the-picture-is-black). "media open answered after a newer selection, dropped" means an open finished (opened or failed) after its layer had moved on: something else was selected, or the newer selection was still waiting for an open slot or for this open; nothing is shown from it. "media open failed" after a "not answering" is that file failing late: the layer keeps its picture |
+| "media open not answering" | A file did not open within 2 seconds (`file`, `layer`): the section [above](#a-layer-shows-an-error-or-the-picture-is-black). "media open answered after a newer selection, dropped" means an open finished (opened or failed) after its layer had moved on: something else was selected, or the newer selection was still waiting for an open slot or for this open; nothing is shown from it. "media open failed" after a "not answering" is that file failing late: the layer keeps its picture; "media open answered after it was given up; the file plays" is that file coming late, and the layer shows it |
 | "project file not readable" | The section above |
 | "stale show state ignored" | The engine or the Mac was down for more than 2 hours since show mode was last written: a normal start |
 | "show mode resumed after an unclean stop", "show mode kept across a restart" | Show mode came back; the second is a deliberate Restart Engine |

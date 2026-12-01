@@ -193,15 +193,21 @@ final class SyncSender: @unchecked Sendable {
             case .sent:
                 packetsOut.wrappingAdd(1, ordering: .relaxed)
                 lastError = 0
+                if sendTrouble {  // ends "sync packet not sent" or "sync packets dropped" (B42)
+                    sendTrouble = false
+                    logger.warning("sync packets sent again", metadata: ["target": "\(settings.target)"])
+                }
             case .dropped:
                 let dropped = packetsDropped.wrappingAdd(1, ordering: .relaxed).newValue
                 if now - lastDropLog >= 60 {
                     lastDropLog = now
+                    sendTrouble = true
                     logger.warning("sync packets dropped (send buffer full)", metadata: ["dropped": "\(dropped)", "target": "\(settings.target)"])
                 }
             case .failed(let error):
                 if error != lastError {
                     lastError = error
+                    sendTrouble = true
                     logger.warning("sync packet not sent", metadata: ["errno": "\(error)", "target": "\(settings.target)"])
                 }
             }
@@ -257,6 +263,8 @@ final class SyncSender: @unchecked Sendable {
 
     /// Sender thread only.
     private var lastHost = ""
+    /// Sender thread only: "sync packet not sent" or "sync packets dropped" was logged and no packet has gone since.
+    private var sendTrouble = false
     /// Sender thread only: the last outcome was "sync not sent".
     private var notSent = false
 

@@ -73,6 +73,9 @@ public final class AudioMixer: @unchecked Sendable {
     /// A failed start (no device, wrong configuration, the chosen device not connected): the layers play silent until
     /// the next attempt (a channel turning active). Called once per different error, not for every attempt.
     nonisolated(unsafe) public var onError: (@Sendable (Error) -> Void)?
+    /// Set by a failed start or a restart (and by the engine for a device that is not connected); the next "audio output
+    /// opened" ends that warning and is a warning itself (B42).
+    public let troubled = Atomic<Bool>(false)
     public var isRunning: Bool { runningFlag.load(ordering: .relaxed) }
 
     /// settings.json `audio.device` (B4): the UID of the output device, nil = the system default.
@@ -102,6 +105,7 @@ public final class AudioMixer: @unchecked Sendable {
                 last = text
                 return changed
             }
+            troubled.store(true, ordering: .relaxed)
             if changed { onError?(error) }
         }
     }
@@ -215,6 +219,7 @@ public final class AudioMixer: @unchecked Sendable {
             let reason = stopped ? "stopped" : "stalled"
             if restartLogged.reason != reason || now - restartLogged.at >= 60 {
                 restartLogged = (reason, now)
+                troubled.store(true, ordering: .relaxed)
                 onRestart?(reason)
             }
             if let stopHook { stopHook() } else { engine?.stop() }

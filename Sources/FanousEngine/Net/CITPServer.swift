@@ -66,7 +66,9 @@ public final class CITPServer: @unchecked Sendable {
     /// Made again when it fails (B272), on a port of its own again: the beacon announces the new one.
     private var listener: RecoveringListener?
     private var multicastSocket: Int32 = -1
-    private var beaconReported = false
+    /// The beacon's last outcome: nil before the first, then whether it failed; a change is logged, the way back to
+    /// sent as a warning (it ends "PLoc beacon failed", B42).
+    private var beaconFailed: Bool?
     private var lastDropLog = -Double.infinity
     /// `sendto` for the PLoc beacon; tests inject a full send buffer. Set before `start()`.
     var sendDatagram: UDPSend.Function = Darwin.sendto
@@ -196,6 +198,8 @@ public final class CITPServer: @unchecked Sendable {
         let port = status.withLock { $0.port }
         guard port > 0 else { return }
         let packet = CITPPacket.peerLocation(PeerLocation(listeningTCPPort: port, type: "MediaServer", name: name, state: "Running")).encoded()
+        var sent = false
+        var failure: (String, Int32)?
         for group in [CITPMulticast.address, CITPMulticast.addressSince2014] {
             var sin = sockaddr_in()
             sin.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
@@ -204,10 +208,7 @@ public final class CITPServer: @unchecked Sendable {
             sin.sin_addr.s_addr = inet_addr(group)
             switch UDPSend.send(multicastSocket, packet, to: sin, using: sendDatagram) {
             case .sent:
-                if !beaconReported {
-                    beaconReported = true
-                    logger.info("CITP PLoc beacon every 5 s", metadata: ["groups": "\(CITPMulticast.address), \(CITPMulticast.addressSince2014)", "tcp": "\(port)"])
-                }
+                sent = true
             case .dropped:
                 let dropped = status.withLock {
                     $0.beaconsDropped += 1
@@ -219,11 +220,20 @@ public final class CITPServer: @unchecked Sendable {
                     logger.warning("CITP PLoc beacon dropped (send buffer full)", metadata: ["to": "\(group):\(CITPMulticast.port)", "dropped": "\(dropped)"])
                 }
             case .failed(let error):
-                if !beaconReported {
-                    beaconReported = true
-                    logger.warning("CITP PLoc beacon failed (firewall?)", metadata: ["to": "\(group):\(CITPMulticast.port)", "errno": "\(error)", "error": "\(String(cString: strerror(error)))"])
-                }
+                failure = failure ?? (group, error)
             }
+        }
+        // one outcome for both groups: sent when either went, failed when one failed and none went
+        if sent, beaconFailed != false {
+            logger.log(
+                level: beaconFailed == true ? .warning : .info, "CITP PLoc beacon every 5 s",
+                metadata: ["groups": "\(CITPMulticast.address), \(CITPMulticast.addressSince2014)", "tcp": "\(port)"])
+            beaconFailed = false
+        } else if !sent, let failure, beaconFailed != true {
+            logger.warning(
+                "CITP PLoc beacon failed (firewall?)",
+                metadata: ["to": "\(failure.0):\(CITPMulticast.port)", "errno": "\(failure.1)", "error": "\(String(cString: strerror(failure.1)))"])
+            beaconFailed = true
         }
     }
 

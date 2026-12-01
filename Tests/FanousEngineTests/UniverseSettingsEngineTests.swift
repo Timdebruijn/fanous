@@ -321,6 +321,7 @@ struct UniverseSettingsEngineTests {
         #expect(levels.first { abs($0.0 - 3) < 0.05 }?.1 == 0x4040)
         #expect(levels.last?.1 == 0x8080)
         #expect(lines.all.withLock { $0.filter { $0.hasPrefix("Art-Net control of a universe passed to the standby") }.count } == 1)
+        #expect(lines.levels.withLock { $0.first { $0.key.hasPrefix("Art-Net control of a universe passed to the standby") }?.value } == .warning)
         #expect(lines.all.withLock { $0.contains { $0.contains("artnet:0.0.0 from 10.0.0.2 (standby)") } })
     }
 
@@ -352,6 +353,7 @@ struct UniverseSettingsEngineTests {
         #expect(Self.intensity(store)?.raw == 0x2020, "the cancel's next packet took control; the old owner's are standby")
         #expect(lines.all.withLock { $0.filter { $0.hasPrefix("two Art-Net senders on one universe") }.count } == 1)
         #expect(lines.all.withLock { $0.contains { $0.hasPrefix("Art-Net control of a universe taken (AcCancelMerge)") } })
+        #expect(lines.levels.withLock { $0["Art-Net control of a universe taken (AcCancelMerge)"] } == .warning)
     }
 
     /// A port someone holds without SO_REUSEPORT (nc -u -l 5568) at start fails the bind: the receiver keeps why,

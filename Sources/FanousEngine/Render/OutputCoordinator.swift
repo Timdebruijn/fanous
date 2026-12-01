@@ -143,6 +143,8 @@ public final class OutputCoordinator {
     private var masterDriver: DrawableLoopDriver?
     /// A master display has paced the compositor since start: going headless after that is an event (B42).
     private var hadMaster = false
+    /// Displays whose "display has no screen" has no "output window" after it yet (by UUID).
+    private var noScreen = Set<String>()
     private var headless: HeadlessDriver?
     private var masterDisplay: CGDirectDisplayID?
     private var lastOrphans: [String] = []
@@ -299,13 +301,15 @@ public final class OutputCoordinator {
                 bound.removeValue(forKey: displayID)
                 guard let screen else {
                     logger.warning("display has no screen", metadata: ["display": "\(display.name)"])
+                    noScreen.insert(display.uuid)
                     // listed but not drawable yet (a hot-plug window): its outputs show as lost until a rebind finds the screen
                     for id in ids { statuses.append(OutputStatus(id: id, state: .lost, display: display.name, width: 0, height: 0, hz: 0, isMaster: false)) }
                     continue
                 }
                 window = OutputWindow(screen: screen, device: context.device)
                 if cursorHidden { CGDisplayHideCursor(displayID) }
-                logger.info("output window", metadata: ["display": "\(display.name)", "size": "\(window.metalLayer.drawableSize)"])
+                // a warning when it ends "display has no screen" (B42)
+                logger.log(level: noScreen.remove(display.uuid) != nil ? .warning : .info, "output window", metadata: ["display": "\(display.name)", "size": "\(window.metalLayer.drawableSize)"])
             }
             let size = window.metalLayer.drawableSize
             var plans: [OutputPlan] = []
