@@ -232,7 +232,11 @@ public final class PreviewStreamer: @unchecked Sendable {
                 } else if !plan.held.isEmpty || plan.missed || plan.pending {
                     (plan.held, plan.missed, plan.pending) = ([:], false, false)
                 }
-                set.previous.withLock { $0 = nil }  // the live plan carries the hold across a recompile (B111)
+                // the live plan carries the hold across a recompile (B111); a replaced preview set's own pooled holds go back
+                // to the pool, as nothing adopts them on this path (B315)
+                if let previous = set.previous.withLock({ p -> OutputSet? in defer { p = nil }; return p }) {
+                    for old in previous.plans where old.pooled { OutputPass.release(old, to: freezePool) }
+                }
             } else {
                 // a secondary display holds on its own thread, an unbound output nowhere: a copy of its own, from the
                 // first preview frame after Freeze engaged
