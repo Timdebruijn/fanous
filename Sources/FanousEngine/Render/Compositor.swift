@@ -811,9 +811,12 @@ public final class Compositor: @unchecked Sendable {
             speed = Double(abs(master.clock.rate / master.clock.fps)) * 100
             frameIndex = playback.clock.finished && p.playMode.endsBlack ? nil : playback.clock.frame(lo: 0, hi: last)
             // B373: a master that sends rate 0 (scrub, timecode, freeze, a stopped clip) moves its position from outside, as
-            // a scrub does here: the direction is the one it moves in. Otherwise the master's own
+            // a scrub does here: the direction is the one it moves in, the turn measured in the master's frames (a file at
+            // twice its rate sees its jitter twice as large). Otherwise the master's own
             if master.clock.rate == 0 {
-                direction = playback.followMotion(from: before, reach: Double(playback.ring?.capacity ?? 0))
+                direction = playback.followMotion(
+                    from: before, reach: Double(playback.ring?.capacity ?? 0),
+                    turn: LayerPlayback.motionTurnFrames * max(1, playback.frameRate / Double(master.clock.fps)), seekTakesSign: false, retriggered: false)
             } else {
                 direction = playback.clock.direction < 0 ? -1 : 1
                 playback.moves(direction)
@@ -828,7 +831,7 @@ public final class Compositor: @unchecked Sendable {
                 // one picture until the motion stopped (on a short clip it could show one from the other end). A chase's
                 // wrap within in and out is a seek, not a move back
                 let reach = min(Double(playback.ring?.capacity ?? 0), p.playMode == .timecode ? Double(abs(outFrame - inFrame) + 1) / 2 : .infinity)
-                direction = playback.followMotion(from: before, reach: reach)
+                direction = playback.followMotion(from: before, reach: reach, seekTakesSign: p.playMode != .timecode, retriggered: retrigger)
             } else {
                 direction = (p.playMode.isReverse ? -1 : 1) * (playback.clock.direction < 0 ? -1 : 1)
                 playback.moves(direction)  // a switch to scrub, chase or freeze starts in the direction play had

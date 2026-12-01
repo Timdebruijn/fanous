@@ -163,6 +163,9 @@ public final class LayerPlayback: @unchecked Sendable {
     private(set) var motion = 1
     /// The furthest position reached in `motion`'s direction since it last turned.
     private var motionTurn = 0.0
+    /// The clock played at its own rate last tick (or this is the first tick): the next move is where play left the clock
+    /// (a cut to the In point on a switch to Scrub), not motion.
+    private var fromPlay = true
     /// How far the position must come back from the furthest point it reached before `motion` turns (B373 review): ±1 frame
     /// of noise on a slow move (a fader's jitter, a chase stepping back over a frame boundary) keeps the decoder going its
     /// way, a scrub back one frame a tick turns it on its third tick. Measured on the stale-frame rig: at 2 frames that noise
@@ -173,15 +176,25 @@ public final class LayerPlayback: @unchecked Sendable {
     func moves(_ direction: Int) {
         motion = direction
         motionTurn = clock.position
+        fromPlay = true
     }
 
-    /// `motion` after the clock moved from `before` to its position this tick. A move further than `reach` is a seek: the
-    /// direction stays and the next moves are measured from there.
-    func followMotion(from before: Double, reach: Double) -> Int {
-        let position = clock.position
-        if !(abs(position - before) <= reach) || (position - motionTurn) * Double(motion) >= 0 {
+    /// `motion` after the clock moved from `before` to its position this tick; it turns once the position is `turn` frames
+    /// back from the furthest point it reached. No motion: a retrigger, the first tick after the clock played at its own
+    /// rate, and a seek (a move further than `reach`): the next moves are measured from where they landed. A seek takes its
+    /// own sign when `seekTakesSign` (Scrub, Freeze: a flick forward after a scrub back goes forward), else keeps the
+    /// direction (Timecode, whose wraps within in and out are seeks).
+    func followMotion(from before: Double, reach: Double, turn: Double = motionTurnFrames, seekTakesSign: Bool, retriggered: Bool) -> Int {
+        let position = clock.position, moved = position - before
+        defer { fromPlay = false }
+        if fromPlay || retriggered {
             motionTurn = position
-        } else if abs(position - motionTurn) >= Self.motionTurnFrames {
+        } else if !(abs(moved) <= reach) {
+            if seekTakesSign, moved != 0 { motion = moved < 0 ? -1 : 1 }
+            motionTurn = position
+        } else if (position - motionTurn) * Double(motion) >= 0 {
+            motionTurn = position
+        } else if abs(position - motionTurn) >= turn {
             motion = -motion
             motionTurn = position
         }
