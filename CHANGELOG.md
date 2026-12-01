@@ -12,6 +12,8 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 - Web: vite 8.3.8 → 8.4.0 (rolldown 1.3.4); same bundle size, smaller source map (PR #505)
 - Web: svelte-check 4.7.8 → 4.7.9; TypeScript 7 still outside its peer range (B247) (PR #507)
+- Web: a layer whose next selection did not open reads a yellow "Not answering" or "Open failed" and keeps describing the clip it plays, no longer a red "Decoder error" (B370) (PR #509)
+
 - Web: svelte 5.59.1 → 5.59.2, runtime fixes (stale derived after a disconnect, effect flushing) (PR #506)
 
 - Docs: the guide audited against main after the stability round: five fixture modes and the Timecode fixture's OSC
