@@ -4812,8 +4812,10 @@ as it was publishes nothing (B285: a 64 KiB bundle of one message cost about
 4000 publishes of 0.12 ms each at the limits); cue, show and timecode commands
 are handed from there to the engine's command queue (B198, `Engine.handOver`), the
 same serial queue as MIDI's cue actions (commands that arrive in the second
-between the OSC listener's start and the engine wiring its handler, `DMXStore.wire`,
-are held, at most 64, and run first, in order, B326), and run there one at a time in arrival
+between the OSC listener's start and the end of `Engine.start`, where the engine
+wires its handler with `DMXStore.wire`, are held, only the last of each kind: one
+GO or BACK, the last go-to, show lock, show mode, timecode enable and project
+load; they run first, in arrival order, B326), and run there one at a time in arrival
 order (arrival = the order the DMX queue takes the datagrams in: not kept when
 two UDP flows start at the same moment, where a few datagrams of one flow were
 seen coming out of the other flow's `NWConnection` receive callback, cause

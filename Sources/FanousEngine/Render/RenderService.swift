@@ -6,6 +6,7 @@ import AppKit
 import Foundation
 import FanousCore
 import Logging
+import Synchronization
 
 /// What the render service runs: one canvas, N layer slots, the media those slots can address, one display or headless.
 public struct SceneConfig: Codable, Sendable {
@@ -73,7 +74,10 @@ public final class RenderService {
     public let captureCatalog: LiveCatalog
     /// Displays as folder 0 files 21–28 (B73 step 3), fed by the engine from `DisplayManager` less the output-bound ones.
     public let screensCatalog: LiveCatalog
-    nonisolated(unsafe) public private(set) var mixer: AudioMixer?  // assigned once at start, read by the metrics endpoint
+    /// Assigned once at start (main), read by the metrics endpoint's HTTP thread, which runs before (B326:
+    /// ThreadSanitizer reported the write against a `/metrics` read during start).
+    private let mixerBox = Mutex<AudioMixer?>(nil)
+    nonisolated public var mixer: AudioMixer? { mixerBox.withLock { $0 } }
     private let logger: Logger
     /// Keeps the audio device open while true (the engine passes show mode); read once by `start()`.
     nonisolated(unsafe) public var audioKeepRunning: (@Sendable () -> Bool)?
@@ -156,7 +160,7 @@ public final class RenderService {
                         "clock": "\(clock)",
                     ])
             }
-            self.mixer = mixer
+            mixerBox.withLock { $0 = mixer }
             loader.mixer = mixer
         }
         let device = context.device, fps = scene.fps, logger = logger, allowed = captureAllowed
@@ -243,8 +247,10 @@ public final class RenderService {
                 logger.warning("the render queue's completed handlers did not run within 1 s; the Syphon server is left running")
             }
         }
-        mixer?.stop()
-        mixer = nil
+        mixerBox.withLock { mixer in
+            mixer?.stop()
+            mixer = nil
+        }
     }
 
     /// Commits an empty command buffer on the render queue and waits (≤ 1 s) for its completed handler, which runs after

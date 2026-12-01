@@ -217,11 +217,24 @@ public final class DMXStore: @unchecked Sendable {
     /// Cue, show and timecode commands from OSC go to the engine (Phase 7). The engine sets it with `wire`; a test may
     /// set it directly before the first datagram.
     nonisolated(unsafe) public var onCommand: (@Sendable (OSCCommand) -> Void)?
-    /// B326: commands that came before `wire` (the OSC listener is up about a second before the cue runner and the state
-    /// store), with their message and time, run in order by `wire`; at most `earlyLimit`, later ones are dropped and
-    /// logged. DMX queue only.
+    /// B326: commands that came before `wire` (the OSC listener is up about a second before the engine can run them),
+    /// with their message and time, run in order by `wire`. Only the last of each kind is kept: an operator who saw
+    /// nothing happen during a restart presses GO again, and two held GOs would skip a cue. Kinds: one relative press
+    /// (the last GO or BACK), the last go-to, show lock, show mode, timecode enable and project load; so at most six.
+    /// DMX queue only.
     private var early: [(command: OSCCommand, message: OSCMessage?, at: TimeInterval)] = []
-    static let earlyLimit = 64
+
+    private static func kind(_ command: OSCCommand) -> Int {
+        switch command {
+        case .cueGo, .cueBack: 0
+        case .cueGoto: 1
+        case .showLock: 2
+        case .showMode: 3
+        case .timecodeEnable: 4
+        case .projectLoad: 5
+        case .setParameter, .setMedia, .retrigger: 6  // never held: they go to the resolvers
+        }
+    }
 
     /// Hands cue, show and timecode commands to `handler` from now on, first those that came before it (any thread; it
     /// is set on the DMX queue, which reads it).
@@ -262,10 +275,9 @@ public final class DMXStore: @unchecked Sendable {
             if onCommand != nil, let message { log(message, at: now, sweeps: false) }
             if let onCommand {
                 onCommand(command)
-            } else if early.count < Self.earlyLimit {
-                early.append((command, message, now))
             } else {
-                logger.info("OSC command not wired", metadata: ["command": "\(command)"])
+                early.removeAll { Self.kind($0.command) == Self.kind(command) }
+                early.append((command, message, now))
             }
             return
         }

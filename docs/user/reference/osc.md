@@ -21,6 +21,7 @@ OSC itself carries no login. Back to the [index](../README.md).
 | Bundles | Supported, nested up to 8 deep. A timetag between 1 ms and 3600 s ahead delays the contents to that time; a timetag in the past, or further ahead, runs them at once |
 | Argument types | `i f s S b h d t T F N I`; messages without a type tag string (OSC 1.0) are read too |
 | Matching | Addresses are matched literally; no wildcards or patterns |
+| While the engine starts | In about the first second after a start the engine listens but cannot run cue, show, timecode or project commands yet; they are held and run once it can, only the last of each kind: one GO or BACK (the last one pressed), the last go-to, show lock, show mode, timecode enable and project load. Parameter values apply at once |
 | Pacing | Leave about 50 ms between messages sent back to back from one socket ([known limitations](known-limitations.md#consoles-and-protocols)) |
 | Authentication | None. Parameter messages bypass the roles; the commands below run with a fixed role |
 | Errors | An unreadable packet, an unknown address, a wrong argument type or an unknown key is dropped without a reply or a log line; a refused command (show mode blocked, project load under the lock) is logged, not answered |
