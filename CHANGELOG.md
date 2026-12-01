@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- Docs: backlog row B556 for the stretch of 5 to 9 s in every full local suite run in which waits do not come back, which makes the 10 s default deadline marginal (PR #NNN)
+- Docs: backlog row B556 for the stretch of 5 to 9 s in every full local suite run in which waits do not come back, which makes the 10 s default deadline marginal (PR #617)
 - Readiness: a library volume that answers later than 3 seconds (a slow network mount) fails the free disk and library checks once instead of at every check: a later check shows the last answer, under a minute old, with ", answered N s ago in M s"; turning show mode on still needs an answer within 3 seconds, and a volume whose reads take more than about half a minute can still fail some checks (B231) (PR #595)
 - Readiness: a new item, Project folder writable (`home`; the live `show.readiness` list gains it), fails while the last project save or show-mode state write failed, when `~/Library/Application Support/Fanous` cannot be written, or when the volume of `~/Library/Application Support/Fanous` has less than 1 GB free (B188) (PR #600)
 - After a crash or Engine › Restart Engine in show mode the values the UI, OSC and MIDI set come back, and each layer plays its clip on from where it was, up to a second back (B334) (PR #608)
