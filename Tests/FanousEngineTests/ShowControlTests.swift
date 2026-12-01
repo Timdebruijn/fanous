@@ -15,7 +15,7 @@ import Testing
 
 extension ShowCommands.Hooks {
     /// Hooks that do nothing: the commands alone.
-    static let noop = Self(go: {}, back: {}, goto: { _ in }, showMode: { _ in [] }, acknowledge: { _, _ in }, runReadiness: {})
+    static let noop = Self(go: { true }, back: { true }, goto: { _ in true }, showMode: { _ in [] }, acknowledge: { _, _ in }, runReadiness: {})
 }
 
 /// A show mode that persists to `url` from the start, as `Engine.start` sets it.
@@ -83,7 +83,7 @@ struct ShowControlTests {
         let (store, _) = testStore(project: fixed)
         ShowCommands.register(
             on: store,
-            hooks: ShowCommands.Hooks(go: {}, back: {}, goto: { _ in }, showMode: { _ in nil }, acknowledge: { _, _ in }, runReadiness: {}))
+            hooks: ShowCommands.Hooks(go: { true }, back: { true }, goto: { _ in true }, showMode: { _ in nil }, acknowledge: { _, _ in }, runReadiness: {}))
         _ = try store.execute("cue.set", args: ["id": .string(ids[0]), "cue": ["number": 1, "name": "A2"]], role: .programmer).get()
         _ = try store.execute("cue.remove", args: ["id": .string(ids[1])], role: .programmer).get()
         #expect(ShowCommands.cueList(from: store.project).cues.map(\.name) == ["A2", "C", "D"])
@@ -696,7 +696,8 @@ struct ShowControlTests {
         ShowCommands.register(
             on: store,
             hooks: ShowCommands.Hooks(
-                go: { fired.withLock { $0.append("go") } }, back: { fired.withLock { $0.append("back") } }, goto: { number in fired.withLock { $0.append("goto \(number)") } },
+                go: { fired.withLock { $0.append("go") }; return true }, back: { fired.withLock { $0.append("back") }; return true },
+                goto: { number in fired.withLock { $0.append("goto \(number)") }; return true },
                 showMode: { _ in ["power"] }, acknowledge: { id, on in fired.withLock { $0.append("\(on ? "ack" : "unack") \(id)") } }, runReadiness: { fired.withLock { $0.append("run") } }))
         let id = try store.execute(
             "cue.add",
@@ -1309,7 +1310,7 @@ struct ShowControlTests {
             }
             engine.showMode.onChange = { [weak self] on in self?.changes.withLock { $0.append(on) } }
             ShowCommands.register(on: store, hooks: ShowCommands.Hooks(
-                go: { [weak self] in self?.gos.add(1, ordering: .relaxed) }, back: {}, goto: { _ in },
+                go: { [weak self] in self?.gos.add(1, ordering: .relaxed); return true }, back: { true }, goto: { _ in true },
                 showMode: { [weak self] in self?.engine.setShowMode($0) }, acknowledge: { _, _ in }, runReadiness: {}))
         }
         func done(sourceLocation: SourceLocation = #_sourceLocation) {
@@ -1596,11 +1597,54 @@ struct ShowControlTests {
         }
         let store = StateStore(project: [:], logger: testLogger)
         ShowCommands.register(on: store, hooks: ShowCommands.Hooks(
-            go: {}, back: {}, goto: { _ in }, showMode: { [weak engine] in engine?.setShowMode($0) }, acknowledge: { _, _ in }, runReadiness: {}))
+            go: { true }, back: { true }, goto: { _ in true }, showMode: { [weak engine] in engine?.setShowMode($0) }, acknowledge: { _, _ in }, runReadiness: {}))
         for _ in 0..<40 { engine.runCommand(.showMode(true), on: store) }
         engine.runCommand(.cueGo, on: store)  // accepted: no line
         let refused = lines.all.withLock { $0 }.filter { $0.hasPrefix("OSC/MIDI command refused") }
         #expect(refused == ["OSC/MIDI command refused code=notReady command=/fanous/show/mode 1 reason=readiness: outputs, spotlight"])
+    }
+
+    /// B324: GO past the last cue, BACK before the first and GOTO a number the list lacks fired nothing and answered ok.
+    /// Now they are refused (`notFound`) and queue nothing; one that fires is taken as before.
+    @Test func cueActionsThatWouldFireNothingAreRefused() async throws {
+        let runner = CueRunner(dmx: DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger))
+        defer { runner.stop() }
+        let store = StateStore(project: [:], logger: testLogger)
+        ShowCommands.register(on: store, hooks: ShowCommands.Hooks(
+            go: { runner.go() }, back: { runner.back() }, goto: { runner.goto($0) }, showMode: { _ in nil }, acknowledge: { _, _ in }, runReadiness: {}))
+        func run(_ name: String, _ args: JSONValue = [:]) -> CommandError? {
+            if case .failure(let error) = store.executeUnqueued(name, args: args, role: .operator) { error } else { nil }
+        }
+        // the runner has run everything handed to it: what a GO finds is settled
+        func settled(at current: Double?) async -> Bool {
+            await waitUntil { runner.status.withLock { $0.current == current && $0.count == 2 } && runner.waiting.load(ordering: .relaxed) == 0 }
+        }
+        runner.replace(list: CueList(cues: [Cue(number: 1, fadeTime: 0), Cue(number: 2.5, fadeTime: 0)]))
+        #expect(await settled(at: nil))
+        #expect(run("cue.back") == CommandError("notFound", "no previous cue"), "nothing is current")
+        #expect(run("cue.goto", ["number": 7]) == CommandError("notFound", "no cue 7"))
+        #expect(run("cue.goto", ["number": 2.5]) == nil)
+        #expect(await settled(at: 2.5))
+        #expect(run("cue.go") == CommandError("notFound", "no next cue"), "the last cue is current")
+        #expect(run("cue.back") == nil)
+        #expect(await settled(at: 1))
+        #expect(run("cue.back") == CommandError("notFound", "no previous cue"), "the first cue is current")
+        #expect(run("cue.go") == nil)
+        #expect(await settled(at: 2.5))
+    }
+
+    /// B324: a refused OSC `/fanous/project/load` (here: no such version) logged a line per message, outside the
+    /// throttle, and never reached the OSC panel. Now it is throttled and shown like any other refused command.
+    @Test func aRefusedOSCProjectLoadIsThrottledAndShown() {
+        let lines = HTTPSServerLogTests.Lines()
+        let logger = Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) }
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: logger)
+        let store = StateStore(project: [:], logger: testLogger)
+        for _ in 0..<40 { engine.runCommand(.projectLoad("Doors"), on: store) }
+        engine.versionsQueue.sync {}  // every load has been looked up
+        let warnings = lines.all.withLock { $0 }.filter { $0.contains("project") && $0.contains("Doors") }
+        #expect(warnings == ["OSC/MIDI command refused code=notFound command=/fanous/project/load Doors reason=no project version Doors"])
+        #expect(engine.refusedLive()["command"] == "/fanous/project/load Doors" && engine.refusedLive()["code"] == "notFound")
     }
 
     /// B210: the live document carries the last refused command for the OSC panel. A 40-message burst changes it once

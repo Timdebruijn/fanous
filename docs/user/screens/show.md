@@ -40,7 +40,7 @@ right column with OSC and MIDI moves under the left one.
 
 | Control | Does |
 |---|---|
-| **GO · Space** | Fires the next cue; the second line says which ("Next: 3 Band walk-in", or "Next: no further cue"). Before the first GO the next cue is the first in the list. Space does the same while no field or button has the focus, no dialog is open and no modifier key is held |
+| **GO · Space** | Fires the next cue; the second line says which ("Next: 3 Band walk-in", or "Next: no further cue"). Before the first GO the next cue is the first in the list; at the last cue a GO is refused ("no next cue"). Space does the same while no field or button has the focus, no dialog is open and no modifier key is held |
 | **Back** | Fires the previous cue (nothing at the first); placed apart from GO so it is not hit by mistake |
 | **Cue no.** and **Go to** | Fires the cue with that number; the caption under the field names the cue or says "no such cue" |
 | Yellow note | Who controls is **Console only**, so cues are kept but not shown; **Use Console and Fanous, latest change wins** changes it (programmer) |

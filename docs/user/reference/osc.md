@@ -46,15 +46,15 @@ show, and they are never refused by the show lock or show mode.
 | `/fanous/master/{key}` | 1 value | Master: `intensity control testPattern speed` | none |
 | `/fanous/output/{n}/{key}` | 1 value | Output n: `intensity control testPattern blend preset fade` | none |
 | `/fanous/keystone/{n}/{key}` | 1 value | Keystone of output n: `topLeftX topLeftY topRightX topRightY bottomRightX bottomRightY bottomLeftX bottomLeftY` | none |
-| `/fanous/cue/go` | none | The next cue | operator |
-| `/fanous/cue/back` | none | The previous cue | operator |
-| `/fanous/cue/goto` | 1 number (`i f h d`, or `T`/`F`) | The cue with that number (decimals work); a non-number is ignored | operator |
+| `/fanous/cue/go` | none | The next cue; refused while the last cue is current | operator |
+| `/fanous/cue/back` | none | The previous cue; refused while the first cue or none is current | operator |
+| `/fanous/cue/goto` | 1 number (`i f h d`, or `T`/`F`) | The cue with that number (decimals work); refused when no cue has it; a non-number is ignored | operator |
 | `/fanous/cue/{number}/go` | none | That cue | operator |
 | `/fanous/show/lock` | 1 bool-like (`i` or `f` non-zero, `T`, `F`, or an impulse `I` for true; `h` and `d` are ignored) | Locks or unlocks | programmer, also while locked |
 | `/fanous/show/mode` | 1 bool-like | Enters or leaves show mode; entering is refused while readiness items block, with a warning in the engine log | operator |
 | `/fanous/timecode/enable` | 1 bool-like | The timecode switch | operator |
 | `/fanous/timecode/{key}` | 1 value | Timecode fixture: `control hours minutes seconds frames rate source`; nothing reads it yet (`docs/timecode-out.md`) | none |
-| `/fanous/project/load` | 1 string | Restores the newest named project version with that name (case-insensitive), else the version with that id; the same version within 2 s is ignored; refused in show mode and while the show is locked | programmer |
+| `/fanous/project/load` | 1 string | Restores the newest named project version with that name (case-insensitive), else the version with that id; the same version within 2 s is ignored; refused when no version matches, in show mode and while the show is locked | programmer |
 
 Operator commands work while the show is locked. Nothing that names a file
 or a folder on the Mac can be set or read over OSC.

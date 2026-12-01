@@ -33,6 +33,8 @@ public final class CueRunner: @unchecked Sendable {
     private var lastRevision = 0  // cue queue only
     private var sent: [CueValue] = []  // cue queue only: what the resolvers were last given
     private var stopped = false  // cue queue only: set by `stop`, after which nothing changes
+    /// B324: blocks handed to the cue queue that have not run yet. While none waits, `engine` is what a GO finds.
+    let waiting = Atomic<Int>(0)
 
     public init(dmx: DMXStore) {
         self.dmx = dmx
@@ -41,7 +43,7 @@ public final class CueRunner: @unchecked Sendable {
     /// `resuming` (B284, at start when show mode resumes): the stored state, applied in the same step as the list, so
     /// only the resumed state is ever reported. See `CueEngine.resume(current:number:targets:)`.
     public func replace(list: CueList, resuming state: (current: UUID?, number: Double?, targets: [UUID: [CueValue]])? = nil) {
-        queue.async { [self] in
+        enqueue { [self] in
             guard !stopped else { return }
             engine.withLock { e in
                 e.replace(list: list)
@@ -51,13 +53,40 @@ public final class CueRunner: @unchecked Sendable {
         }
     }
 
-    public func go() { queue.async { [self] in act { $0.go(at: CACurrentMediaTime(), shown: shown) } } }
-    public func back() { queue.async { [self] in act { $0.back(at: CACurrentMediaTime(), shown: shown) } } }
-    public func goto(_ number: Double) { queue.async { [self] in act { $0.goto(number: number, at: CACurrentMediaTime(), shown: shown) } } }
+    /// GO, BACK and GOTO return false, and queue nothing, when they would fire nothing for certain (B324): past the last
+    /// cue, before the first, a number not in the list. That is known only while nothing waits on the cue queue (a list
+    /// edit, another GO, a timecode frame): then they are queued and answer true, as before.
+    @discardableResult public func go() -> Bool {
+        guard fires({ ($0.currentIndex ?? -1) + 1 < $0.list.cues.count }) else { return false }
+        enqueue { [self] in act { $0.go(at: CACurrentMediaTime(), shown: shown) } }
+        return true
+    }
+    @discardableResult public func back() -> Bool {
+        guard fires({ ($0.currentIndex ?? 0) > 0 }) else { return false }
+        enqueue { [self] in act { $0.back(at: CACurrentMediaTime(), shown: shown) } }
+        return true
+    }
+    @discardableResult public func goto(_ number: Double) -> Bool {
+        guard fires({ $0.list.index(ofNumber: number) != nil }) else { return false }
+        enqueue { [self] in act { $0.goto(number: number, at: CACurrentMediaTime(), shown: shown) } }
+        return true
+    }
+
+    private func fires(_ test: (CueEngine) -> Bool) -> Bool {
+        waiting.load(ordering: .sequentiallyConsistent) > 0 || engine.withLock { test($0) }
+    }
+
+    private func enqueue(_ body: @escaping @Sendable () -> Void) {
+        waiting.add(1, ordering: .sequentiallyConsistent)
+        queue.async { [self] in
+            body()
+            waiting.subtract(1, ordering: .sequentiallyConsistent)
+        }
+    }
 
     /// From the timecode clock (any thread): fires cues whose trigger was crossed.
     public func timecode(_ timecode: Timecode, running: Bool = true) {
-        queue.async { [self] in act { $0.timecode(timecode, at: CACurrentMediaTime(), running: running, shown: shown) } }
+        enqueue { [self] in act { $0.timecode(timecode, at: CACurrentMediaTime(), running: running, shown: shown) } }
     }
 
     /// B446: where a fire's fades start (`DMXStore.fadeStarts`): one short sync on the DMX queue per fire (which runs after

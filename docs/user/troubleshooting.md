@@ -401,12 +401,11 @@ the picture plays ([Media library](media-library.md#audio)).
   of 5 seconds or more fires nothing ([Show control](show-control.md#triggers-and-follows)).
   Fire a skipped cue with Go to.
 - From OSC or MSC: the OSC panel's "Last received" or the MIDI panel's last
-  message shows whether it arrived (a listed Go to a number with no cue
-  arrived and fired nothing); the MSC format and device id must match
-  ([Remote control](remote-control.md#midi-show-control)). A cue command is
-  never refused, so the log has no line for it: a goto to a number that does
-  not exist fires nothing. Only `/fanous/show/mode 1` is refused, while
-  readiness blocks: the OSC panel says so in red ("Refused at …") and the
+  message shows whether it arrived; the MSC format and device id must match
+  ([Remote control](remote-control.md#midi-show-control)). A cue command that
+  would fire nothing is refused (a go at the last cue, a goto to a number with
+  no cue), and so is `/fanous/show/mode 1` while readiness blocks: the OSC
+  panel says so in red ("Refused at …: /fanous/cue/goto 7, no cue 7") and the
   [log](#logs) has "OSC/MIDI command refused".
 - After an engine start outside show mode no cue is current: Go to the
   right one. In show mode a crash or a restart keeps the current cue.

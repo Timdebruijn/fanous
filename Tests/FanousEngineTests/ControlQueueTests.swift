@@ -37,7 +37,7 @@ struct ControlQueueTests {
         let (store, _) = testStore(project: project) { store, auth in
             ProjectDocument.registerCommands(on: store, auth: auth)
             ShowCommands.register(
-                on: store, hooks: ShowCommands.Hooks(go: go, back: {}, goto: { _ in }, showMode: { _ in nil }, acknowledge: { _, _ in }, runReadiness: {}))
+                on: store, hooks: ShowCommands.Hooks(go: { go(); return true }, back: { true }, goto: { _ in true }, showMode: { _ in nil }, acknowledge: { _, _ in }, runReadiness: {}))
         }
         let dmx = DMXStore(
             patch: .standard(layers: 32, outputs: 8), fixtures: ProjectDocument.fixtures(layerCount: 32, outputs: Array(1...8)), logger: testLogger)

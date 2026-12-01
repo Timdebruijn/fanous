@@ -176,7 +176,7 @@ public final class Engine: @unchecked Sendable {
     /// B23: project versions; their file work (start, show mode, 10-minute timer, OSC load) runs on `versionsQueue`.
     private var versions: ProjectVersions?
     private var versionTimer: DispatchSourceTimer?
-    private let versionsQueue = DispatchQueue(label: "org.fanous.versions", qos: .utility)
+    let versionsQueue = DispatchQueue(label: "org.fanous.versions", qos: .utility)
     /// Versions queue only: the last OSC project load, so a repeat of the same version within the window is ignored.
     private var lastOSCLoad: (id: String, at: TimeInterval)?
     static let oscLoadRepeatWindow: TimeInterval = 2
@@ -207,7 +207,7 @@ public final class Engine: @unchecked Sendable {
         let logger = Logger(label: "protocol")
         let store = StateStore(project: [:], logger: logger)
         ProjectDocument.registerCommands(on: store, auth: RoleAuth(settingsURL: nil, shellTokenURL: nil, logger: logger))
-        ShowCommands.register(on: store, hooks: ShowCommands.Hooks(go: {}, back: {}, goto: { _ in }, showMode: { _ in nil }, acknowledge: { _, _ in }, runReadiness: {}))
+        ShowCommands.register(on: store, hooks: ShowCommands.Hooks(go: { true }, back: { true }, goto: { _ in true }, showMode: { _ in nil }, acknowledge: { _, _ in }, runReadiness: {}))
         ControlCommands.register(on: store, hooks: ControlCommands.Hooks(set: { _, _, _ in }, release: { _ in }, keep: { _ in }))
         MIDICommands.register(on: store, learn: { _, _ in })
         ProjectVersions(directory: AppPaths.versionsDirectory, logger: logger).registerCommands(on: store)
@@ -492,9 +492,8 @@ public final class Engine: @unchecked Sendable {
         ShowCommands.register(
             on: store,
             hooks: ShowCommands.Hooks(
-                // every go re-sends the cue state to OSC subscribers, also when it lands on the same cue
-                go: { cues.go(); oscFeedback?.invalidate(prefix: "/fanous/cue") }, back: { cues.back(); oscFeedback?.invalidate(prefix: "/fanous/cue") },
-                goto: { cues.goto($0); oscFeedback?.invalidate(prefix: "/fanous/cue") },
+                go: { Self.fired(cues.go(), oscFeedback) }, back: { Self.fired(cues.back(), oscFeedback) },
+                goto: { Self.fired(cues.goto($0), oscFeedback) },
                 showMode: { [weak self] on in self?.setShowMode(on) ?? nil },
                 acknowledge: { [weak self] id, on in try self?.acknowledgeReadiness(id, on) },
                 runReadiness: { [weak self] in self?.runReadiness() }))
@@ -987,25 +986,27 @@ public final class Engine: @unchecked Sendable {
         case .timecodeEnable(let on): name = "timecode.enable"; result = store.execute(name, args: ["on": .bool(on)], role: .operator)
         case .projectLoad(let key):
             // B35: a named version (or a version id); off the DMX and feed queues, the lookup reads the versions directory
-            let logger = logger
             versionsQueue.async { [weak self] in
                 guard let self else { return }
+                // B324: a refusal goes through the throttle and the OSC panel like any other command's
                 guard let id = self.versions?.resolve(key) else {
-                    logger.warning("OSC project load: no such version", metadata: ["version": "\(key)"])
+                    self.report(command, name: "project.load", .failure(CommandError("notFound", "no project version \(key)")))
                     return
                 }
                 // a console repeating the message (or a bundle sent twice) loads once
                 let now = ProcessInfo.processInfo.systemUptime
                 if let last = self.lastOSCLoad, last.id == id, now - last.at < Self.oscLoadRepeatWindow { return }
                 self.lastOSCLoad = (id, now)
-                if case .failure(let error) = store.execute("project.revert", args: ["id": .string(id)], role: .programmer) {
-                    logger.warning("OSC project load refused", metadata: ["version": "\(key)", "code": "\(error.code)", "reason": "\(error.message)"])
-                }
+                self.report(command, name: "project.load", store.execute("project.revert", args: ["id": .string(id)], role: .programmer))
             }
             return
         default: return
         }
-        // B193: nothing else says why a listed command did nothing; the throttle keeps a 40 Hz repeat to a line per window
+        report(command, name: name, result)
+    }
+
+    /// B193: nothing else says why a listed command did nothing; the throttle keeps a 40 Hz repeat to a line per window.
+    private func report(_ command: OSCCommand, name: String, _ result: Result<CommandResult, CommandError>) {
         guard case .failure(let error) = result else {
             refusals.withLock { $0.accepted(name) }  // B210: accepted now, so a next refusal of it is a new one
             return
@@ -1037,6 +1038,12 @@ public final class Engine: @unchecked Sendable {
         return ["command": .string(r.command), "code": .string(r.code), "reason": .string(r.reason), "at": .number(r.at)]
     }
 
+    /// A cue action the runner queued re-sends the cue state to OSC subscribers, also when it lands on the same cue.
+    private static func fired(_ queued: Bool, _ feedback: OSCFeedbackServer?) -> Bool {
+        if queued { feedback?.invalidate(prefix: "/fanous/cue") }
+        return queued
+    }
+
     /// A show-control command as its OSC message, for the log (MIDI cue actions map to the same commands).
     static func oscSpelling(_ command: OSCCommand) -> String {
         let p = OSCAddressMap.prefix
@@ -1047,6 +1054,7 @@ public final class Engine: @unchecked Sendable {
         case .showLock(let on): return "\(p)/show/lock \(on ? 1 : 0)"
         case .showMode(let on): return "\(p)/show/mode \(on ? 1 : 0)"
         case .timecodeEnable(let on): return "\(p)/timecode/enable \(on ? 1 : 0)"
+        case .projectLoad(let key): return "\(p)/project/load \(key)"
         default: return "\(command)"
         }
     }
