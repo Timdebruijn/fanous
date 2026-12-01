@@ -91,6 +91,9 @@ flow, from port 8000; any other port gets a UDP connection of its own,
 from a port macOS picks. After the OSC listener was made again (a network
 that went away), such a subscriber and the fixed target get feedback from
 a port macOS picks until they send something again, then from 8000 again.
+A fixed target given by a name in `settings.json` instead of an address is
+the exception: its connection keeps macOS's default port choice, and after
+the listener was made again it gets feedback only once it sends something.
 Answers and changes are OSC bundles with the timetag "immediately", at
 most 1200 bytes each; a snapshot is at most 25 ms old.
 
