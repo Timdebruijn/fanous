@@ -159,11 +159,12 @@ public final class RenderService {
             mixer.use(device: settings?.device)  // B4; queued before the first start
             if let uid = settings?.device, AudioMixer.outputDeviceID(uid: uid) == nil {
                 logger.warning("audio output device not connected; no sound plays until it is (Outputs › Audio)", metadata: ["device": "\(uid)"])
+                mixer.troubled.store(true, ordering: .relaxed)
             }
             mixer.onOutputLatency = { [unowned mixer] device, millis, clock in
                 let offset = mixer.offsetMs  // `audio.set` changes it while the engine runs
-                logger.info(
-                    "audio output opened",
+                logger.log(
+                    level: mixer.troubled.exchange(false, ordering: .relaxed) ? .warning : .info, "audio output opened",
                     metadata: [
                         "device": "\(device)", "deviceLatencyMs": "\((millis * 10).rounded() / 10)", "offsetMs": "\(offset)",
                         "clock": "\(clock)",

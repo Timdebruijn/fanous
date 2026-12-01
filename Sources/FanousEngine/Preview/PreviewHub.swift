@@ -51,6 +51,8 @@ public final class PreviewHub: @unchecked Sendable {
     /// Live layer thumbnails (B29): one producer for every `thumbs` subscriber and CITP layer stream. Set by the engine
     /// before the first tick.
     nonisolated(unsafe) public var thumbnails: ThumbnailStreamer?
+    /// Show mode (DESIGN.md §14, B42): one H.264 encoder per canvas (`capEncoders`). Guarded by `streamers`.
+    private var capped = false
 
     private let logger: Logger
 
@@ -123,8 +125,10 @@ public final class PreviewHub: @unchecked Sendable {
         let own = key == Key(target: "canvas", width: PreviewSize.defaultClass) ? canvas : all[key]
         let room = own != nil || 1 + all.count < PreviewSize.maxStreamers  // the canvas streamer counted
         if !jpeg {
-            // the canvas streamer is always counted: its own viewers are never on a fallback
-            if own === canvas || own.map(Self.encodes) == true || (room && encoderCount(all) < PreviewSize.maxEncoders) { return (own, false, false, false) }
+            // the canvas streamer is always counted: its own viewers are never on a fallback; in show mode a new encoder
+            // only for a viewer with no encoding stream of its target or its canvas to share
+            let free = room && encoderCount(all) < PreviewSize.maxEncoders && !(capped && sharable(key, in: all))
+            if own === canvas || own.map(Self.encodes) == true || free { return (own, false, false, false) }
             if let near = nearest(key, encoding: true, in: all) { return (near.streamer, false, true, near.canvas) }
         }
         // ponytail: a JPEG viewer on another size stays there when a streamer is released; H.264 ones move (`rebalance`)
@@ -149,6 +153,57 @@ public final class PreviewHub: @unchecked Sendable {
         if target.hasPrefix("canvas") { return target }
         let id = canvasOf?(target) ?? 1
         return id == 1 ? "canvas" : "canvas:\(id)"
+    }
+
+    /// `nearest` has an encoding stream for `key`: one of its target or of its canvas (canvas 1's own streamer too).
+    private func sharable(_ key: Key, in all: [Key: PreviewStreamer]) -> Bool {
+        let group = canvasTarget(of: key.target)
+        if group == "canvas", Self.encodes(canvas) { return true }
+        return all.contains { k, streamer in (k.target == key.target || k.target == group) && Self.encodes(streamer) }
+    }
+
+    /// Show mode on (B42): one H.264 encoder per canvas, the rest of their viewers on the fallback `choose` would give
+    /// them at the limit, each told in its new stream's `stream` description (B96), and listed in `fallbacks` so that
+    /// leaving show mode gives them their own again (`rebalance`). Each canvas keeps one encoding stream: its own
+    /// stream (canvas 1: also its always-counted streamer) when one encodes, which every viewer of the canvas can share,
+    /// else one of its outputs or layers; of those the one with the most H.264 viewers, on a tie the largest. A viewer
+    /// with no encoding stream of its target or its canvas to go to keeps its encoder: never JPEG on an H.264 stream
+    /// (the browser drops those frames, B86), never black. ponytail: one encoder per canvas is not a number DESIGN §14
+    /// gives; the owner may change it.
+    public func capEncoders(_ on: Bool) {
+        let waiting = streamers.withLock { all -> Bool in
+            capped = on
+            guard on else { return !fallbacks.isEmpty }
+            var encoding = all.filter { Self.encodes($0.value) }.map { (key: $0.key, streamer: $0.value) }
+            if Self.encodes(canvas) { encoding.append((Key(target: "canvas", width: PreviewSize.defaultClass), canvas)) }
+            // the target last, so equal ranks fall the same way every run
+            func rank(_ e: (key: Key, streamer: PreviewStreamer)) -> (Int, Int, Int, String) {
+                (e.key.target == canvasTarget(of: e.key.target) ? 1 : 0, e.streamer.subscriberList.count { !$0.jpeg }, e.key.width, e.key.target)
+            }
+            var kept: [String: (key: Key, streamer: PreviewStreamer)] = [:]
+            for e in encoding {
+                let group = canvasTarget(of: e.key.target)
+                if let k = kept[group], rank(k) >= rank(e) { continue }
+                kept[group] = e
+            }
+            for (key, streamer) in encoding {
+                guard let to = kept[canvasTarget(of: key.target)], to.streamer !== streamer else { continue }
+                for sub in streamer.subscriberList where !sub.jpeg {
+                    // the viewer's own (target, size): its key, or the one it waits for when already on a fallback
+                    let index = fallbacks.firstIndex { $0.subscriber.connection === sub.connection && $0.subscriber.stream == sub.stream }
+                    let own = index.map { fallbacks[$0].key } ?? key
+                    guard to.key.target == own.target || to.key.target == canvasTarget(of: own.target) else { continue }
+                    streamer.remove(connection: sub.connection, stream: sub.stream)
+                    var moved = sub
+                    moved.fallback = to.key.target != own.target
+                    to.streamer.subscribe(moved)
+                    if index == nil { fallbacks.append((sub, own)) }
+                }
+            }
+            release(&all)
+            return false
+        }
+        if waiting { schedule { [weak self] in self?.rebalance() } }
     }
 
     /// Streamers with an H.264 subscriber, each with its VideoToolbox session (B66), and the canvas one, always counted.

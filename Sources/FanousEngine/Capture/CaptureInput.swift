@@ -136,6 +136,7 @@ public class CaptureInput: NSObject, LiveTextureSource, AVCaptureVideoDataOutput
                 try start(device, fps: fps, canvas: canvas)
             } catch {
                 logger.warning("capture \(name) could not start", metadata: ["error": "\(error)"])
+                Self.failedStarts.withLock { _ = $0.insert(device.uniqueID) }
                 slot.withLock { $0.failure = "\(error)" }
             }
         }
@@ -144,6 +145,9 @@ public class CaptureInput: NSObject, LiveTextureSource, AVCaptureVideoDataOutput
     deinit {
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
     }
+
+    /// Devices whose last start failed (by unique id): the next open's format line ends that warning (B42).
+    static let failedStarts = Mutex<Set<String>>([])
 
     // MARK: Permission
 
@@ -324,8 +328,9 @@ public class CaptureInput: NSObject, LiveTextureSource, AVCaptureVideoDataOutput
             $0.subtype = subtype
             if $0.width == 0 { ($0.width, $0.height) = (Int(dims.width), Int(dims.height)) }
         }
-        logger.info(
-            "capture \(name): \(subtype) \(dims.width)x\(dims.height) @ \(minDuration > 0 ? 1 / minDuration : 0)",
+        let afterFailure = Self.failedStarts.withLock { $0.remove(device.uniqueID) != nil }  // ends "could not start" (B42)
+        logger.log(
+            level: afterFailure ? .warning : .info, "capture \(name): \(subtype) \(dims.width)x\(dims.height) @ \(minDuration > 0 ? 1 / minDuration : 0)",
             metadata: [
                 "output": "\(fourCCString(pixelFormat))", "minRate": "\(maxDuration > 0 ? 1 / maxDuration : 0)", "preset": "\(session.sessionPreset.rawValue)",
                 "canvasRate": "\(fps)", "locked": "\(locked)",

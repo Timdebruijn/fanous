@@ -988,7 +988,8 @@ public final class MediaLoader: @unchecked Sendable {
                     loaded[i] = .max  // never a packed key: what the layer wants now is opened below
                     layers[i].mediaStatus.withLock { $0.notCome = nil }  // about a selection the layer has left
                 }
-                logger.info("media open answered after a newer selection, dropped", metadata: ["layer": "\(i + 1)", "media": "\(answer.key)"])
+                // a warning when it ends "media open not answering" (a given-up open, B42)
+                logger.log(level: givenUp ? .warning : .info, "media open answered after a newer selection, dropped", metadata: ["layer": "\(i + 1)", "media": "\(answer.key)"])
                 (try? answer.result.get())?.marker?.end(clean: false)  // no decoder comes for it: its frames are not through (B440)
                 continue
             }
@@ -996,6 +997,9 @@ public final class MediaLoader: @unchecked Sendable {
                 logger.error("media open failed", metadata: ["layer": "\(i + 1)", "media": "\(answer.key)", "error": "\(error)"])
                 notCome(i, answer.key, "\(answer.url.lastPathComponent): \(error.clientText)")
                 continue
+            }
+            if givenUp {  // ends "media open not answering" (B42)
+                logger.warning("media open answered after it was given up; the file plays", metadata: ["layer": "\(i + 1)", "media": "\(answer.key)"])
             }
             let playback = autoreleasepool { finish(answer.key, layer: i, url: answer.url, answer.result) }
             (syphonOpen[i], captureOpen[i]) = (nil, nil)
@@ -1053,6 +1057,7 @@ public final class MediaLoader: @unchecked Sendable {
                     "file": "\(watches[i].marker.url.lastPathComponent)", "after": "\(hangAfter)", "marked": "\(watches[i].hang != nil)",
                 ])
             } else if !overrun, watches[i].tried {
+                logger.warning("decode call returned", metadata: ["file": "\(watches[i].marker.url.lastPathComponent)"])  // ends "not returning" (B42)
                 watches[i].hang?.end(clean: false)  // the call returned: a hang is no proof the file decodes
                 (watches[i].hang, watches[i].tried) = (nil, false)
             }

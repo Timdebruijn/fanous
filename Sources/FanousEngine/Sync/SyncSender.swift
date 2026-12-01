@@ -193,15 +193,21 @@ final class SyncSender: @unchecked Sendable {
             case .sent:
                 packetsOut.wrappingAdd(1, ordering: .relaxed)
                 lastError = 0
+                if sendTrouble {  // ends "sync packet not sent" or "sync packets dropped" (B42)
+                    sendTrouble = false
+                    logger.warning("sync packets sent again", metadata: ["target": "\(settings.target)"])
+                }
             case .dropped:
                 let dropped = packetsDropped.wrappingAdd(1, ordering: .relaxed).newValue
                 if now - lastDropLog >= 60 {
                     lastDropLog = now
+                    sendTrouble = true
                     logger.warning("sync packets dropped (send buffer full)", metadata: ["dropped": "\(dropped)", "target": "\(settings.target)"])
                 }
             case .failed(let error):
                 if error != lastError {
                     lastError = error
+                    sendTrouble = true
                     logger.warning("sync packet not sent", metadata: ["errno": "\(error)", "target": "\(settings.target)"])
                 }
             }
@@ -248,17 +254,24 @@ final class SyncSender: @unchecked Sendable {
         var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
         let to =
             "\(String(cString: inet_ntop(AF_INET, &address.sin_addr, &text, socklen_t(text.count))!)):\(UInt16(bigEndian: address.sin_port))"
-        if to != lastHost { logger.info("sync sending", metadata: ["to": "\(to)"]) }
+        // a warning when it ends "sync not sent" (B42)
+        if to != lastHost { logger.log(level: notSent ? .warning : .info, "sync sending", metadata: ["to": "\(to)"]) }
         lastHost = to
+        notSent = false
         return address
     }
 
     /// Sender thread only.
     private var lastHost = ""
+    /// Sender thread only: "sync packet not sent" or "sync packets dropped" was logged and no packet has gone since.
+    private var sendTrouble = false
+    /// Sender thread only: the last outcome was "sync not sent".
+    private var notSent = false
 
     private func nowhere(_ reason: String) -> sockaddr_in? {
         if lastHost != reason { logger.warning("sync not sent", metadata: ["reason": "\(reason)"]) }
         lastHost = reason
+        notSent = true
         return nil
     }
 }

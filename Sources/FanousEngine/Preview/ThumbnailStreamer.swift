@@ -12,12 +12,13 @@ import QuartzCore
 import Synchronization
 import VideoToolbox
 
-/// Live per-layer thumbnails (DESIGN.md §11.3, B29). Every 250 ms, only while a `thumbs` subscriber or a CITP layer
-/// stream wants them, `Compositor.drawThumbnails` draws each visible layer alone into its 160-px cell of one atlas on
-/// the tick's command buffer (right after the canvas pass); the atlas is copied into a pooled BGRA pixel buffer (no
-/// readback) and on this streamer's own utility queue one JPEG per layer is cut from its cell. A frame goes out only
-/// when a layer's JPEG changed (a still layer costs one frame); a new subscriber, or one whose frame was dropped, gets
-/// the whole set with the next pass. One producer for all; while a set is being encoded the next pass is skipped.
+/// Live per-layer thumbnails (DESIGN.md §11.3, B29). Every 250 ms (every second in show mode, B42), only while a
+/// `thumbs` subscriber or a CITP layer stream wants them, `Compositor.drawThumbnails` draws each visible layer alone into
+/// its 160-px cell of one atlas on the tick's command buffer (right after the canvas pass); the atlas is copied into a
+/// pooled BGRA pixel buffer (no readback) and on this streamer's own utility queue one JPEG per layer is cut from its
+/// cell. A frame goes out only when a layer's JPEG changed (a still layer costs one frame); a new subscriber, or one whose
+/// frame was dropped, gets the whole set with the next pass. One producer for all; while a set is being encoded the next
+/// pass is skipped.
 public final class ThumbnailStreamer: @unchecked Sendable {
     struct Thumb: Equatable {
         var jpeg: [UInt8]
@@ -46,14 +47,17 @@ public final class ThumbnailStreamer: @unchecked Sendable {
     private let latest = Mutex<[Thumb]>([])
     /// Set by the CITP server: true while a console streams a layer.
     nonisolated(unsafe) public var externalWanted: (@Sendable () -> Bool)?
+    /// Show mode (B42): a pass a second instead of four, except while a console streams a layer (CITP is part of the show).
+    public let showMode = Atomic<Bool>(false)
     /// Tests: produce without subscribers.
     nonisolated(unsafe) var alwaysEncode = false
     /// Atlas passes drawn (`/metrics` `preview.thumbnailPasses`): stays put while nobody watches.
     public let passes = Atomic<Int>(0)
     /// Microseconds the last set took to encode (all its JPEGs), `/metrics` `preview.thumbnailEncodeMs`.
     public let encodeMicros = Atomic<Int>(0)
-    /// A set is on its way to (or being cut on) the queue: the next pass is skipped, so buffers never pile up.
-    private let encoding = Atomic<Bool>(false)
+    /// A set is on its way to (or being cut on) the queue: the next pass is skipped, so buffers never pile up. Internal:
+    /// a test waits for it.
+    let encoding = Atomic<Bool>(false)
     /// Tests: every published set (nil = the layer shows nothing).
     nonisolated(unsafe) var onPublish: (([Thumb?]) -> Void)?
 
@@ -91,7 +95,9 @@ public final class ThumbnailStreamer: @unchecked Sendable {
 
     private var isPassTick: Bool {
         guard let compositor else { return false }
-        return compositor.ticks.load(ordering: .relaxed) % ThumbnailAtlas.everyNth(fps: compositor.fps) == 0
+        let slow = showMode.load(ordering: .relaxed) && externalWanted?() != true
+        let every = ThumbnailAtlas.everyNth(fps: compositor.fps, interval: slow ? ThumbnailAtlas.showModeInterval : ThumbnailAtlas.interval)
+        return compositor.ticks.load(ordering: .relaxed) % every == 0
     }
 
     /// Adds a subscriber; it gets the whole current set with the next pass (later frames only carry changes).

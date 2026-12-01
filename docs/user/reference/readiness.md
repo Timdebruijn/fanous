@@ -56,6 +56,7 @@ the id the API's `readiness.acknowledge` and `readiness.unacknowledge` take and 
 | OSC port 8000 available | An OSC listener (UDP or TCP 8000) is down now, for the same reasons as Art-Net; a program that holds only TCP 8000 (a development web server) keeps it on a warning while OSC over UDP works | "listening", "not listening: UDP: …, trying again", "not listening: TCP: …, trying again" | Quit a program that holds port 8000 (`sudo lsof -nP -i:8000`), or check the network: the engine listens again by itself within 5 s | Warns | `oscport` |
 | All outputs bound to their displays | An output is lost or unassigned, or no output is bound at all (also with no outputs) | "N bound", "no output bound", "lost: […], unassigned: […]" | Connect the displays, assign every output | Fails | `outputs` |
 | Outputs in their desired display mode | A bound output's Mode is not available on its display, was not applied in show mode, is no multiple of the canvas rate, or conflicts with another output on the display; for an output without a Mode, the rate its display runs at in show mode (another output's Mode on it, else the current rate) is no multiple of the canvas rate | "applied in show mode, or none set", or the output's note | Pick an available mode for the output (Outputs › Mode), or set it in System Settings › Displays | Warns | `modes` |
+| Output displays not mirrored | A bound output's display is in a mirror set: it shows another display's picture, or another display shows its (System Settings › Displays › Use as) | "not mirrored, or none bound", "mirrored: Output 2: LG HDR 4K" | System Settings › Displays: set the display's Use as to Extended display | Warns | `mirroring` |
 | Sync groups have one master | A slave playing a movie has no master, a group has two masters, or this Mac's master is outranked | "every slave in use has one master, or none in use", "Layer 2 (group 1): no master" | Set exactly one layer per group to master (Sync channel); a slave without a master plays on its own | Warns | `syncmaster` |
 | Sync packets arriving | A slave in use is lost (no packets for 2 s) | "arriving, or no slave in use", "lost (freewheeling): Layer 2 (group 1)" | Check the master machine and the network; sync uses UDP port 8002 by default (System › Sync) | Warns | `syncpackets` |
 | Camera permission granted | A layer shows a camera (folder 0, 1–20) and the permission is not granted; nothing in use passes | "no capture device in use", "camera: denied" | System Settings › Privacy & Security › Camera, then Engine › Restart Engine | Fails | `camera` |
@@ -104,11 +105,11 @@ the log only.
 In show mode every check that changes something logs one line, "readiness
 changed in show mode": `failing` the items that started failing,
 `acknowledged` those of them that are acknowledged, `passing` the items that
-pass again, and `blocking` what blocks now (`none` for an empty list). It is
-a warning when an item started blocking, otherwise info. Acknowledging and
+pass again, and `blocking` what blocks now (`none` for an empty list). Acknowledging and
 taking back log their own line, "readiness acknowledged in show mode" and
 "readiness acknowledgement taken back in show mode", with `item` and
-`blocking`. After a resumed show the acknowledgements are gone, so the first
+`blocking`. All three lines are warnings, because show mode writes nothing
+below warning. After a resumed show the acknowledgements are gone, so the first
 check logs every failing item as blocking.
 
 <img src="../images/banner-readiness.png" width="1396" alt="The yellow banner: readiness: dmx, spotlight, updates, with the line Show mode is blocked by failed readiness checks, and the buttons Recent messages and Dismiss">

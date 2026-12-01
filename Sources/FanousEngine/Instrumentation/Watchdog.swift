@@ -95,7 +95,7 @@ final class Watchdog: @unchecked Sendable {
             case .fine: break
             case .warn(let age):
                 logger.warning("watchdog: the \(name) has not moved for \(String(format: "%.1f", age)) s", metadata: ["exitAfter": "\(exitAfter.map { "\($0) s" } ?? "off")"])
-            case .recovered(let age): logger.notice("watchdog: the \(name) moves again after \(String(format: "%.1f", age)) s")
+            case .recovered(let age): logger.warning("watchdog: the \(name) moves again after \(String(format: "%.1f", age)) s")
             case .exit:
                 exitLines[i].withUnsafeBufferPointer { line in
                     _ = write(2, line.baseAddress, line.count)

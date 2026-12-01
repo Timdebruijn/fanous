@@ -62,8 +62,9 @@ on the night, [Troubleshooting](troubleshooting.md).
 - [ ] One network interface for the console network: Wi-Fi off when the
       console is on Ethernet, or the universe's Interface set to it (Patch ›
       Universes).
-- [ ] Displays extended, not mirrored (Fanous does not check this); each
-      output's Mode set, so show mode applies it.
+- [ ] Displays extended, not mirrored (the readiness item **Output displays
+      not mirrored** warns about an output's display); each output's Mode
+      set, so show mode applies it.
 - [ ] Firewall allows `fanousd` ([Getting started](getting-started.md#firewall-and-network));
       done when the iPad loads the UI.
 - [ ] Engine menu first line reads "Engine <version> running · service
@@ -195,6 +196,15 @@ While show mode is on:
   exempt from App Nap;
 - the ingest queue is paused, the cursor hidden over the outputs, every
   display on its output's Mode;
+- the log holds warnings and errors only (with "show mode entered" and
+  "show mode left"): the info lines are back when you leave
+  ([Logs](troubleshooting.md#logs));
+- the Layers screen's live pictures come once a second instead of four
+  times (a console streaming a layer over CITP keeps four);
+- one H.264 preview encoder per canvas: an output or a layer preview shows
+  its canvas's stream ("· canvas fallback"), another size the size that
+  encodes (the one most previews watch); a preview with nothing on its
+  canvas to share keeps its own; each gets its own back when show mode ends;
 - a canvas change, a library root change and a version revert are refused
   or wait; entering saved an automatic version when the project changed.
 

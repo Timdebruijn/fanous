@@ -25,8 +25,10 @@ final class RecoveringListener: @unchecked Sendable {
     private let queue: DispatchQueue
     private let logger: Logger
     private let make: () throws -> NWListener
-    /// Every state of the current listener, after this type's own handling (on `queue`).
-    private let onState: (NWListener.State, NWListener) -> Void
+    /// Every state of the current listener, after this type's own handling (on `queue`), with the level for a
+    /// "listening" line at `.ready`: warning when it ends a failure or wait this type logged, so in show mode (warnings
+    /// and errors only) the end of a logged problem is logged too (B42); info at a normal start.
+    private let onState: (NWListener.State, NWListener, Logger.Level) -> Void
     private let current = Mutex<NWListener?>(nil)
     private let problem = Mutex<String?>(nil)
     /// `queue` only.
@@ -37,7 +39,7 @@ final class RecoveringListener: @unchecked Sendable {
 
     init(
         name: String, queue: DispatchQueue, logger: Logger, make: @escaping () throws -> NWListener,
-        onState: @escaping (NWListener.State, NWListener) -> Void = { _, _ in }
+        onState: @escaping (NWListener.State, NWListener, Logger.Level) -> Void = { _, _, _ in }
     ) {
         self.name = name
         self.queue = queue
@@ -81,11 +83,13 @@ final class RecoveringListener: @unchecked Sendable {
         // a `.ready` queued before the stop (an attempt that ran just before it) must not start a beacon or a Bonjour
         // registration that nothing cancels any more
         guard !stopped else {
-            if case .cancelled = state { onState(state, listener) }
+            if case .cancelled = state { onState(state, listener, .info) }
             return
         }
+        var level = Logger.Level.info
         switch state {
         case .ready:
+            if logged != nil { level = .warning }
             attempts = 0
             logged = nil
             problem.withLock { $0 = nil }
@@ -97,7 +101,7 @@ final class RecoveringListener: @unchecked Sendable {
             failed(error)
         default: break
         }
-        onState(state, listener)
+        onState(state, listener, level)
     }
 
     private func failed(_ error: any Error) {

@@ -679,6 +679,67 @@ import Testing
         #expect(rig.hub.encoders == 4)
     }
 
+    /// B42: show mode keeps one H.264 encoder per canvas: canvas 1's own streamer, canvas 2's own stream. The other
+    /// viewers move to their canvas's stream, told in their subscriber (`stream` descriptions); a new viewer gets that
+    /// fallback too. Leaving gives the moved viewers their own encoders back (`rebalance`).
+    @Test func showModeCapsEncodersAtOnePerCanvasAndLeavingGivesThemBack() async throws {
+        let r = try LimitRig(), rig = r.rig
+        let (a, b, c, d) = (rig.connection(), rig.connection(), rig.connection(), rig.connection())
+        #expect(rig.streamer("canvas", width: nil, a) === rig.hub.canvas)
+        let output1 = try #require(rig.streamer("output:1", width: 640, b))
+        _ = try #require(rig.streamer("output:3", width: 640, c))  // on canvas 2
+        let canvas2 = try #require(rig.streamer("canvas:2", width: 640, d))
+        #expect(rig.hub.encoders == 4)
+
+        rig.hub.capEncoders(true)
+        #expect(rig.hub.encoders == 2, "canvas 1 and canvas 2")
+        #expect(rig.hub.keys == [.init(target: "canvas:2", width: 640)], "the output streamers went with their viewers")
+        #expect(rig.hub.canvas.subscriberList.first { $0.connection === b }.map { !$0.jpeg && $0.fallback } == true, "b: canvas 1's stream, flagged")
+        #expect(canvas2.subscriberList.first { $0.connection === c }.map { !$0.jpeg && $0.fallback } == true, "c: canvas 2's stream, flagged")
+        #expect(!output1.hasSubscribers)
+        let e = rig.connection()
+        #expect(rig.served("output:2", width: 640, e).map { $0.streamer === rig.hub.canvas && !$0.jpeg } == true, "a new viewer: the fallback")
+        #expect(rig.hub.encoders == 2)
+
+        rig.hub.capEncoders(false)
+        let own1 = PreviewHub.Key(target: "output:1", width: 640), own3 = PreviewHub.Key(target: "output:3", width: 640)
+        #expect(await waitUntil { rig.hub.keys.isSuperset(of: [own1, own3]) }, "b and c have their own again")
+        #expect(!rig.hub.canvas.subscriberList.contains { $0.connection === b } && !canvas2.subscriberList.contains { $0.connection === c })
+        #expect(rig.hub.encoders == 4, "e, the youngest fallback, waits on canvas 1 at the limit")
+    }
+
+    /// B42 review: the stream a canvas keeps is the one that encodes, with the most viewers, the largest on a tie: a lone
+    /// 1280 canvas viewer stays at 1280, canvas 2 keeps its busier 1280 stream over 320. A viewer with no encoding stream of
+    /// its target or its canvas (canvas 2 has only an output's) gets its own encoder, not JPEG.
+    @Test func showModeKeepsTheBusiestLargestStreamAndNeverRefusesAViewerWithNothingToShare() throws {
+        let r = try LimitRig(), rig = r.rig
+        rig.hub.canvasOf = { $0 == "output:3" || $0 == "output:5" ? 2 : 1 }
+        let (x, y, z1, z2) = (rig.connection(), rig.connection(), rig.connection(), rig.connection())
+        let canvas1280 = try #require(rig.streamer("canvas", width: 1280, x))
+        _ = try #require(rig.streamer("canvas:2", width: 320, y))
+        let canvas2At1280 = try #require(rig.streamer("canvas:2", width: 1280, z1))
+        #expect(rig.streamer("canvas:2", width: 1280, z2) === canvas2At1280)
+        #expect(rig.hub.encoders == 4)
+        rig.hub.capEncoders(true)
+        #expect(canvas1280.subscriberList.map(\.stream) == [1], "x keeps its 1280 stream: canvas 1's 640 one has no viewer")
+        #expect(canvas2At1280.subscriberList.count == 3, "y moved up to the busier 1280 stream")
+        #expect(canvas2At1280.subscriberList.first { $0.connection === y }?.fallback == false, "its own target")
+        #expect(rig.hub.encoders == 3, "the canvas one counted, and one per canvas")
+        // a new viewer of another size shares canvas 1's encoding 1280 stream
+        #expect(rig.streamer("output:2", width: 960, rig.connection()) === canvas1280)
+        rig.hub.capEncoders(false)
+
+        let other = try LimitRig(), hub = other.rig.hub
+        hub.canvasOf = { $0 == "output:3" || $0 == "output:5" ? 2 : 1 }
+        _ = try #require(other.rig.streamer("output:3", width: 640, other.rig.connection()))
+        hub.capEncoders(true)
+        let viewer = try #require(other.rig.served("output:5", width: 640, other.rig.connection()))
+        #expect(!viewer.jpeg && hub.keys.contains(.init(target: "output:5", width: 640)), "nothing to share on canvas 2: its own encoder")
+        // nor on canvas 1, whose own streamer has no H.264 viewer: a 1280 canvas viewer gets 1280, not the idle 640
+        let lone = try #require(other.rig.served("canvas", width: 1280, other.rig.connection()))
+        #expect(!lone.jpeg && lone.streamer !== hub.canvas && lone.streamer.width == 1280)
+    }
+
     /// B253: an encoder released while a rebalance walks goes to the oldest waiting viewer, not to a younger one the walk
     /// reaches after the release. Driven step by step: the rebalances run when the test says, and b leaves right after the
     /// walk found f blocked and before it reached g.

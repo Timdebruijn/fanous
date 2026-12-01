@@ -35,8 +35,8 @@ public final class ArtNetReceiver: @unchecked Sendable {
                 receive(on: flows.adopt(connection), from: Self.host(of: connection.endpoint))
             }
             return listener
-        } onState: { [logger, port, flows] state, listener in
-            if case .ready = state { logger.info("Art-Net listening", metadata: ["port": "\(listener.port?.rawValue ?? port)"]) }
+        } onState: { [logger, port, flows] state, listener, level in
+            if case .ready = state { logger.log(level: level, "Art-Net listening", metadata: ["port": "\(listener.port?.rawValue ?? port)"]) }
             if case .failed = state { flows.stop() }
         }
     }
@@ -210,7 +210,7 @@ public final class SACNReceiver: @unchecked Sendable {
             return nil
         }
         attempts = 0
-        problem.withLock { $0 = nil }
+        let wasFailing = problem.withLock { problem in defer { problem = nil }; return problem != nil }
         var on: Int32 = 1  // each datagram carries the mach time the kernel queued it at (B311, as sync does since B317)
         setsockopt(fd, SOL_SOCKET, SO_TIMESTAMP_MONOTONIC, &on, socklen_t(MemoryLayout<Int32>.size))
         let reader = DispatchSource.makeReadSource(fileDescriptor: fd, queue: store.queue)
@@ -220,7 +220,8 @@ public final class SACNReceiver: @unchecked Sendable {
         self.reader = reader
         reader.resume()
         let port = UDPSend.localPort(fd) ?? port
-        logger.info("sACN listening", metadata: ["port": "\(port)"])
+        // a warning when it ends "sACN port not bound": show mode logs the end of every problem it logged (B42)
+        logger.log(level: wasFailing ? .warning : .info, "sACN listening", metadata: ["port": "\(port)"])
         joined = []  // a new socket has no memberships
         apply()
         return port
@@ -312,7 +313,8 @@ public final class SACNReceiver: @unchecked Sendable {
         }
         if failed != self.failed || desired != joined {
             if !failed.isEmpty { logger.warning("sACN multicast not joined; retrying", metadata: ["interfaces": "\(failed)"]) }
-            if desired != joined { logger.info("sACN multicast joined", metadata: ["groups": "\(wanted)"]) }
+            // a warning when it follows "not joined" (B42)
+            if desired != joined { logger.log(level: self.failed.isEmpty ? .info : .warning, "sACN multicast joined", metadata: ["groups": "\(wanted)"]) }
         }
         self.failed = failed
         joined = desired
@@ -391,8 +393,8 @@ public final class OSCReceiver: @unchecked Sendable {
                 receiveDatagrams(on: flow, from: source)
             }
             return udp
-        } onState: { [logger, port, flows] state, udp in
-            if case .ready = state { logger.info("OSC listening", metadata: ["udp": "\(udp.port?.rawValue ?? port)", "tcp": "\(port)"]) }
+        } onState: { [logger, port, flows] state, udp, level in
+            if case .ready = state { logger.log(level: level, "OSC listening", metadata: ["udp": "\(udp.port?.rawValue ?? port)", "tcp": "\(port)"]) }
             // a subscriber's or the fixed target's reply path goes too: its next datagram makes a new flow (`adopt`)
             if case .failed = state { flows.stop() }
         }
@@ -407,8 +409,8 @@ public final class OSCReceiver: @unchecked Sendable {
                     on: connection, decoder: SLIPDecoder(), from: Self.source(connection) { connection.send(content: Data(SLIPDecoder.encode($0)), completion: .idempotent) })
             }
             return tcp
-        } onState: { [logger, port] state, tcp in
-            if case .ready = state { logger.info("OSC TCP listening", metadata: ["tcp": "\(tcp.port?.rawValue ?? port)"]) }
+        } onState: { [logger, port] state, tcp, level in
+            if case .ready = state { logger.log(level: level, "OSC TCP listening", metadata: ["tcp": "\(tcp.port?.rawValue ?? port)"]) }
         }
     }
 

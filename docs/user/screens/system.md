@@ -39,7 +39,9 @@ readiness list; when an item blocks, the switch snaps back, the page scrolls
 to Readiness and the yellow banner names the items. The status bar's tag does
 the same with a popover. While a library root change is in progress the switch snaps back without scrolling, and the banner says to try again in a few seconds. While show mode is on the Mac and the displays stay
 awake, the ingest queue and the library's thumbnails are paused, the cursor is hidden on the outputs, each
-display runs the mode its output asks for, and the state is written to disk
+display runs the mode its output asks for, the log holds warnings and errors only, live layer pictures come once a
+second, previews share one H.264 encoder per canvas
+([Show-day checklist](../show-day-checklist.md#show-mode)), and the state is written to disk
 every 30 s so the engine resumes show mode when it starts within two hours
 of the last write, after a crash, a restart or a power cut
 ([Show-day checklist](../show-day-checklist.md#what-comes-back-after-the-engine-stops));
@@ -57,7 +59,7 @@ a planned Restart, Shut Down or Log Out leaves show mode.
 | Item row | A dot, the title, what it found in monospace, a fix hint when it is not ok, and **Acknowledge** (programmer) for a failed item, or a badge. Acknowledging accepts the risk: show mode can then start although the item still fails. Do it only for something you decided on purpose, such as a spare display that is not connected. On an acknowledged row the same button reads **Take back** (programmer): the item blocks again |
 | Badges | **warning** (yellow, never blocks), **blocking** (red, cannot be acknowledged: Supported hardware), **acknowledged** (yellow), **manual** (grey outline: Fanous cannot read it, check by hand). A **failed** item (red dot) shows the Acknowledge button instead of a badge |
 
-The 28 items with their thresholds and fixes:
+The 29 items with their thresholds and fixes:
 [Readiness items](../reference/readiness.md). An
 acknowledgement ends when it is taken back, show mode is left, the engine
 restarts, or (only outside show mode) the item passes a check: green or

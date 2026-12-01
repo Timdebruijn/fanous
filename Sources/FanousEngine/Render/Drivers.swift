@@ -167,7 +167,7 @@ public final class DrawableLoopDriver: @unchecked Sendable {
                     logger.warning("no drawable from the master display: ticking without it", metadata: ["missed": "\(missedInRow)"])
                 }
             } else if missedInRow > 0 {
-                logger.notice("drawables from the master display back after \(missedInRow) missed")
+                logger.warning("drawables from the master display back after \(missedInRow) missed")
                 missedInRow = 0
             }
         }

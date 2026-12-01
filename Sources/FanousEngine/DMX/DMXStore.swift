@@ -215,19 +215,19 @@ public final class DMXStore: @unchecked Sendable {
                 "two Art-Net senders on one universe; Art-Net has no priority: the first is in control, the other standby",
                 metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)"])
         case .takenByCancel:
-            logger.info("Art-Net control of a universe taken (AcCancelMerge)", metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)"])
+            logger.warning("Art-Net control of a universe taken (AcCancelMerge)", metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)"])
         case .mergeJoined:
-            logger.info("Art-Net sender joined the merge", metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)", "joined": "\(notice.other)"])
+            logger.warning("Art-Net sender joined the merge", metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)", "joined": "\(notice.other)"])
         case .mergeLeft:
-            logger.info(
+            logger.warning(
                 "Art-Net sender left the merge after \(Int(ArtNetUniverseState.mergeHold)) s of silence; the other's levels alone from now",
                 metadata: ["universe": "\(notice.universe)", "left": "\(notice.other)", "senders": "\(notice.source)"])
         case .mergeStopped:
-            logger.info(
+            logger.warning(
                 "both Art-Net senders of a merge stopped; the last merge result holds",
                 metadata: ["universe": "\(notice.universe)", "dropped": "\(notice.other)", "kept": "\(notice.source)"])
         case .takenByTimeout:
-            logger.info(
+            logger.warning(
                 "Art-Net control of a universe passed to the standby: the sender in control was silent for \(String(format: "%.1f", notice.silence)) s",
                 metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)"])
         }
@@ -519,7 +519,7 @@ public final class DMXStore: @unchecked Sendable {
         limits.add(table.takeRefused())
         guard lastWarned.map({ now - $0 >= logBudget.warnEvery }) ?? !limits.isEmpty else { return }
         if limits.isEmpty {
-            logger.info("DMX limits: nothing refused for a minute")
+            logger.warning("DMX limits: nothing refused for a minute")  // ends the warnings below (B42)
             lastWarned = nil
             return
         }

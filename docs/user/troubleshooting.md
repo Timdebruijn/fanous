@@ -148,7 +148,8 @@ silent ([the limits](reference/files-and-ports.md)). What the log says:
   answer to the engine's ping, for 45 s: it went to sleep, out of Wi-Fi
   range, or its battery died. Its UI shows "Connection lost" when it wakes
   and reconnects by itself. "WebSocket closed: no hello" is a client that
-  connected and did not log in within 10 s.
+  connected and did not log in within 10 s. Both come at most once a minute
+  per address.
 - "CITP connection refused: too many open from one address": a console
   holds 8 CITP connections already. "CITP client closed: stalled": a console
   stopped reading what the engine sends, or left half a message, for 30 s;
@@ -160,7 +161,8 @@ silent ([the limits](reference/files-and-ports.md)). What the log says:
   stream frames dropped": a console is not reading as fast as the engine
   sends (a slow link, or a console that stopped reading); the engine skips
   status and stream frames for it, and answers its next requests once it has
-  read what is waiting.
+  read what is waiting; "CITP client caught up" when it reads again. At most
+  one "behind" line a minute per console.
 - "moved the upload's copy to the Trash with its ingest job" (with the
   `file`): **Remove** on a finished upload job moved the copy its upload
   left in `_incoming/` to the Trash. A copy whose job left the list by
@@ -213,7 +215,10 @@ page does not load at all, check the address
 
 A preview that is a still image updating five times a second is the JPEG
 fallback instead of H.264: the browser cannot decode the stream, or the
-engine's four encoders are taken. The engine keeps at most 8 preview
+engine's four encoders are taken. In show mode each canvas has one encoder:
+an output or a layer preview shows its canvas's stream, another size the size
+that encodes, until show mode ends; only a preview with nothing on its canvas
+to share gets an encoder of its own. The engine keeps at most 8 preview
 streams across every browser: past that a preview shows the canvas ("·
 canvas fallback") or "no preview · at most 8 preview streams…". Such a
 preview does not come back by itself: open the screen again once another
@@ -602,6 +607,40 @@ The same lines are in the unified log under the subsystem `org.fanous`:
 log show --predicate 'subsystem == "org.fanous"' --last 1h
 ```
 
+In show mode the engine writes warnings and errors only, to the file, the
+unified log and the terminal alike, so a quiet log during a show is normal:
+leave show mode when you need the info lines; warnings and errors are always
+there. "show mode entered" and "show mode left" are warnings. So is a line
+that ends a problem logged before it: "… listening" after "… failed; trying
+again" (at a normal start these are info), "sACN multicast joined" after "not
+joined", "sync listening" after "sync port in use", "sync sending" after
+"sync not sent", "sync packets sent again" after "sync packet not sent" or
+"sync packets dropped", "MIDI input listening" and "MTC input listening"
+after a failed input, "LTC input running" after a failed input, `decode
+recovered`, "decode call returned" after "decode call not returning",
+"drawables from the master display back after N missed", "output window"
+after "display has no screen", "capture …: <format>" after "capture … could
+not start" or "capture … failed", "media open answered after it was given
+up; the file plays" and "media open answered after a newer selection,
+dropped" after "media open not answering", "audio output opened" after
+"audio output unavailable", "audio output restarted" or "audio output device
+not connected", "autosave works again", "preview encoder ready" after "not
+ready after 5 s", "CITP PLoc beacon every 5 s" after "CITP PLoc beacon
+failed", "CITP client caught up" after "CITP client behind", "client caught
+up; snapshot sent" after "client lagging; live patches dropped", "watchdog: …
+moves again", "DMX limits: nothing refused for a minute", and the readiness
+lines in show mode. Also warnings: "CITP client" (a console connects) and
+"WebSocket closed: client silent" or "… no hello", each at most once a minute
+per address, "CITP client closed: stalled", the Art-Net hand-overs ("Art-Net
+control of a universe passed to the standby …", "… taken (AcCancelMerge)"),
+the lines of a merge of two Art-Net consoles ("Art-Net sender joined the
+merge", "Art-Net sender left the merge after 10 s of silence; …", "both
+Art-Net senders of a merge stopped; the last merge result holds"),
+"displays changed", and "no bound output: headless compositor" after an
+output was lost or bound before (info at a start without outputs). Info lines
+on this page that are not written in show mode: "OSC/MIDI command held until
+the engine is ready" and "DMX receiving".
+
 | Line | Means |
 |---|---|
 | "HTTPS listener failed; trying again", "Art-Net listener failed; trying again", "OSC UDP failed; trying again", "OSC TCP failed; trying again" | That listener could not open or stopped working (a port another program holds, the network gone); the engine runs without it and makes it again every 5 s at most, logging the next line only when the outcome changes: "HTTPS listening", "Art-Net listening", "OSC listening" (UDP), "OSC TCP listening" when it is back |
@@ -611,11 +650,11 @@ log show --predicate 'subsystem == "org.fanous"' --last 1h
 | "sync port in use; not receiving sync packets" | System › Sync: apply a free port |
 | "CITP start failed", "CITP PLoc beacon failed (firewall?)" | The console will not list Fanous |
 | "media not found", "media open failed" | The layer's row says the same |
-| "media open not answering" | A file did not open within 2 seconds (`file`, `layer`): the section [above](#a-layer-shows-an-error-or-the-picture-is-black). "media open answered after a newer selection, dropped" means an open finished (opened or failed) after its layer had moved on: something else was selected, or the newer selection was still waiting for an open slot or for this open; nothing is shown from it. "media open failed" after a "not answering" is that file failing late: the layer keeps its picture |
+| "media open not answering" | A file did not open within 2 seconds (`file`, `layer`): the section [above](#a-layer-shows-an-error-or-the-picture-is-black). "media open answered after a newer selection, dropped" means an open finished (opened or failed) after its layer had moved on: something else was selected, or the newer selection was still waiting for an open slot or for this open; nothing is shown from it. "media open failed" after a "not answering" is that file failing late: the layer keeps its picture; "media open answered after it was given up; the file plays" is that file coming late, and the layer shows it |
 | "project file not readable" | The section above |
 | "stale show state ignored" | The engine or the Mac was down for more than 2 hours since show mode was last written: a normal start |
 | "show mode resumed after an unclean stop", "show mode kept across a restart" | Show mode came back; the second is a deliberate Restart Engine |
-| "readiness changed in show mode" | A check during the show found an item that started failing or passes again: `failing`, `acknowledged` (of those failing), `passing` and `blocking` (what blocks now). A warning when an item started blocking. An acknowledged item that fails again is here only, not in the status bar |
+| "readiness changed in show mode" | A check during the show found an item that started failing or passes again: `failing`, `acknowledged` (of those failing), `passing` and `blocking` (what blocks now). An acknowledged item that fails again is here only, not in the status bar |
 | "readiness acknowledged in show mode", "readiness acknowledgement taken back in show mode" | The programmer acknowledged or took back `item` on System during the show; `blocking` is what blocks now |
 | "the engine stopped while reading this library file", "the engine stopped twice while reading this library file" | `file` was being read (probed or thumbnailed) when the engine last stopped: a crash, a kill or a power cut. The first time it is read once more; the second time the Media screen lists it as unreadable, "the engine stopped twice while reading it: replace or re-save the file to try again", and the engine starts without reading it. A copy of the file, or saving it again, is read again; Rescan alone does not |
 | "the engine stopped while a layer or a mask decoded this library file", "the engine stopped twice while a layer or a mask decoded this library file" | The same for a file a layer was opening or decoding its first frames of (or a frame that had taken over a second, which logs "decode call not returning" first), or a still an image mask was decoding, when the engine last stopped. The first time it is opened once more (an open of the file whose first frames come through in between starts the count again; a stop in a frame that had taken over a second counts apart, `in` says which: `decode` or `long decode call`, and a playback of the file that decoded its first frames and has stopped without such a frame starts that count again); the second time in two starts in a row the Media screen lists it as unreadable with the same reason, a layer that selects it shows that reason as its error instead of playing it, and an image mask on it covers nothing (the readiness check lists the mask as "(unreadable)") |

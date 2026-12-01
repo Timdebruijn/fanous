@@ -13,6 +13,8 @@ import Testing
 struct HTTPSServerLogTests {
     final class Lines: Sendable {
         let all = Mutex<[String]>([])
+        /// The level each message was last logged at, by message (B42: show mode writes warnings and errors only).
+        let levels = Mutex<[String: Logger.Level]>([:])
     }
 
     struct Capture: LogHandler {
@@ -27,6 +29,7 @@ struct HTTPSServerLogTests {
         func log(event: LogEvent) {
             let pairs = (event.metadata ?? [:]).sorted { $0.key < $1.key }.map { " \($0.key)=\($0.value)" }.joined()
             lines.all.withLock { $0.append("\(event.message)\(pairs)") }
+            lines.levels.withLock { $0[event.message.description] = event.level }
         }
     }
 
@@ -46,5 +49,16 @@ struct HTTPSServerLogTests {
         let logged = lines.all.withLock { $0 }
         #expect(logged.contains { $0.contains("GET /api/state") })
         #expect(!logged.contains { $0.contains("secret-4711") })
+    }
+
+    /// B42: a warning about a client that comes and goes is written at most once a minute per address.
+    @Test func peerLinesAreOncePerMinutePerAddress() {
+        var lines = PeerLines()
+        let due = [lines.due("10.0.0.2", now: 100), lines.due("10.0.0.2", now: 159), lines.due("10.0.0.3", now: 159), lines.due("10.0.0.2", now: 160)]
+        #expect(due == [true, false, true, true], "the second 10.0.0.2 line within the minute is held; another address is not")
+        // a source cycling addresses within the minute: the table is cleared at its cap instead of growing
+        var cycling = PeerLines()
+        for i in 0..<(PeerLines.cap * 3) { _ = cycling.due("10.1.\(i / 256).\(i % 256)", now: 200) }
+        #expect(cycling.count <= PeerLines.cap)
     }
 }

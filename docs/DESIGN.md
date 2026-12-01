@@ -5080,11 +5080,21 @@ with public APIs:
   .userInitiated, .idleDisplaySleepDisabled)` (also disables App Nap for the
   engine); the shell adds the same assertions while visible.
 - Output windows at `CGShieldingWindowLevel`, cursor hidden over outputs,
-  desired display modes applied (§9.6). Not built (B42): the mirroring check.
+  desired display modes applied (§9.6); an output display in a mirror set
+  is a readiness warning (`mirroring`, B42).
 - Ingest paused, and library thumbnails wait until show mode ends (B325;
-  always; no setting). Not built (B42): library rescans
-  reduced to manual, log level `warning`, thumbnails at 1 fps, preview
-  encoders capped.
+  always; no setting). Log level `warning` on every sink (file, unified log,
+  stderr; a level check is one atomic load), back to the configured level on
+  leaving, and on a resume only at the end of start, so the start steps are
+  logged (B66); every warning or error has its end in the log: a line that
+  ends one is a warning (info at a normal start). Live layer thumbnails at
+  1 fps, except while a CITP console streams a layer (part of the show).
+  Preview encoders capped at one per canvas (the canvas's own stream when it
+  encodes, else the busiest, then largest), the other H.264 viewers on the
+  limit's fallback, starting at a key frame after their description, and
+  back on leaving; a viewer with nothing of its target or canvas to share
+  keeps or gets its own (all B42). Not built: library rescans reduced to
+  manual (B552).
 - The status bar's reds follow the show lock, not show mode (§12): dropped
   frames, a lost timecode and a missing output. A patched universe's DMX loss
   is red with or without either.
@@ -5102,7 +5112,7 @@ inputs a layer shows or a scene entry names, the screen warning while in use and
 B122; §8.2.1) and "Microphone permission granted" (`microphone`, only while
 timecode is on LTC; B137 step 2; "Audio device connected" is designed in
 §12.1, not built); all outputs bound and in the desired mode;
-no decoder errors; library on a local volume; Spotlight indexing of the
+no output display mirrored (a warning); no decoder errors; library on a local volume; Spotlight indexing of the
 library volume (`mdutil -s` state read via `MDQuery`/`mdutil` output) off or
 acknowledged; automatic macOS updates state (read from
 `com.apple.SoftwareUpdate` defaults) acknowledged; Time Machine not currently

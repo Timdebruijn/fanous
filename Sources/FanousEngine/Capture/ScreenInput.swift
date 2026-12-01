@@ -91,13 +91,15 @@ public final class ScreenInput: CaptureInput, SCStreamOutput, SCStreamDelegate, 
                 // stopped, halted or replaced while the start was pending: `endSession` found nothing running to stop
                 guard alive, self.stream === stream else { return stream.stopCapture { _ in } }
                 if let error { return fail("screen capture could not start: \(error.localizedDescription)") }
-                logger.info("capture \(name): BGRA \(width)x\(height) @ \(fps)", metadata: ["display": "\(displayID)", "excludedApps": "\(excluded)"])
+                let afterFailure = Self.failedStarts.withLock { $0.remove("screen:\(name)") != nil }  // ends "capture … failed" (B42)
+                logger.log(level: afterFailure ? .warning : .info, "capture \(name): BGRA \(width)x\(height) @ \(fps)", metadata: ["display": "\(displayID)", "excludedApps": "\(excluded)"])
             }
         }
     }
 
     private func fail(_ reason: String) {
         logger.warning("capture \(name) failed", metadata: ["error": "\(reason)"])
+        Self.failedStarts.withLock { _ = $0.insert("screen:\(name)") }
         slot.withLock { if $0.failure == nil { $0.failure = reason } }
     }
 

@@ -506,7 +506,12 @@ final class MIDISourceListener: @unchecked Sendable {
     private func fail(_ error: String) {
         failed(error)
         logger.error("\(label) input: \(error)")
+        Self.failedLabels.withLock { _ = $0.insert(label) }
     }
+
+    /// Inputs ("MIDI", "MTC") whose last start failed: the next "input listening" ends that error and is a warning, so
+    /// show mode (warnings and errors only) logs it too (B42).
+    static let failedLabels = Mutex<Set<String>>([])
 
     /// On `queue`: every source matching `wanted`; the source's unique id rides along as the connection refCon.
     /// Does nothing before the port exists.
@@ -525,7 +530,8 @@ final class MIDISourceListener: @unchecked Sendable {
             if MIDIPortConnectSource(port, ref, refCon) == noErr { connected[uid] = name }
         }
         setSources(connected)
-        logger.info("\(label) input listening", metadata: ["sources": "\(connected.values.sorted())"])
+        let afterError = Self.failedLabels.withLock { $0.remove(label) != nil }
+        logger.log(level: afterError ? .warning : .info, "\(label) input listening", metadata: ["sources": "\(connected.values.sorted())"])
     }
 
     /// On `queue`: the sources now connected (tests set them directly).
