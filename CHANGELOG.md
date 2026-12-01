@@ -17,6 +17,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Tests (B376): the Syphon publish malloc test wants at least 18 of 20 publishes at 4 allocations, so a rare publish that allocates more inside Metal no longer turns `check-mallocs.sh` red (PR #535)
 - Tests (B398): the library root switch flake did not come back in 220 loaded runs (PR #469 closed its likeliest cause, the cache-write race) (PR #536)
 - Tests (B378): `UDPFlowTests` drives the flow idle time and the OSC rate limit without real waits, about 30 s to 4 s (PR #541)
+- Tests (B379): `AudioTests` and `MovieWriterTests` run on the hosted CI runner (PR #542)
 - Web: vite 8.3.8 → 8.4.0 (rolldown 1.3.4); same bundle size, smaller source map (PR #505)
 - Engine: a layer's file stays marked until its first frames decode, and while one decode call runs past a second, so a file that stops the engine there twice is listed as unreadable (B440) (PR #522)
 - Engine: at most 8 preview streamers of either codec (the canvas one counted); past it a new target and size shares the nearest stream of its target or its canvas, else is refused with `tooManyStreams` (B301) (PR #520)
