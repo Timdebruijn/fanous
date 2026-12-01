@@ -777,15 +777,22 @@ import Testing
         defer { opens.held.withLock { $0 = [] } }
         Self.select(layers[0], 1, loader)
         #expect(await waitUntil { opens.started.withLock { $0 } == ["1.png"] })
+        let selected = ContinuousClock.now
         Self.select(layers[1], 2, loader)
-        try await Task.sleep(for: .milliseconds(50))  // within the deadline: nothing said yet
-        #expect(layers[1].mediaStatus.withLock { $0.error } == nil)
+        try await Task.sleep(for: Self.beforeTheDeadline)
+        // within the deadline nothing is said yet. Judged only when the test got here within it: on a loaded Mac the
+        // sleep ran past the 1 s deadline and the text was there, rightly (seen: the test took 5.4 s)
+        let early = layers[1].mediaStatus.withLock { $0.error }
+        if ContinuousClock.now - selected < .milliseconds(900) { #expect(early == nil) }
         #expect(await waitUntil { layers[1].mediaStatus.withLock { $0.error } == "1/2 2.png is waiting: earlier files are not answering" })
         #expect(opens.started.withLock { $0 } == ["1.png"])
         opens.held.withLock { $0 = [] }
         #expect(await waitUntil { Self.take(layers[1]) == MediaKey(folder: 1, file: 2) })
         #expect(layers[1].mediaStatus.withLock { $0.file == 2 && $0.error == nil })
     }
+
+    /// The pause of `aSelectionThatWaitsForAFreeOpenSaysSo` before its early check; past the 1 s deadline must not fail it.
+    static let beforeTheDeadline: Duration = .milliseconds(50)
 
     /// B366: a layer whose selection waited for a free open and that is set back to what it has drops the text.
     @Test func aWaitingSelectionThatIsTakenBackDropsItsText() async throws {
