@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- Web: a layer whose next selection did not open reads a yellow "Not answering" or "Open failed" and keeps describing the clip it plays, no longer a red "Decoder error" (B370) (PR #N)
+- Web: a layer whose next selection did not open reads a yellow "Not answering" or "Open failed" and keeps describing the clip it plays, no longer a red "Decoder error" (B370) (PR #509)
 
 - Web: svelte 5.59.1 → 5.59.2, runtime fixes (stale derived after a disconnect, effect flushing) (PR #506)
 
