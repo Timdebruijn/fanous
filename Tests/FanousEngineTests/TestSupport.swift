@@ -225,7 +225,7 @@ func makeCompositor(
 ) throws -> (Compositor, TripleBuffer<ParameterSnapshotSlot>) {
     let parameters = parameters ?? TripleBuffer { ParameterSnapshotSlot(maxLayers: maxLayers) }
     let compositor = try Compositor(
-        context: context, canvasWidth: size.0, canvasHeight: size.1, fps: fps, maxLayers: maxLayers, metrics: metrics, parameters: parameters)
+        context: context, canvasWidth: size.0, canvasHeight: size.1, fps: fps, maxLayers: maxLayers, metrics: metrics, parameters: parameters, freezes: true)
     return (compositor, parameters)
 }
 
@@ -445,11 +445,23 @@ func tempDir(_ prefix: String) throws -> URL {
     return url
 }
 
-/// A UDP socket bound without SO_REUSEPORT on a port the kernel picks: a listener on that port fails.
+/// A UDP socket bound without SO_REUSEPORT on a port the kernel picks: a listener on that port fails. The number is free
+/// for TCP too, since an OSC receiver listens on both under one number: the kernel picks a UDP port without looking at
+/// TCP, and a TCP `NWListener` fails with EADDRINUSE on a number a TCP socket holds, also one in TIME_WAIT (an earlier
+/// test's closed client connection: allowLocalEndpointReuse does not get past that, measured). On a CI VM the OSC TCP
+/// listener of a test so never came up (B473). The probe binds without SO_REUSEADDR, which TIME_WAIT refuses too.
 func holdUDP() throws -> (fd: Int32, port: UInt16) {
-    let fd = socket(AF_INET, SOCK_DGRAM, 0)
-    try #require(withSockaddr { bind(fd, $0, $1) } == 0)
-    return (fd, try #require(UDPSend.localPort(fd)))
+    for _ in 0..<100 {
+        let fd = socket(AF_INET, SOCK_DGRAM, 0)
+        try #require(withSockaddr { bind(fd, $0, $1) } == 0)
+        let port = try #require(UDPSend.localPort(fd))
+        let tcp = socket(AF_INET, SOCK_STREAM, 0)
+        let free = withSockaddr(port: port) { bind(tcp, $0, $1) } == 0
+        close(tcp)
+        if free { return (fd, port) }
+        close(fd)
+    }
+    throw POSIXError(.EADDRINUSE)
 }
 
 /// A socket on 127.0.0.1, on a `port` the kernel picks, whose `receive` waits at most `timeout` seconds; nil = nothing came.

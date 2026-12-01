@@ -6,6 +6,7 @@ import AppKit
 import Foundation
 import FanousCore
 import Logging
+import Synchronization
 
 /// What the render service runs: one canvas, N layer slots, the media those slots can address, one display or headless.
 public struct SceneConfig: Codable, Sendable {
@@ -73,7 +74,10 @@ public final class RenderService {
     public let captureCatalog: LiveCatalog
     /// Displays as folder 0 files 21–28 (B73 step 3), fed by the engine from `DisplayManager` less the output-bound ones.
     public let screensCatalog: LiveCatalog
-    nonisolated(unsafe) public private(set) var mixer: AudioMixer?  // assigned once at start, read by the metrics endpoint
+    /// Assigned once at start (main), read by the metrics endpoint's HTTP thread, which runs before (B326:
+    /// ThreadSanitizer reported the write against a `/metrics` read during start).
+    private let mixerBox = Mutex<AudioMixer?>(nil)
+    nonisolated public var mixer: AudioMixer? { mixerBox.withLock { $0 } }
     private let logger: Logger
     /// Keeps the audio device open while true (the engine passes show mode); read once by `start()`.
     nonisolated(unsafe) public var audioKeepRunning: (@Sendable () -> Bool)?
@@ -102,11 +106,14 @@ public final class RenderService {
         let count = ParameterSnapshotSlot.maxLayers
         compositor = try Compositor(
             context: context, canvasWidth: scene.canvasWidth, canvasHeight: scene.canvasHeight, fps: scene.fps,
-            maxLayers: count, metrics: metrics, parameters: parameters)
+            maxLayers: count, metrics: metrics, parameters: parameters, freezes: true)
         layers = (0..<count).map { RenderLayer(index: $0) }
         loader = MediaLoader(layers: layers, media: scene.media, device: context.device, ringCapacity: scene.ringCapacity, logger: logger)
         compositor.setLayers(layers)
         compositor.loaderWake = loader.wake
+        loader.freezePool = compositor.freezePool
+        compositor.freezePool.wake = loader.wake
+        compositor.freezePool.logger = logger
         let device = context.device
         // generators are made at the canvas size of the moment (it changes with canvas.set, B31)
         loader.generatorFactory = { [compositor] file in
@@ -146,9 +153,15 @@ public final class RenderService {
             mixer.keepRunning = audioKeepRunning
             let logger = logger
             mixer.onError = { logger.warning("audio output unavailable; playing silent", metadata: ["error": "\($0)"]) }
-            mixer.offsetMs = MachineSettings.load(from: AppPaths.settingsFile).audio?.offsetMs ?? 0  // RoleAuth logs its problems
-            let offset = mixer.offsetMs
-            mixer.onOutputLatency = { device, millis, clock in
+            mixer.onRestart = { logger.warning("audio output restarted", metadata: ["reason": "\($0)"]) }  // B4: the watchdog reopened a dead output
+            let settings = MachineSettings.load(from: AppPaths.settingsFile).audio  // RoleAuth logs its problems
+            mixer.offsetMs = settings?.offsetMs ?? 0
+            mixer.use(device: settings?.device)  // B4; queued before the first start
+            if let uid = settings?.device, AudioMixer.outputDeviceID(uid: uid) == nil {
+                logger.warning("audio output device not connected; no sound plays until it is (Outputs › Audio)", metadata: ["device": "\(uid)"])
+            }
+            mixer.onOutputLatency = { [unowned mixer] device, millis, clock in
+                let offset = mixer.offsetMs  // `audio.set` changes it while the engine runs
                 logger.info(
                     "audio output opened",
                     metadata: [
@@ -156,7 +169,7 @@ public final class RenderService {
                         "clock": "\(clock)",
                     ])
             }
-            self.mixer = mixer
+            mixerBox.withLock { $0 = mixer }
             loader.mixer = mixer
         }
         let device = context.device, fps = scene.fps, logger = logger, allowed = captureAllowed
@@ -243,8 +256,11 @@ public final class RenderService {
                 logger.warning("the render queue's completed handlers did not run within 1 s; the Syphon server is left running")
             }
         }
+        let mixer = mixerBox.withLock { mixer in
+            defer { mixer = nil }
+            return mixer
+        }
         mixer?.stop()
-        mixer = nil
     }
 
     /// Commits an empty command buffer on the render queue and waits (≤ 1 s) for its completed handler, which runs after

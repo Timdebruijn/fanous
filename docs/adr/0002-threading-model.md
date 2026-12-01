@@ -74,12 +74,12 @@ DESIGN.md §4.6 lists what each feature adds.
 
 The compositor registers no completion handler any more (it cost 1 for
 `addCompletedHandler` and 2 for its closure per tick). It keeps each committed
-command buffer in a fixed ring of 8 (2 since B314), and later ticks poll their status and book
+command buffer in a fixed ring of 8, and later ticks poll their status and book
 GPU time, late flags and the counters on the compositor thread, with 0
 allocations. The minimum is now 4 per tick (headless, one canvas, no output
 pass, no previews).
 
-When the ring is full (the GPU 8 ticks behind; 2 since B314), the compositor thread blocks in
+When the ring is full (the GPU 8 ticks behind), the compositor thread blocks in
 `waitUntilCompleted` on the oldest buffer, and `/metrics` counts it as
 `completionWaits`. Only headless or offscreen ticking can get there: the
 display paths cap at 3 drawables in flight.
@@ -97,7 +97,7 @@ Shutdown order: join every driver that ticks the compositor, drain the render
 queue's completed handlers, then stop the Syphon canvas server. Its
 `publishFrameTexture:` reads the server's renderer without retaining it, and
 each publish adds a completed handler that uses the server's connection manager
-and surface on Metal's completion thread, up to 8 buffers after the tick (2 since B314);
+and surface on Metal's completion thread, up to 8 buffers after the tick;
 `stop()` releases all three without a lock. The drain commits an empty command
 buffer on `context.queue` and waits (≤ 1 s) for its completed handler, which
 runs after those of the buffers committed before it (a buffer's completed
@@ -166,14 +166,59 @@ Control, behind the welcomes' copies only). A WebSocket GO from a client whose
 own snapshot is being encoded waits for it, behind the welcomes queued ahead of
 it on the encoding queue: no longer than on Control before.
 
-## Amendment 2026-12-01 (B314): two command buffers behind, not eight
+## Amendment 2026-12-01 (B309): the output path tries its locks
 
-The B105 ring of 8 let headless or offscreen ticking run up to 8 command
-buffers ahead of the GPU, but the layer, output and mapped uniforms are three
-shared buffers each, rotated per tick: under GPU load a tick rewrote the
-uniforms of the buffer three ticks back before the GPU had read them (measured:
-with the GPU held, the first tick's canvas came out at the fourth tick's
-intensity). The ring now holds 2, so a tick starts only when the buffer three
-ticks back has completed, the bound the clock-master display's three drawables
-already gave. A tick first books the oldest entry again if it finished meanwhile,
-so `completionWaits` counts only real waits.
+The output pass read three things behind a blocking `withLock` on every frame
+of every render thread that draws a display (the compositor, each secondary
+display, an output preview): the compositor's output set, the test pattern
+leases (`PatternLeases`) and the edit overlay's lines (`EditOverlay`). Their
+writers are on Control and the main actor, and an edit can free a set's or a
+lease's Metal buffers while it holds the lock. All three are now try-locks: on
+a busy lock the thread draws the set, pattern or lines it read last (kept on
+the compositor or on the plan, written by the one thread that renders the
+plan's set). A replaced set is released on the render thread at its next
+successful try, after the unlock; the coordinator clears the compositor's
+last set only after every join succeeded, so the next driver does not draw
+it. A driver that did not join is kept as a stray and asked again, without
+waiting, at each later forget; while one still runs, the set is kept and an
+error logged (the next driver may then draw it on a busy lock), and a canvas
+reconfigure is refused. A recompiled plan starts with
+the pattern and overlay lines its predecessor read.
+
+Besides B71's parameter copy (each secondary display, every frame) and B73's
+live-source slots, two blocking locks stay on the render path. The vendored
+Syphon server's `@synchronized(self)` in `prepareToDrawFrameOfSize`, which
+`publishFrameTexture` takes on every tick while a Syphon client is attached.
+And a new output set's `previous`, which the thread that renders the set
+takes once, on its first frame, to carry Freeze across an edit (B111). The other side only retains or clears the reference.
+It cannot be a try-lock: a busy lock would hold the frozen output afresh, with
+a different picture. It is taken once per set, not per frame. Locks inside
+Metal, CoreVideo's pixel buffer pools and texture caches are outside this
+census.
+
+The preview path takes no blocking lock on a tick either. `PreviewHub` walks
+the active streamer list the tick took last (a try-lock; a replaced list is
+released after the unlock), and `wantsFrames`, `wantsH264` and the
+thumbnails' `hasSubscribers` read subscriber counts that the subscribes and
+unsubscribes store under the subscribers' lock. A streamer a rebuild replaces
+or the hub releases closes its encoder session on its own queue, so the tick's
+list never holds the last reference to a live session. The thumbnails'
+`subscribe` still sends its `sub` reply under that lock (B94: the reply is
+queued before the first frame), which no render thread takes now.
+
+## Amendment 2026-12-01 (B315): Freeze's copies come from a pool
+
+Engaging Freeze made a canvas-sized texture on the render thread that drew the
+output and, when Metal refused it, played the output live while the console
+showed Freeze. The copies now come from `FreezePool`: one spare per canvas
+made with the canvases, taken by the render thread at engage and made again by
+the media loader. Its `Mutex` is an exception to the B309 amendment's list of
+blocking locks on the render path and to "the preview path takes no blocking
+lock on a tick". Render threads take it when Freeze engages or ends, every
+frame while a frozen plan has no copy yet (`missed` or `pending`, retried),
+and in the output preview's tap on those same occasions. The critical
+sections move references and read a command buffer's status. A released
+newest copy is parked for the loader, and the loader allocates and frees its
+textures and the finished copying buffers outside the lock, as it does a
+superseded newest copy still counted; older copies are released by their
+holders.

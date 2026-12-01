@@ -98,6 +98,48 @@ describe('mediaLine and layerState', () => {
     expect(layerState(layer())).toMatchObject({ dot: 'green', chip: 'OK' });
     expect(layerState(layer({ kind: 'live' })).chip).toBe('Live');
   });
+  // B370: the engine keeps the shown picture's status and adds why the next selection did not come (B277)
+  it('keeps the playing clip and says the selection did not come', () => {
+    const late = layer({ error: '3/7 next.mov is not answering: the volume is slow or gone' });
+    expect(mediaLine(late)).toEqual({ title: '2 / 5 · intro.mov', detail: 'HEVC · 1080p25 · next: next.mov', text: '2 / 5 · intro.mov · HEVC · 1080p25 · next: next.mov', tone: 'normal' });
+    expect(layerState(late)).toEqual({ dot: 'yellow', chip: 'Not answering', label: 'Selection 3/7 next.mov is not answering: the volume is slow or gone; the layer keeps its picture' });
+    const failed = layer({ kind: 'still', name: 'logo.png', error: '3/7 next.mov: no video track' });
+    expect(mediaLine(failed)).toMatchObject({ text: '2 / 5 · logo.png · Still · 1920×1080 · next: next.mov', tone: 'normal' });
+    expect(layerState(failed)).toMatchObject({ dot: 'yellow', chip: 'Open failed' });
+    const live = layer({ folder: 0, file: 21, kind: 'live', name: 'Display: Studio', error: '3/7 next.mov is not answering: the volume is slow or gone' });
+    expect(mediaLine(live)).toMatchObject({ text: 'Display: Studio · Live · 1920×1080 · next: next.mov', tone: 'normal' });
+    expect(layerState(live).chip).toBe('Not answering');
+    // B366 (#531): a selection that waited 2 s for a free open slot
+    const waiting = (over: Partial<LayerStatus>) => layer({ ...over, error: '3/7 next.mov is waiting: earlier files are not answering' });
+    expect(layerState(waiting({}))).toEqual({ dot: 'yellow', chip: 'Waiting', label: 'Selection 3/7 next.mov is waiting: earlier files are not answering; the layer keeps its picture' });
+    expect(mediaLine(waiting({})).text).toBe('2 / 5 · intro.mov · HEVC · 1080p25 · next: next.mov');
+    expect(mediaLine(waiting({ kind: 'still', name: 'logo.png' }))).toMatchObject({ text: '2 / 5 · logo.png · Still · 1920×1080 · next: next.mov', tone: 'normal' });
+    expect(layerState(waiting({ kind: 'still', name: 'logo.png' })).chip).toBe('Waiting');
+    expect(mediaLine(waiting({ kind: 'none', folder: 0, file: 0 }))).toMatchObject({ text: 'no media · next: next.mov', tone: 'faint' });
+    expect(layerState(waiting({ kind: 'none', folder: 0, file: 0 }))).toMatchObject({ dot: 'yellow', chip: 'Waiting' });
+    const blank = layer({ kind: 'none', folder: 0, file: 0, error: '3/7 next.mov: no video track' });
+    expect(layerState(blank)).toMatchObject({ dot: 'yellow', chip: 'Open failed' });
+    expect(mediaLine(blank)).toMatchObject({ text: 'no media · next: next.mov', tone: 'faint' });
+    // a missing number keeps its red state; the selection after it goes in the label and the media line
+    const missing = layer({ kind: 'missing', error: '3/7 next.mov is not answering: the volume is slow or gone' });
+    expect(layerState(missing)).toEqual({ dot: 'red', chip: 'Missing file', label: 'Media file is missing; selection 3/7 next.mov is not answering: the volume is slow or gone' });
+    expect(mediaLine(missing)).toMatchObject({ text: '2 / 5 · File missing · next: next.mov', tone: 'error' });
+    // only the whole shape counts: a file name with a colon, a text that merely starts with numbers
+    expect(layerState(layer({ error: '3/7 a: b.mov is not answering: the volume is slow or gone' })).chip).toBe('Not answering');
+    expect(mediaLine(layer({ error: '3/7 a: b.mov is not answering: the volume is slow or gone' })).detail).toBe('HEVC · 1080p25 · next: a: b.mov');
+    expect(layerState(layer({ error: '1920/1080 frame size refused' })).chip).toBe('Decoder error');
+    // an error of the shown clip itself stays a decoder error
+    expect(layerState(layer({ error: 'HapDecode failed' })).chip).toBe('Decoder error');
+  });
+
+  it('shows a warning on a movie that plays without sound (B471)', () => {
+    const silent = layer({ warning: 'plays without sound: audio sample rate 0.5 Hz outside 1 Hz–768 kHz' });
+    expect(mediaLine(silent)).toMatchObject({ detail: 'HEVC · 1080p25 · plays without sound: audio sample rate 0.5 Hz outside 1 Hz–768 kHz', tone: 'normal' });
+    expect(layerState(silent)).toMatchObject({ dot: 'yellow', chip: 'Warning', label: 'Plays without sound: audio sample rate 0.5 Hz outside 1 Hz–768 kHz' });
+    expect(layerState({ ...silent, error: 'decoder failed' }).chip).toBe('Decoder error');
+    // with a selection that did not come, the warning stays in the tooltip
+    expect(layerState({ ...silent, error: '3/7 next.mov is not answering: the volume is slow or gone' }).label).toBe('Selection 3/7 next.mov is not answering: the volume is slow or gone; the layer keeps its picture; plays without sound: audio sample rate 0.5 Hz outside 1 Hz–768 kHz');
+  });
 });
 
 describe('parameters', () => {

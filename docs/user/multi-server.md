@@ -35,8 +35,10 @@ Play mode, Speed, In and Out points, timecode chase and Retrigger while it
 has a master; a master in Freeze, Scrub or Timecode keeps sending with a
 clock that stands still, so its slaves hold or step with it. A master in
 a once mode sends rate 0 when it reaches its end frame, and in Bounce at
-each turn, so its slaves do not run past that frame; at a loop's wrap with in and
-out points a slave can show the frame past the seam for one tick. The Sync
+each turn, and every packet carries the master's In and Out points and Play
+mode, so its slaves stay inside the same frames as the master: between two
+packets they loop and stop where it does. A slave that gets no packets while
+its master bounces stays at the turning frame until the next one. The Sync
 channel is a layer parameter like any other, so Who controls applies, and
 its home value is 0: every cue and palette on the console must hold it.
 
@@ -45,6 +47,9 @@ its home value is 0: every cue and palette on the console must hold it.
 - Install Fanous on each Mac separately. Copying one Mac's disk to the
   other gives both the same machine id, and sync then ignores the other
   Mac.
+- Run the same Fanous version on every Mac. An older version still syncs,
+  but as a slave it does not know the master's In and Out points and can
+  show the frame past a loop's end for one frame.
 - Put the Macs on the same network segment, wired. Both use the same sync
   port (8002 unless you changed it); a firewall or a network filter on the
   Macs must allow `fanousd` on UDP 8002 in and out
@@ -127,7 +132,9 @@ Layer 1 is a Sync master (green M1), Layer 2 a Sync slave locked to it
 badge, or open the layer's panel, for the state in words: a slave reads
 "locked to Layer 1 on 415FF791, −0.2 ms", with the master's layer, its Mac
 (the name for a master on the same Mac, the first 8 characters of its
-machine id otherwise) and the correction of the last frame.
+machine id otherwise) and the correction of the last frame. A slave whose
+file is shorter than its master's holds its last frame, silent, at 0 ms
+until the master's clock comes back inside the file.
 
 | Badge | Sync master | Sync slave |
 |---|---|---|

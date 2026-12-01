@@ -53,7 +53,11 @@ public final class PreviewStreamer: @unchecked Sendable {
     private let context: MetalContext
     private let logger: Logger
     let queue = DispatchQueue(label: "org.fanous.preview", qos: .utility)  // tests block it (B302)
-    private let subscribers = Mutex<[Subscriber]>([])
+    let subscribers = Mutex<[Subscriber]>([])  // internal: a test holds it (B309)
+    /// Subscribers and H.264 subscribers, stored by the writers under `subscribers`' lock, so the compositor thread reads
+    /// them without it (B309).
+    private let subscriberCount = Atomic<Int>(0)
+    private let h264Count = Atomic<Int>(0)
     private var pool: CVPixelBufferPool?
     private var textureCache: CVMetalTextureCache?
     /// Preview queue: the H.264 session, made on the first H.264 consumer and released with the last (B66).
@@ -83,8 +87,8 @@ public final class PreviewStreamer: @unchecked Sendable {
     /// `poolLimit` in use besides (VideoToolbox holds the frames it encodes).
     private let inFlight = Atomic<Int>(0)
     /// The display paths keep at most 3 frames in flight (DESIGN.md §4.6), each may carry a tapped frame, plus one being
-    /// encoded; headless ticking is bounded the same way since B314 (at most three command buffers unfinished: two behind
-    /// plus the one just committed), so the cap of 4 is reached only with an encode behind as well. Measured by the coordinator: a cap of 2 skipped about 1.4 frames a second in normal use (an H.264 640 and
+    /// encoded; headless ticking can run 8 deep (the compositor's ring), so a GPU several ticks behind also reaches the cap
+    /// and skips. Measured by the coordinator: a cap of 2 skipped about 1.4 frames a second in normal use (an H.264 640 and
     /// a JPEG 320 preview open, 61 fps headless canvas), a cap of 4 none.
     static let maxInFlight = 4
     private let poolLimit = BGRAPixelPool.threshold(8)
@@ -106,6 +110,9 @@ public final class PreviewStreamer: @unchecked Sendable {
     nonisolated(unsafe) public var externalJPEGWanted: (@Sendable () -> Bool)?
     /// Tests: every delivered H.264 access unit with the current avcC.
     nonisolated(unsafe) var onFrame: (([UInt8], [UInt8]) -> Void)?
+    /// The compositor's Freeze copies (B315), for an output preview that holds on its own (an output not on the clock-master
+    /// display). Set by the engine; without it such a preview draws a frozen output black.
+    nonisolated(unsafe) public var freezePool: FreezePool?
     /// Tests: encode even without subscribers.
     nonisolated(unsafe) var alwaysEncode = false
 
@@ -163,16 +170,25 @@ public final class PreviewStreamer: @unchecked Sendable {
 
     // MARK: Subscribers
 
-    public var hasSubscribers: Bool { subscribers.withLock { !$0.isEmpty } }
+    public var hasSubscribers: Bool { subscriberCount.load(ordering: .acquiring) > 0 }
     var subscriberList: [Subscriber] { subscribers.withLock { $0 } }
-    private var wantsH264: Bool { alwaysEncode || subscribers.withLock { $0.contains { !$0.jpeg } } }
+    private var wantsH264: Bool { alwaysEncode || h264Count.load(ordering: .acquiring) > 0 }
+
+    /// Under `subscribers`' lock, after a change.
+    private func count(_ subscribers: [Subscriber]) {
+        subscriberCount.store(subscribers.count, ordering: .releasing)
+        h264Count.store(subscribers.reduce(0) { $0 + ($1.jpeg ? 0 : 1) }, ordering: .releasing)
+    }
     /// Anyone who needs canvas frames: a WebSocket subscriber or a CITP console that streams.
     public var wantsFrames: Bool { alwaysEncode || hasSubscribers || externalJPEGWanted?() == true }
 
     /// Adds a subscriber; H.264 clients get the `stream` description (avcC) right away when one exists, else with the
     /// first frame of the session their subscription starts making.
     public func subscribe(_ subscriber: Subscriber) {
-        subscribers.withLock { $0.append(subscriber) }
+        subscribers.withLock {
+            $0.append(subscriber)
+            count($0)
+        }
         if !subscriber.jpeg {
             queue.async { [self] in
                 sessionFailed = false  // a new viewer tries again
@@ -182,9 +198,27 @@ public final class PreviewStreamer: @unchecked Sendable {
         }
     }
 
+    /// Replaced or released by the hub (B309 review): its subscribers moved on or left, and its encoder session goes on the
+    /// preview queue, so whichever thread lets go of it last (the compositor's tick list, after its next free try)
+    /// invalidates no session there. The rest of its teardown (pixel buffer pool, texture cache, textures) can still run on
+    /// the compositor thread when the tick's list lets go of it last, as before.
+    func retire() {
+        subscribers.withLock {
+            $0.removeAll()
+            count($0)
+        }
+        queue.async { [self] in releaseSessionIfUnwanted() }
+    }
+
+    /// Preview queue: an H.264 session is open (tests).
+    var hasSession: Bool { session != nil }
+
     /// Drops `stream` of `connection`, or every stream of it when `stream` is nil.
     public func remove(connection: StateServer.Connection, stream: UInt32? = nil) {
-        subscribers.withLock { $0.removeAll { $0.connection === connection && (stream == nil || $0.stream == stream) } }
+        subscribers.withLock {
+            $0.removeAll { $0.connection === connection && (stream == nil || $0.stream == stream) }
+            count($0)
+        }
         queue.async { [self] in releaseSessionIfUnwanted() }
     }
 
@@ -215,21 +249,41 @@ public final class PreviewStreamer: @unchecked Sendable {
             canvas = layerTexture
         }
         // Freeze holds the output preview too (B107); before the render encoder, as `holdFrozen` blits
-        outputSetBox.withLockIfAvailable { tapOutputSet = $0 }  // busy: the set taken last (B273)
+        if let taken = outputSetBox.withLockIfAvailable({ $0 }) { tapOutputSet = taken }  // busy: the set taken last (B273); the replaced one is released after the unlock
         let outputSet = tapOutputSet
         if let set = outputSet, let plan = set.plans.first {
             if let shown = live?.plans.first(where: { $0.id == plan.id }) {
                 // on the clock-master display: the frame its projector holds, no copy. The tick holds before it taps
                 // (B110), so on the engage tick this is the copy blitted earlier on the same command buffer
-                (plan.held, plan.heldMaster) = (shown.held, shown.heldMaster)
-                set.previous.withLock { $0 = nil }  // the live plan carries the hold across a recompile (B111)
+                // its own pooled holds (from an earlier own hold) go back first; the projector's are copied only while the
+                // output is frozen and held, so the live plan's dictionary is not shared while it inserts (an engage, or a
+                // retry while `missed` or `pending`, would copy it on write)
+                if plan.pooled { OutputPass.release(plan, to: freezePool) }
+                let frozen = OutputPass.fixture(for: plan, in: parameters.current().outputs).control == .freeze
+                if frozen, !shown.missed, !shown.pending {
+                    (plan.held, plan.heldMaster, plan.pooled, plan.missed, plan.pending) = (shown.held, shown.heldMaster, false, false, false)
+                } else {
+                    if !plan.held.isEmpty { plan.held = [:] }
+                    (plan.pooled, plan.missed, plan.pending) = (false, frozen && shown.missed, frozen && shown.pending)
+                }
+                // the live plan carries the hold across a recompile (B111); a replaced preview set's own pooled holds go back
+                // to the pool, as nothing adopts them on this path (B315)
+                if !set.adopted {  // the lock once per set (B309)
+                    set.adopted = true
+                    if let previous = set.previous.withLock({ p -> OutputSet? in defer { p = nil }; return p }) {
+                        for old in previous.plans where old.pooled { OutputPass.release(old, to: freezePool) }
+                    }
+                }
             } else {
                 // a secondary display holds on its own thread, an unbound output nowhere: a copy of its own, from the
                 // first preview frame after Freeze engaged
+                // holds copied from the live plan while this output was on the clock-master display are not this plan's
+                // to give back: drop them and hold its own (B315)
+                if !plan.pooled, !plan.held.isEmpty { (plan.held, plan.missed, plan.pending) = ([:], false, false) }
                 let snapshot = parameters.current()
                 OutputPass.holdFrozen(
                     set, canvas: { $0 == canvasID ? canvas : canvases?($0) }, outputs: snapshot.outputs,
-                    master: snapshot.masterControl == .blackout ? 0 : snapshot.master, buffer: commandBuffer)
+                    master: snapshot.masterControl == .blackout ? 0 : snapshot.master, buffer: commandBuffer, pool: freezePool)
             }
         }
         pass.colorAttachments[0].texture = texture

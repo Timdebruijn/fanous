@@ -198,13 +198,12 @@ struct UniverseSettingsEngineTests {
     @Test func sacnMembershipsFollowSettingsAndSurviveReplug() async throws {
         let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
         let sacn = SACNReceiver(store: store, logger: testLogger, port: 0)
-        try sacn.start(groups: ["lo0": [7], "en42": [8]])
+        sacn.start(groups: ["lo0": [7], "en42": [8]])
         defer { sacn.stop() }
         sacn.pathUpdated()
         #expect(sacn.unjoined() == ["en42": [8]])
         #expect(sacn.isMember(7, on: "127.0.0.1"))
-        sacn.dropMembershipsBehindItsBack()
-        #expect(!sacn.isMember(7, on: "127.0.0.1"))
+        #expect(sacn.dropMembershipsBehindItsBack(), "the kernel still holds a membership after the drop")
         sacn.pathUpdated()
         #expect(sacn.isMember(7, on: "127.0.0.1"))
         sacn.update(groups: ["127.0.0.1": [7, 9]])  // by address; universe 7 stays joined throughout
@@ -222,7 +221,7 @@ struct UniverseSettingsEngineTests {
         let real = SystemInfo.ipv4Interfaces.filter(\.multicast)
         store.interfaceList = { real + [NetworkInterface(name: "en99", address: "10.99.0.1", netmask: "255.255.0.0", multicast: true)] }
         let sacn = SACNReceiver(store: store, logger: testLogger, port: 0)
-        try sacn.start(groups: ["any": [3]])
+        sacn.start(groups: ["any": [3]])
         defer { sacn.stop() }
         sacn.pathUpdated()
         for interface in real { #expect(sacn.isMember(3, on: interface.address), "\(interface.name)") }
@@ -237,17 +236,38 @@ struct UniverseSettingsEngineTests {
         #expect(sacn.unjoined() == ["any": [3]])
     }
 
-    /// A port someone holds without SO_REUSEPORT (nc -u -l 5568) fails the bind: the engine catches it and runs on.
-    @Test func sacnBindFailureThrowsAndReadinessWarns() throws {
+    /// A port someone holds without SO_REUSEPORT (nc -u -l 5568) at start fails the bind: the receiver keeps why,
+    /// readiness warns, and once the holder closes it binds again by itself and receives (B355; it used to stay
+    /// without sACN until the engine was restarted).
+    @Test func sacnPortHeldAtStartIsBoundOnceFree() async throws {
         let (holder, port) = try holdUDP()
-        defer { close(holder) }
         let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
-        #expect(throws: POSIXError(.EADDRINUSE)) { try SACNReceiver(store: store, logger: testLogger, port: port).start(groups: [:]) }
+        var settings = UniverseSettings(for: Self.a0)
+        settings.protocols = .sacn
+        store.setUniverseSettings([Self.a0: settings])
+        let lines = HTTPSServerLogTests.Lines()
+        let sacn = SACNReceiver(store: store, logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) }, port: port)
+        sacn.backoff = (0.05, 0.2)
+        defer { sacn.stop() }
+        #expect(sacn.start(groups: ["lo0": [64]]) == nil)
+        let failure = try #require(sacn.failure)
+        #expect(failure == "Address already in use, trying again")
 
         var context = ReadinessContext()
-        context.sacnError = "Address already in use"
+        context.sacnError = failure
         let item = try #require(Readiness.check(context, acknowledged: []).first { $0.id == "sacnport" })
-        #expect(item.state == .warn && !item.blocks && item.detail == "in use, running without sACN: Address already in use")
+        #expect(item.state == .warn && !item.blocks && item.detail == "not listening: \(failure)")
+        try await Task.sleep(for: .milliseconds(500))  // several attempts while it is held
+        #expect(sacn.failure == failure)
+        #expect(lines.all.withLock { $0.filter { $0.hasPrefix("sACN port not bound: Address already in use; trying again") }.count } == 1, "one line for several attempts")
+
+        close(holder)
+        #expect(await waitUntil { sacn.failure == nil })
+        #expect(sacn.isMember(64, on: "127.0.0.1"), "the groups are joined after the late bind")
+        #expect(await waitUntil(every: .milliseconds(50)) {
+            sendUDP(try! Self.sacn(64, sequence: 1), to: port)
+            return Self.intensity(store)?.raw == 0x4040
+        })
     }
 
     /// The same for Art-Net (B167): the listener fails after `start()`, the receiver keeps why, readiness warns.
@@ -279,12 +299,34 @@ struct UniverseSettingsEngineTests {
         #expect(artnet.failure == nil)
     }
 
+    /// B311: `receivedAt`, where dmxToPhoton starts, is the time an sACN packet reached the socket
+    /// (SO_TIMESTAMP_MONOTONIC), so a busy DMX queue shows in the metric. A changed frame sent while the queue is held for
+    /// 100 ms is published with a `receivedAt` within 80 ms of the send (0.3–1.3 ms measured; the slack is for a
+    /// descheduled sender on a loaded Mac); before, it was the time the queue ran the packet, about 100 ms after it.
+    @Test func sacnReceivedAtIsTheSocketsTime() async throws {
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        var settings = UniverseSettings(for: Self.a0)
+        settings.protocols = .sacn
+        store.setUniverseSettings([Self.a0: settings])
+        let sacn = SACNReceiver(store: store, logger: testLogger, port: 0)
+        let port = try #require(sacn.start(groups: UniverseSettings.wire([Self.a0], over: .sacn, settings: [Self.a0: settings])))
+        defer { sacn.stop() }
+        sendUDP(try Self.sacn(64, sequence: 1), to: port)
+        #expect(await waitUntil { Self.intensity(store)?.raw == 0x4040 }, "port \(port)")
+        store.queue.async { usleep(100_000) }
+        let sent = DMXStore.now
+        sendUDP(try Self.sacn(128, sequence: 2), to: port)
+        #expect(await waitUntil { Self.intensity(store)?.raw == 0x8080 })
+        let delay = store.snapshots.withLatest { $0.receivedAt } - sent
+        #expect(delay >= -0.001 && delay < 0.08, "received \(delay * 1000) ms after the send")
+    }
+
     @Test func protocolSwitchesLiveToSACNOnThePair() async throws {
         let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
         let artnet = ArtNetReceiver(store: store, logger: testLogger, nodeName: "test", port: 0)
         try artnet.start()
         let sacn = SACNReceiver(store: store, logger: testLogger, port: 0)
-        let sacnPort = try sacn.start(groups: ["any": [1]])
+        let sacnPort = try #require(sacn.start(groups: ["any": [1]]))
         defer {
             artnet.stop()
             sacn.stop()

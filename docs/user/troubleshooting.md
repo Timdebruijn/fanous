@@ -19,6 +19,7 @@ the log is under [Logs](#logs).
 | An import or transcode ends "failed" | [An ingest job fails](#an-ingest-job-fails) |
 | The picture is frozen | [The picture is frozen](#the-picture-is-frozen) |
 | A projector is black | [Outputs stay black although the layers play](#outputs-stay-black-although-the-layers-play) |
+| An output shows the desktop (wallpaper, icons, the Dock, the pointer) | [An output shows the desktop](#an-output-shows-the-desktop) |
 | Lines and a yellow cross on a projector | [Lines on the projector](#lines-and-a-yellow-cross-on-the-projector) |
 | The picture stutters, "dropped" above 0 | [Dropped frames](#dropped-frames) |
 | No sound | [No sound](#no-sound) |
@@ -88,12 +89,12 @@ Do not press **Start Engine** on a hunch while the show runs: when an
 engine runs but does not answer within 10 seconds (port 8443 held by
 another program, or hung), Start Engine restarts it, and the outputs go
 black for a moment. Read the log first. A port held by another program
-(8443, Art-Net 6454, OSC 8000) does not stop the engine; the log says
+(8443, Art-Net 6454, sACN 5568, OSC 8000) does not stop the engine; the log says
 "HTTPS listener failed; trying again", "Art-Net listener failed; trying
-again" or "OSC UDP failed; trying again", the engine runs without that
+again", "sACN port not bound: …; trying again" or "OSC UDP failed; trying again", the engine runs without that
 listener and tries again every 5 s at most, so it listens again within 5 s
 of that program quitting; the readiness items **Art-Net port 6454
-available** and **OSC port 8000 available** warn meanwhile ([known limitations](reference/known-limitations.md#show-mode-and-the-machine)).
+available**, **sACN port 5568 available** and **OSC port 8000 available** warn meanwhile ([known limitations](reference/known-limitations.md#show-mode-and-the-machine)).
 The OSC item covers TCP 8000 too: a program that holds only TCP 8000 (a
 development web server, say) keeps it on a warning while OSC over UDP
 works; "OSC TCP listening" in the log says when TCP is back.
@@ -131,7 +132,11 @@ silent ([the limits](reference/files-and-ports.md)). What the log says:
   closing is found this way only once the engine's sends to it stop being
   taken, after the network's buffers have filled with the 4 Hz layer status:
   98 s in a loopback test (32 layers), many minutes with one or two layers;
-  not measured on a real network.
+  not measured on a real network. "CITP client behind: layer status and
+  stream frames dropped": a console is not reading as fast as the engine
+  sends (a slow link, or a console that stopped reading); the engine skips
+  status and stream frames for it, and answers its next requests once it has
+  read what is waiting.
 - "upload cut: no data from the client; partial file removed" (a warning,
   with `seconds` and how much was `received`): an upload sent nothing for
   30 s while the engine was ready to read, so the engine closed it and
@@ -154,7 +159,11 @@ page does not load at all, check the address
 
 A preview that is a still image updating five times a second is the JPEG
 fallback instead of H.264: the browser cannot decode the stream, or the
-engine's four encoders are taken.
+engine's four encoders are taken. The engine keeps at most 8 preview
+streams across every browser: past that a preview shows the canvas ("·
+canvas fallback") or "no preview · at most 8 preview streams…". Such a
+preview does not come back by itself: open the screen again once another
+preview is closed.
 
 ## The console moves nothing
 
@@ -222,11 +231,12 @@ The Layers screen shows the problem in the row's Media column.
 |---|---|
 | "no file N in folder M" | The number does not exist or the file is not playable: Media screen, that folder: invalid name, needs transcode, unreadable ("AVFoundation cannot open .webm files": a `.webm`, `.mkv`, `.mxf`, `.wmv`, `.flv`, `.ogv`, `.asf`, `.f4v`, `.divx`, convert it on another machine) ([Media library](media-library.md)) |
 | "<file>: the engine stopped twice while reading it: replace or re-save the file to try again" | The engine stopped twice while this file was read, opened on a layer or decoded as a mask, so it is listed as unreadable: replace or re-save the file; it is read again when it changes ([Media library](media-library.md#thumbnails-and-probing)) |
-| A decoder error ("unsupported codec", "VideoToolbox error", "no video track", "frame rate above 1000 fps") | Transcode the file again or replace it, then select another clip on the layer and this one again, or send Clear error (Layer channel 50 at 24 to 31): the file is opened anew |
+| A decoder error ("unsupported codec", "VideoToolbox error", "no video track", "frame rate above 1000 fps") | Transcode the file again or replace it in the library: once the library has read the new file, the layer opens it again by itself. A file that is not changed is not opened again until you select another clip on the layer and this one again, or send Clear error (Layer channel 50 at 24 to 31) |
 | A decoder error on a movie that was playing ("HapDecode failed", "VideoToolbox error") | For half a second or more no frame of the file decoded. The layer shows the last frame that did. When not one frame of a newly selected file decodes from its start frame, the layer goes on playing the clip it showed before. The error goes by itself when a frame decodes again, or when another clip is selected. Transcode the file again or replace it |
 | "no capture device / display / Syphon server numbered N" | Nothing has that number in folder 0: Inputs screen, **Number** ([Live inputs](live-inputs.md)) |
 | "not running", "in use by another app", "no signal" | The live input: plugged in, not open in another app, a signal on the card |
-| "M/N <file> is not answering: the volume is slow or gone" | The file selected as M/N did not open within 2 seconds: its disk is asleep, unplugged or a network share that went away, or a cloud copy not downloaded. The layer keeps its picture, and the row still describes that picture with this error added (today the row's chip reads a red "Decoder error" for a movie or still that keeps playing, and the whole text for a live picture); the clip plays if it opens while it is still selected; other layers change as usual meanwhile. If the file then fails to open, the error becomes "M/N <file>: <why>" and the layer still keeps its picture until another selection. Select another clip or bring the volume back; keep show media on the Mac's own disk |
+| **Not answering** (yellow) and "… · next: <file>"; the tooltip reads "M/N <file> is not answering: the volume is slow or gone" | The file selected as M/N did not open within 2 seconds: its disk is asleep, unplugged or a network share that went away, or a cloud copy not downloaded. The layer keeps its picture: the Media column still describes that picture and adds "· next: <file>", the state reads a yellow **Not answering**, and its tooltip gives this text; the clip plays if it opens while it is still selected; other layers change as usual meanwhile. If the file then fails to open, the state reads **Open failed**, the text becomes "M/N <file>: <why>" and the layer still keeps its picture until another selection. Select another clip or bring the volume back; keep show media on the Mac's own disk |
+| **Waiting** (yellow) and "… · next: <file>"; the tooltip reads "M/N <file> is waiting: earlier files are not answering" | The file selected as M/N has not been opened yet: every thread that opens files is held by a file that is not answering (the row above), and the layer has waited 2 seconds for one (counted from the first selection that waited). The layer keeps its picture, the Media column adds "· next: <file>" and the state reads a yellow **Waiting**; the file opens as soon as one of those answers. A live input, a generator or a clear needs no file open and is taken at once. Bring the volume back; keep show media on the Mac's own disk |
 | A permission text | Inputs screen › **Authorize** (not in show mode); screen recording needs Engine › Restart Engine after the grant |
 
 The row is green and the picture black, in this order, done when the
@@ -261,7 +271,12 @@ The Media screen's ingest queue shows the reason under the job.
 
 Play mode 112 to 127 is Freeze on the layer; Master Control 64 to 127 is
 Freeze all; Output Control 128 to 191 is Freeze. A frozen output shows a
-test pattern live over the held frame. A still image, or a live input that
+test pattern live over the held frame. A frozen output that could not keep
+a frame shows black, never the live picture, until it can: when the Mac is
+out of graphics memory, or when a second Freeze on the same canvas comes more
+than half a second after another one and before the engine has made a new
+copy (normally within milliseconds). `/metrics` counts those frames as
+`freezeMisses`. A still image, or a live input that
 lost its signal, holds its last frame by design.
 
 A movie whose frames do not decode holds the last good frame. A bad frame
@@ -297,6 +312,23 @@ damaged clip that loops does not fill the log.
   Restart Engine; macOS asks again about once a month, on the main
   display ([Live inputs](live-inputs.md#displays-2128)).
 
+## An output shows the desktop
+
+An output display shows the Mac's desktop while the engine has no window
+on it: from Engine › Restart Engine until the engine is back (a moment, longer
+when it takes time to save and stop), after a crash until macOS has started
+it again (about a second; ten seconds after a crash in its first ten
+seconds), and while the output is not bound to that display.
+
+1. Engine down: wait for it ([The engine died during the show](#the-engine-died-during-the-show)).
+   The desktop goes when the outputs are bound again.
+2. Output not bound: the Outputs screen ([Outputs stay black although the
+   layers play](#outputs-stay-black-although-the-layers-play)).
+3. Before the next show: the desktop items of the
+   [Show-day checklist](show-day-checklist.md#mac-settings-once-per-show-machine)
+   (black wallpaper, nothing on the desktop, menu bar and Dock hidden, the
+   pointer on the operator's display), so what shows meanwhile is black.
+
 ## Lines and a yellow cross on the projector
 
 Someone has Warp & Slices open: the projector shows what they edit
@@ -311,7 +343,7 @@ Live metrics is red, and the status bar's item is red while the show is
 locked. The tile to read is **dropped**; the graph shows the GPU's p99
 against the frame budget ([System screen](screens/system.md#live-metrics)).
 
-<img src="images/metrics.png" width="1396" alt="System › Live metrics: tiles for fps, dropped, GPU and CPU time, DMX to photon, texture misses, clients, preview and audio, and the GPU graph">
+<img src="images/metrics.png" width="1396" alt="System › Live metrics: tiles for fps, dropped, GPU and CPU time, DMX to photon, texture misses, stale frames, clients, preview and audio, and the GPU graph">
 
 - Heat or power: System › Machine › Thermal nominal (fair still passes the
   readiness item); AC power. Fix airflow first; the engine only reports the
@@ -327,9 +359,11 @@ against the frame budget ([System screen](screens/system.md#live-metrics)).
 
 ## A layer shows stale frames
 
-`/metrics` (see [the API](reference/api.md)) counts `staleFrames`: a movie
-shown with an older frame than its play position. `layerStaleFrames` says
-which layer (the first number is layer 1, counted since the engine started).
+The status bar's "dropped" caption adds "· N stale" for a second, and the
+**stale frames** tile on System › Live metrics counts it: a movie shown with
+an older frame than its play position. `/metrics` (see [the API](reference/api.md))
+has the same `staleFrames`, and `layerStaleFrames` says which layer (the
+first number is layer 1, counted since the engine started).
 Some counts are by design: a retrigger, a seek by in or out point, a switch
 of play mode and a bounce turn above about 1.2x speed hold about 1; a bounce turn at normal speed and
 the wrap of a loop with in and out points hold none. A count that keeps rising on a plain
@@ -338,13 +372,19 @@ several layers), or a slow volume for the library.
 
 ## No sound
 
-Audio plays on the Mac's default output device in one stereo mix
-([Media library](media-library.md#audio)). System Settings › Sound ›
-Output: the right device; a replugged HDMI display can switch it. The
+Audio plays in one stereo mix on the device chosen on Outputs › Audio, or
+the Mac's default output ([Media library](media-library.md#audio)). A red
+"Not connected" there: the chosen device is unplugged, and nothing plays
+until it is back or another is chosen. With System default: System
+Settings › Sound › Output, the right device; a replugged HDMI display can
+switch it. The
 layer's audio channels on the console (volume, mute); audio plays only at
 100 % speed forward. System › Live metrics › audio counts underruns. Sound
-late or early against a display that delays the picture: set
-`audio.offsetMs` in `settings.json` ([Media library](media-library.md#audio)).
+late or early against a display that delays the picture: set the Offset on
+Outputs › Audio ([Media library](media-library.md#audio)).
+A yellow **Warning** on the layer's row with "plays without sound: …" in
+its Media column: the movie's audio track is one the engine does not read;
+the picture plays ([Media library](media-library.md#audio)).
 
 ## A cue does not fire
 
@@ -485,7 +525,7 @@ log show --predicate 'subsystem == "org.fanous"' --last 1h
 | "HTTPS listener failed; trying again", "Art-Net listener failed; trying again", "OSC UDP failed; trying again", "OSC TCP failed; trying again" | That listener could not open or stopped working (a port another program holds, the network gone); the engine runs without it and makes it again every 5 s at most, logging the next line only when the outcome changes: "HTTPS listening", "Art-Net listening", "OSC listening" (UDP), "OSC TCP listening" when it is back |
 | "… waiting for a usable network" | macOS holds that listener until a network is up; it listens by itself then |
 | "CITP listener failed; trying again" | The CITP server's port stopped working; the console does not list Fanous until "CITP listening" (a new port, announced by the next beacon) |
-| "sACN port in use; running without sACN" | The readiness item warns too |
+| "sACN port not bound: …; trying again" | The sACN port could not be opened, with the reason ("Address already in use": another program holds UDP 5568 exclusively); the engine runs without sACN, binds again every 5 s at most and logs "sACN listening" when it is back. The readiness item warns meanwhile |
 | "sync port in use; not receiving sync packets" | System › Sync: apply a free port |
 | "CITP start failed", "CITP PLoc beacon failed (firewall?)" | The console will not list Fanous |
 | "media not found", "media open failed" | The layer's row says the same |
@@ -496,7 +536,7 @@ log show --predicate 'subsystem == "org.fanous"' --last 1h
 | "readiness changed in show mode" | A check during the show found an item that started failing or passes again: `failing`, `acknowledged` (of those failing), `passing` and `blocking` (what blocks now). A warning when an item started blocking. An acknowledged item that fails again is here only, not in the status bar |
 | "readiness acknowledged in show mode", "readiness acknowledgement taken back in show mode" | The programmer acknowledged or took back `item` on System during the show; `blocking` is what blocks now |
 | "the engine stopped while reading this library file", "the engine stopped twice while reading this library file" | `file` was being read (probed or thumbnailed) when the engine last stopped: a crash, a kill or a power cut. The first time it is read once more; the second time the Media screen lists it as unreadable, "the engine stopped twice while reading it: replace or re-save the file to try again", and the engine starts without reading it. A copy of the file, or saving it again, is read again; Rescan alone does not |
-| "the engine stopped while a layer or a mask decoded this library file", "the engine stopped twice while a layer or a mask decoded this library file" | The same for a file a layer was opening, or a still an image mask was decoding, when the engine last stopped. The first time it is opened once more (an open of the file that comes through in between starts the count again); the second time the Media screen lists it as unreadable with the same reason, a layer that selects it shows that reason as its error instead of playing it, and an image mask on it covers nothing (the readiness check lists the mask as "(unreadable)") |
+| "the engine stopped while a layer or a mask decoded this library file", "the engine stopped twice while a layer or a mask decoded this library file" | The same for a file a layer was opening or decoding its first frames of (or a frame that had taken over a second, which logs "decode call not returning" first), or a still an image mask was decoding, when the engine last stopped. The first time it is opened once more (an open of the file whose first frames come through in between starts the count again; a stop in a frame that had taken over a second counts apart, `in` says which: `decode` or `long decode call`, and a playback of the file that decoded its first frames and has stopped without such a frame starts that count again); the second time in two starts in a row the Media screen lists it as unreadable with the same reason, a layer that selects it shows that reason as its error instead of playing it, and an image mask on it covers nothing (the readiness check lists the mask as "(unreadable)") |
 | "the engine stopped during this ingest job", "the engine stopped twice during this ingest job: failed; no file is moved or deleted for it" | The same for the ingest job of `source`: the first time it starts over, the second time it fails, "the engine stopped twice during this job"; failing moves or deletes no file. Remove the job and queue it again to try once more |
 | "the engine stopped before this ingest job put its original away", "the engine stopped before this ingest job was done and its output is missing" | The engine stopped after the job's result was in the library. The first: the job is done and the original is left where it was (an upload's copy in `_incoming/`); move or delete it yourself. The second: the result was removed since; the job fails and the source is left in place |
 | "autosave failed", "show mode state not saved" | The disk or the folder is not writable: the engine plays on and saves nothing |

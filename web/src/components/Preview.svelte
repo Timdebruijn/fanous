@@ -182,9 +182,10 @@
       stop = sub.stop;
       served = { w: sub.w, h: sub.h, fallback: sub.fallback };
       if (sub.codec === 'jpeg') {
-        // all H.264 encoders busy (B70): JPEG on this stream, kept, so the engine can upgrade it when one frees up (B86)
+        // H.264 refused at the encoder or stream limit (B70, B301): JPEG on this stream, kept, so the engine can upgrade it
+        // when one frees up (B86)
         mode = 'jpeg';
-        detail = `${sub.w}×${sub.h} · H.264 encoders busy`;
+        detail = `${sub.w}×${sub.h} · H.264 streams busy`;
         refused = true;
         watch();
       } else {

@@ -93,15 +93,21 @@ import Testing
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: MetalContext.canvasFormat, width: 64, height: 64, mipmapped: false)
         descriptor.usage = [.shaderRead, .renderTarget]
         let canvas = try #require(device.makeTexture(descriptor: descriptor))
-        var allocations = 0
-        for _ in 0..<20 {  // warm-up: the surface, Metal's caches
+        var measured: [Int] = []
+        measured.reserveCapacity(20)
+        for publish in 0..<40 {  // 20 to warm up (the surface, Metal's caches), then 20 measured
             let commandBuffer = try #require(queue.makeCommandBuffer())
-            allocations = MallocCounter.count { output.publish(texture: canvas, commandBuffer: commandBuffer) }
+            let count = MallocCounter.count { output.publish(texture: canvas, commandBuffer: commandBuffer) }
+            if publish >= 20 { measured.append(count) }
             commandBuffer.commit()
             commandBuffer.waitUntilCompleted()
         }
+        // at least 18 of the 20 at 4: now and then one publish allocates more on this thread (B376: 14 of 4,000 publishes
+        // after the warm-up read 5 to 44, at random positions, with and without load; never two in a row), a cost inside
+        // Metal or the autorelease pool. A change that allocates on every publish, or on one in three, fails
+        let allocations = measured.min() ?? 0
         #if !DEBUG
-            #expect(allocations == 4, "one Syphon publish: \(allocations) allocations on the calling thread")
+            #expect(measured.count { $0 == 4 } >= 18, "Syphon publishes at 4 allocations on the calling thread: \(measured)")
         #endif
         print("Syphon publish: \(allocations) allocations on the calling thread")
     }

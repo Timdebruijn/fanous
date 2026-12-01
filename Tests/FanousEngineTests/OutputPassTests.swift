@@ -239,6 +239,7 @@ struct OutputPassTests {
         fixture.control = .normal
         #expect(tick(layerIntensity: 0) <= 1, "released: the output follows the canvas")
         #expect(recompiled.held.isEmpty)
+        #expect(compositor.freezePool.slots.withLock { $0[0].spare === heldA && $0[0].newest == nil }, "B315: the hold moved with the recompile and went back as the spare")
     }
 
     /// B111: only a frozen plan of the same id adopts, and only copies that match the canvas size.
@@ -505,6 +506,7 @@ struct OutputPassTests {
             let streamer = try PreviewStreamer(
                 context: context, width: size.0, height: size.1, fps: 5, canvasFPS: 5, parameters: parameters, logger: testLogger)
             streamer.outputSet = OutputSet(plans: [try compile(config, drawable: size, patterns: patterns)])
+            streamer.freezePool = compositor.freezePool
             return streamer
         }
 
@@ -830,6 +832,133 @@ struct OutputPassTests {
         #expect(try rig.present(set) <= 1, "no canvas completed yet")
         _ = rig.tick(.freeze, master: 1, layer: 1)
         #expect(Self.near(try rig.present(set), 200), "the first completed canvas is held")
+    }
+
+    /// B315: Freeze takes its copy from the compositor's pool, not from Metal on the render thread. Two outputs freezing on
+    /// the same tick share one copy, and when both let go it is the spare again.
+    @Test func freezesOnOneTickShareOneCopyFromThePool() throws {
+        let rig = try Rig(nil, value: 200)
+        let set = OutputSet(plans: [try rig.compile(OutputConfig(id: 1)), try rig.compile(OutputConfig(id: 2))])  // both on Output 1's fixture
+        rig.compositor.outputSet = set
+        let spare = try #require(rig.compositor.freezePool.slots.withLock { $0[0].spare })
+        #expect(rig.tick(.freeze, master: 1, layer: 1) == 200)
+        #expect(rig.tick(.freeze, master: 1, layer: 0) == 200, "held while the canvas goes dark")
+        #expect(set.plans[0].held[1] === spare && set.plans[1].held[1] === spare, "one copy, the spare")
+        #expect(rig.compositor.freezePool.slots.withLock { $0[0].spare == nil && $0[0].holders == 2 })
+        #expect(rig.tick(.normal, master: 1, layer: 0) <= 1, "released")
+        #expect(rig.compositor.freezePool.slots.withLock { $0[0].spare === spare && $0[0].newest == nil }, "back as the spare")
+    }
+
+    /// B315: Freeze never fails open. With the spare taken and no refill (no loader runs here), a second display's freeze
+    /// holds the newest hold of the canvas instead of its live picture; with nothing to hold at all the output is black, not
+    /// live, until a spare comes, and then it holds.
+    @Test func aFreezeWithoutASpareNeverShowsTheLiveCanvas() throws {
+        let rig = try Rig(OutputConfig(id: 1), value: 200)
+        #expect(rig.tick(.freeze, master: 1, layer: 1) == 200, "the projector holds, taking the spare")
+        #expect(rig.tick(.freeze, master: 1, layer: 0) == 200, "the canvas went dark")
+        let secondary = OutputSet(plans: [try rig.compile(OutputConfig(id: 1))])
+        #expect(try rig.present(secondary) == 200, "no spare: the newest hold, not the dark live canvas")
+        let projector = try #require(rig.compositor.outputSet?.plans.first?.held[1])
+        #expect(secondary.plans[0].held[1] === projector, "the projector's copy, shared")
+        // nothing to hold: no spare and no hold to share
+        let fresh = try Rig(OutputConfig(id: 1), value: 200)
+        fresh.compositor.freezePool.slots.withLock { for i in $0.indices { $0[i].spare = nil } }
+        #expect(fresh.tick(.normal, master: 1, layer: 1) == 200, "live")
+        #expect(fresh.tick(.freeze, master: 1, layer: 1) <= 1, "Freeze with nothing to hold: black, not the live 200")
+        fresh.compositor.freezePool.refill()  // the loader's pass
+        #expect(fresh.tick(.freeze, master: 1, layer: 1) == 200, "a spare came: it holds")
+        #expect(fresh.tick(.freeze, master: 1, layer: 0) == 200, "held while the canvas goes dark")
+    }
+
+    /// B315 review: another thread took the spare this frame and has not committed its copy yet (a Freeze all over the
+    /// clock-master and a secondary display). The secondary must not share a copy that may run after its own draw, nor go
+    /// black: it stays live for that frame and holds the copy from the next. Before, it drew one black frame.
+    @Test func aFreezeWhoseCopyIsNotOnTheQueueYetStaysLiveOneFrame() throws {
+        let rig = try Rig(nil, value: 200)
+        _ = rig.tick(.normal, master: 1, layer: 0.5)  // the canvas the other thread copies: 100
+        let pool = rig.compositor.freezePool
+        let other = try #require(rig.context.queue.makeCommandBuffer())
+        guard case .hold(let taken) = pool.hold(1, width: Self.width, height: Self.height, master: 1, buffer: other) else {
+            Issue.record("the spare")
+            return
+        }
+        let blit = try #require(other.makeBlitCommandEncoder())
+        blit.copy(from: rig.compositor.latestCanvas, to: taken.texture)
+        blit.endEncoding()
+        _ = rig.tick(.normal, master: 1, layer: 1)  // the canvas moves on to 200
+        rig.write(.freeze, master: 1, layer: 1)
+        let secondary = OutputSet(plans: [try rig.compile(OutputConfig(id: 1))])
+        #expect(try rig.present(secondary) == 200, "the other copy is not on the queue: live this frame, not black")
+        #expect(secondary.plans[0].pending && secondary.plans[0].held.isEmpty)
+        pool.refill()
+        #expect(pool.slots.withLock { $0[0].newestBuffer === other }, "the loader keeps a buffer that has not run")
+        pool.slots.withLock { $0[0].spare = nil }  // the spare that pass made: still none, as the test's subject
+        other.commit()
+        other.waitUntilCompleted()
+        #expect(Self.near(try rig.present(secondary), 100), "committed: the other thread's copy from the next frame")
+        #expect(secondary.plans[0].held[1] === taken.texture)
+    }
+
+    /// B315 review: a copy shared without a spare must be fresh: one made long ago (Metal refusing spares, or a stranded
+    /// newest) is not shared, the output draws black and the miss is counted.
+    @Test func anOldCopyIsNotSharedAndTheMissIsCounted() throws {
+        let rig = try Rig(OutputConfig(id: 1), value: 200)
+        #expect(rig.tick(.freeze, master: 1, layer: 1) == 200, "the projector holds, taking the spare")
+        rig.compositor.freezePool.slots.withLock { $0[0].newestTime -= 1800 }  // that copy was made half an hour ago
+        let secondary = OutputSet(plans: [try rig.compile(OutputConfig(id: 1))])
+        let misses = rig.compositor.freezePool.misses.load(ordering: .relaxed)
+        #expect(try rig.present(secondary) <= 1, "no spare and no fresh copy: black, not a half-hour-old picture")
+        #expect(secondary.plans[0].missed && rig.compositor.freezePool.misses.load(ordering: .relaxed) == misses + 1)
+    }
+
+    /// B315 review: the pool keeps the command buffer that copied the newest hold only until the loader sees it finished
+    /// (a render thread's tick buffer, which may retain its drawable, is not kept for as long as Freeze is held); a copy
+    /// whose buffer the loader dropped is still shared while fresh. A released copy with a spare present is parked for
+    /// the loader, which drops it on its next pass.
+    @Test func theLoaderLetsGoOfTheCopyingBufferAndOfReleasedCopies() throws {
+        let rig = try Rig(OutputConfig(id: 1), value: 200)
+        let pool = rig.compositor.freezePool
+        pool.shareWindow = 60  // the share window is not what this test measures
+        #expect(rig.tick(.freeze, master: 1, layer: 1) == 200)  // the tick's buffer copies; `tick` waits for the GPU
+        #expect(pool.slots.withLock { $0[0].newestBuffer != nil }, "the copying buffer, until the loader's pass")
+        pool.refill()  // the loader's pass: the buffer finished; and a new spare
+        #expect(pool.slots.withLock { $0[0].newestBuffer == nil && $0[0].newestOK && $0[0].newest != nil && $0[0].spare != nil })
+        pool.slots.withLock { $0[0].spare = nil }  // a second freeze finds no spare: it shares the fresh copy
+        let secondary = OutputSet(plans: [try rig.compile(OutputConfig(id: 1))])
+        #expect(try rig.present(secondary) == 200)
+        #expect(secondary.plans[0].held[1] === rig.compositor.outputSet?.plans.first?.held[1], "shared without its buffer")
+        pool.refill()  // a spare again
+        rig.write(.normal, master: 1, layer: 1)
+        _ = try rig.present(secondary)  // the secondary lets go
+        #expect(rig.tick(.normal, master: 1, layer: 1) == 200)  // the projector lets go: the last holder, a spare is there
+        #expect(pool.slots.withLock { $0[0].retired.count == 1 && $0[0].newest == nil }, "parked for the loader")
+        pool.refill()
+        #expect(pool.slots.withLock { $0[0].retired.isEmpty }, "dropped on the loader's pass")
+    }
+
+    /// B315 review: a newest copy still counted when a new freeze supersedes it (its plan was dropped while frozen) is
+    /// parked for the loader, so its last reference is not dropped inside the lock on a render thread.
+    @Test func aSupersededCountedCopyIsParkedForTheLoader() throws {
+        let rig = try Rig(nil, value: 200)
+        let pool = rig.compositor.freezePool
+        let first = try #require(rig.context.queue.makeCommandBuffer())
+        guard case .hold(let stranded) = pool.hold(1, width: Self.width, height: Self.height, master: 1, buffer: first) else {
+            Issue.record("the spare")
+            return
+        }
+        first.commit()
+        first.waitUntilCompleted()  // its plan is gone without a release: still counted
+        pool.refill()
+        let second = try #require(rig.context.queue.makeCommandBuffer())
+        guard case .hold(let fresh) = pool.hold(1, width: Self.width, height: Self.height, master: 1, buffer: second) else {
+            Issue.record("the new spare")
+            return
+        }
+        #expect(fresh.texture !== stranded.texture)
+        #expect(pool.slots.withLock { $0[0].retired.count == 1 && $0[0].retired[0] === stranded.texture }, "parked")
+        second.commit()
+        pool.refill()
+        #expect(pool.slots.withLock { $0[0].retired.isEmpty }, "dropped by the loader")
     }
 
     /// A content slice's canvas factor: 1 live (the canvas carries the Master), the Master since for a held canvas.
@@ -1177,6 +1306,28 @@ struct OutputPassTests {
         print("secondary display copy × 100: \(mallocs) allocations")
     }
 
+    /// B315: allocations on the tick Freeze engages, printed (no limit: Metal's own first use dominates the first engage in a
+    /// process, 387 before B315 and 38 to 372 after; a repeated engage was 37 before and 21 after). That no texture is made
+    /// at engage is checked by identity in `freezesOnOneTickShareOneCopyFromThePool`. Release only (`scripts/check-mallocs.sh`).
+    @Test(.mallocCounter)
+    func mallocCounterFreezeEngage() throws {
+        try requireMallocCounter()
+        let rig = try Rig(OutputConfig(id: 1), value: 200)
+        var target = 3600.0
+        func tick(_ control: OutputControl) -> Int {
+            rig.write(control, master: 1, layer: 1)
+            target += 1
+            return MallocCounter.count { rig.compositor.tick(target: target, drawable: nil) }
+        }
+        for _ in 0..<120 { _ = tick(.normal) }  // warm-up: the in-flight ring, Metal's caches
+        let normal = (0..<20).map { _ in tick(.normal) }.min() ?? 0
+        let engage = tick(.freeze)
+        for _ in 0..<3 { _ = tick(.freeze) }
+        for _ in 0..<3 { _ = tick(.normal) }  // released: the copy is the spare again
+        let again = tick(.freeze)
+        print("freeze engage: \(engage - normal) allocations on the ticking thread above a normal tick (\(normal)), \(again - normal) the second time")
+    }
+
     /// Presets from a hand-edited or foreign file never fail the output: number 0 and 256 are not presets (ch 6 = 0 is the
     /// edited mapping), the first of a repeated number wins, and one that does not validate is skipped.
     @Test func aStrayOrBrokenPresetNeverFailsTheOutput() throws {
@@ -1362,6 +1513,70 @@ struct OutputPassTests {
         for _ in 0..<2 { _ = rig.tick(.normal, master: 1, layer: 1) }
         #expect(rig.tick(.normal, master: 1, layer: 1) == 255, "4 s after the lease was taken")
         #expect(rig.tick(.normal, master: 1, layer: 1) == 200, "5 s after: it ran out")
+    }
+
+    /// B309: a tick never waits on a lock Control holds (held up to 10 s, a tick over 2 s fails) (the output set, the test pattern leases, the edit overlay, the set's
+    /// `previous`): it draws what it read last. Before, each was a blocking `withLock` per tick, so a writer that held one
+    /// (an edit freeing a set's buffers, a lease growing its dictionary) stalled the projector.
+    @MainActor @Test func aTickNeverWaitsOnControlsLocks() throws {
+        let rig = try Rig(nil, value: 200)
+        let overlay = EditOverlay(device: rig.context.device), leases = PatternLeases()
+        overlay.lease(1, on: true, selected: nil, config: Self.overlayConfig(), at: 3600)
+        leases.lease([(1, .white)], at: 3600)
+        let set = OutputSet(plans: [try rig.compile(Self.overlayConfig(), overlay: overlay, patterns: leases)])
+        rig.compositor.outputSet = set
+        func drawn() -> (pattern: Int, line: Int) {
+            let image = rig.compositor.readbackOutput().bgra
+            return (Int(image[(100 * Self.width + 100) * 4 + 1]), Int(image[(90 * Self.width + 158) * 4 + 1]))
+        }
+        _ = rig.tick(.normal, master: 1, layer: 1)
+        #expect(drawn() == (255, 0), "the white lease over the content, the overlay's black edge at x = 158")
+        let compositor = rig.compositor
+        let locked = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        Thread {
+            compositor.outputSetLock.withLock { _ in
+                leases.entries.withLock { _ in
+                    overlay.entries.withLock { _ in
+                        set.previous.withLock { _ in
+                            locked.signal()
+                            _ = release.wait(timeout: .now() + 10)
+                        }
+                    }
+                }
+            }
+        }.start()
+        locked.wait()
+        let start = ContinuousClock.now
+        _ = rig.tick(.normal, master: 1, layer: 1)
+        let waited = ContinuousClock.now - start
+        release.signal()
+        print("a tick with Control's output locks held: \(waited)")
+        #expect(waited < .seconds(2), "the tick waited \(waited) on a held lock")
+        #expect(drawn() == (255, 0), "the pattern and lines read last")
+    }
+
+    /// B309 review: after the driver that ticked has joined, the coordinator forgets the set the compositor took last, so
+    /// the next driver's first tick never draws the previous driver's set when it finds the lock busy (it draws no set).
+    @Test func aForgottenSetIsNotDrawnOnABusyFirstTick() throws {
+        let rig = try Rig(nil, value: 200)
+        var white = OutputConfig(id: 1)
+        white.testPattern = TestPattern.white.rawValue
+        try rig.setOutput(white)
+        #expect(rig.tick(.normal, master: 1, layer: 1) == 255, "the set's own White")
+        rig.compositor.outputSet = nil  // the master's stop, then its join
+        rig.compositor.forgetTickOutputSet()
+        let compositor = rig.compositor
+        let locked = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        Thread {
+            compositor.outputSetLock.withLock { _ in
+                locked.signal()
+                _ = release.wait(timeout: .now() + 10)
+            }
+        }.start()
+        locked.wait()
+        let green = rig.tick(.normal, master: 1, layer: 1)
+        release.signal()
+        #expect(green == 200, "the canvas without a set, not the forgotten set's White")
     }
 
     /// The keystone moves the lines with the mapping and they are extruded after it: still 2 px where it halves the picture.

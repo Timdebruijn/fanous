@@ -17,7 +17,8 @@ public final class LayerDecoder: @unchecked Sendable {
     public let ring: FrameRing
     public let source: MovieSource
     private let wanted = Atomic<Int>(-1)  // -1: no request yet
-    private let direction = Atomic<Int>(1)
+    /// The direction of the last request (tests read it).
+    let direction = Atomic<Int>(1)
     /// The range the compositor plays, as `lo << 32 | hi + 1` (0: none), with bit 63 set for a bounce: the thread reads
     /// across a loop's wrap, or turns at a bounce's ends, itself, so the ring never holds a frame past the range and a
     /// wrap or a turn is not a seek (B293).
@@ -34,6 +35,11 @@ public final class LayerDecoder: @unchecked Sendable {
     private var lastProduced = -1
     private var produceDirection = 0  // a bounce's leg the thread is on (decode thread only); 0 outside a bounce
     public let decoded = Atomic<Int>(0)
+    /// B440: when the decode call in work began (`DispatchTime` uptime nanoseconds), 0 between calls; the loader marks the
+    /// file while one runs long.
+    public let decodeStarted = Atomic<UInt64>(0)
+    /// False once `stop()` was called (the thread may still be inside a decode call).
+    public var isRunning: Bool { running.load(ordering: .relaxed) }
     /// Audio track of the same movie, filled from this thread between video frames (ADR-0019); set by the loader before
     /// the thread starts.
     public var audioReader: AudioTrackReader?
@@ -147,7 +153,11 @@ public final class LayerDecoder: @unchecked Sendable {
             }
             do {
                 Signposts.begin("decode", id: signpost)
-                defer { Signposts.end("decode", id: signpost) }
+                decodeStarted.store(DispatchTime.now().uptimeNanoseconds, ordering: .relaxed)
+                defer {
+                    decodeStarted.store(0, ordering: .relaxed)
+                    Signposts.end("decode", id: signpost)
+                }
                 try autoreleasepool { try source.decode(frame: next, into: slot) }
                 ring.commit()
                 lastProduced = next

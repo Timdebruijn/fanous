@@ -53,7 +53,7 @@ public final class DisplayLinkDriver: NSObject, CAMetalDisplayLinkDelegate, @unc
         link.invalidate()
         thread.cancel()
         if let runLoop { CFRunLoopStop(runLoop) }
-        return done.join()
+        return done.join(timeout: 1)
     }
 }
 
@@ -98,17 +98,18 @@ final class PacedThread: @unchecked Sendable {
         thread.start()
     }
 
-    /// Stops and waits (≤ 1 s) for the last run of `body`; false = still running. Safe to call again.
-    @discardableResult func stop() -> Bool {
+    /// Stops and waits (≤ `timeout` s) for the last run of `body`; false = still running. Safe to call again; with timeout
+    /// 0 it only asks whether the thread has exited.
+    @discardableResult func stop(timeout: Double = 1) -> Bool {
         running.store(false, ordering: .relaxed)
-        return done.join()
+        return done.join(timeout: timeout)
     }
 }
 
 extension DispatchSemaphore {
-    /// Waits ≤ 1 s for a thread's exit signal and passes it on, so a later join returns at once; false = still running.
-    fileprivate func join() -> Bool {
-        guard wait(timeout: .now() + 1) == .success else { return false }
+    /// Waits ≤ `timeout` s for a thread's exit signal and passes it on, so a later join returns at once; false = still running.
+    fileprivate func join(timeout: Double) -> Bool {
+        guard wait(timeout: .now() + timeout) == .success else { return false }
         signal()
         return true
     }
@@ -124,8 +125,8 @@ public final class HeadlessDriver: @unchecked Sendable {
         }
     }
 
-    /// Stops and waits (≤ 1 s) for the last tick, so another driver can take the compositor; false = still ticking.
-    @discardableResult public func stop() -> Bool { thread.stop() }
+    /// Stops and waits (≤ `timeout` s) for the last tick, so another driver can take the compositor; false = still ticking.
+    @discardableResult public func stop(timeout: Double = 1) -> Bool { thread.stop(timeout: timeout) }
 }
 
 /// Output driver paced by the engine's own clock with `nextDrawable()` for
@@ -150,6 +151,6 @@ public final class DrawableLoopDriver: @unchecked Sendable {
         }
     }
 
-    /// Stops and waits (≤ 1 s) for the last tick, so another driver can take the compositor; false = still ticking.
-    @discardableResult public func stop() -> Bool { thread.stop() }
+    /// Stops and waits (≤ `timeout` s) for the last tick, so another driver can take the compositor; false = still ticking.
+    @discardableResult public func stop(timeout: Double = 1) -> Bool { thread.stop(timeout: timeout) }
 }

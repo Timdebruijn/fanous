@@ -155,4 +155,109 @@ import Testing
         resolver.internalWithoutDMX = false
         #expect(resolver.resolved(.layer(.intensity)).source == .dmx)  // hold
     }
+
+    /// B307: the slots are filled in place; a short frame after a full one leaves zeros past its data, on Art-Net, on
+    /// sACN and on a universe routed from sACN.
+    @Test func aShortFrameAfterAFullOneZeroesTheRest() {
+        var table = UniverseTable()
+        var routed = UniverseSettings(for: Self.a0)
+        routed.protocols = .sacn  // A 0.0.0 fed by sACN 1
+        table.configure([Self.a0: routed], at: 0)
+        let full = [UInt8](repeating: 255, count: 512)
+        let a1 = UniverseID(.artnet, 1)
+        _ = table.apply(artnet: ArtDmx(portAddress: 1, data: full), from: "10.0.0.5", at: 1)
+        _ = table.apply(artnet: ArtDmx(portAddress: 1, data: [7, 8]), from: "10.0.0.5", at: 1.1)
+        _ = table.apply(sacn: Self.sacn(full, sequence: 1), at: 1)
+        _ = table.apply(sacn: Self.sacn([7, 8], sequence: 2), at: 1.1)
+        for id in [a1, Self.s1, Self.a0] {
+            let slots = table.slots(for: id) ?? []
+            #expect(slots.count == 512 && slots[0] == 7 && slots[1] == 8 && slots[2...].allSatisfy { $0 == 0 }, "\(id)")
+        }
+    }
+
+    /// B307: the source text is made only when its parts change; it still names an Art-Net and sACN merge and every
+    /// source of an HTP merge, and follows a source joining.
+    @Test func theSourceTextNamesMergedAndHTPSources() {
+        var table = UniverseTable()
+        var s = UniverseSettings(for: Self.a0)
+        s.protocols = .both
+        s.priorityMode = .htp
+        table.configure([Self.a0: s], at: 0)
+        _ = table.apply(artnet: Self.art(10), from: "10.0.0.5", at: 1)
+        _ = table.apply(sacn: Self.sacn([20, 20]), at: 1.1)
+        #expect(table.status(for: Self.a0, at: 1.2).source == "10.0.0.5 + A (p100)")
+        _ = table.apply(sacn: Self.sacn([30, 5], cid: Self.cidB), at: 1.3)
+        #expect(table.status(for: Self.a0, at: 1.4).source == "10.0.0.5 + A + B (p100)")
+        #expect(table.slots(for: Self.a0)?.prefix(3) == [30, 20, 0])  // highest per slot of all three
+        _ = table.apply(sacn: Self.sacn([1, 1], priority: 120, cid: Self.cidB, sequence: 2), at: 1.5)
+        #expect(table.status(for: Self.a0, at: 1.6).source == "B (p120)")  // above Art-Net's 100: sACN alone
+    }
+
+    /// B307: `expire` walks a copy of the ids, so a full table that forgets a silent universe mid-loop still refreshes
+    /// every other one (here a patched sACN universe whose source timed out).
+    @Test func aFullTableForgetsASilentUniverseAndRefreshesTheRest() {
+        var table = UniverseTable()
+        table.patched = [Self.s1]
+        for n in 0..<255 { _ = table.apply(artnet: ArtDmx(portAddress: UInt16(n), data: [1, 1]), from: "d", at: n == 100 ? 0 : 10) }
+        _ = table.apply(sacn: Self.sacn([9, 9]), at: 9.4)
+        table.expire(at: 12)
+        #expect(table.status(for: UniverseID(.artnet, 100), at: 12).lastSeen == 0, "the silent universe is forgotten")
+        #expect(table.status(for: UniverseID(.artnet, 101), at: 12).active)
+        #expect(table.slots(for: Self.s1) == nil && table.status(for: Self.s1, at: 12).source == "", "the timed-out source is gone")
+    }
+
+    /// B307 review: the HTP text orders the names by CID, so two orders of arrival give the same text (on main it followed
+    /// the last packet).
+    @Test func theHTPTextDoesNotFollowTheOrderOfArrival() {
+        func text(_ first: [UInt8], _ second: [UInt8]) -> String {
+            var table = UniverseTable()
+            var s = UniverseSettings(for: Self.s1)
+            s.priorityMode = .htp
+            table.configure([Self.s1: s], at: 0)
+            _ = table.apply(sacn: Self.sacn([1], cid: first), at: 1)
+            _ = table.apply(sacn: Self.sacn([1], cid: second), at: 1.1)
+            return table.status(for: Self.s1, at: 1.2).source
+        }
+        #expect(text(Self.cidA, Self.cidB) == "A + B (p100)")
+        #expect(text(Self.cidB, Self.cidA) == "A + B (p100)")
+    }
+
+    /// B307 review: the in-place merges follow sources down and out, as the arrays did: HTP of A and B, A lowered, C above
+    /// them, C timing out, A timing out with B still sending; and Art-Net with sACN until Art-Net is silent for 2.5 s.
+    /// Passes on main too: a guard for the rewrite.
+    @Test func htpMergeFollowsASourceDownAndOut() {
+        let cidC: [UInt8] = (33...48).map { UInt8($0) }
+        var table = UniverseTable()
+        var s = UniverseSettings(for: Self.s1)
+        s.priorityMode = .htp
+        table.configure([Self.s1: s], at: 0)
+        func slots() -> [UInt8] { Array((table.slots(for: Self.s1) ?? []).prefix(2)) }
+        _ = table.apply(sacn: Self.sacn([200, 10], cid: Self.cidA, sequence: 1), at: 1)
+        _ = table.apply(sacn: Self.sacn([10, 200], cid: Self.cidB, sequence: 1), at: 1)
+        #expect(slots() == [200, 200])
+        _ = table.apply(sacn: Self.sacn([0, 10], cid: Self.cidA, sequence: 2), at: 1.5)
+        #expect(slots() == [10, 200])
+        _ = table.apply(sacn: SACNData(cid: cidC, sourceName: "C", priority: 120, sequence: 1, universe: 1, slots: [255, 255]), at: 2)
+        #expect(slots() == [255, 255] && table.status(for: Self.s1, at: 2).source == "C (p120)")
+        _ = table.apply(sacn: Self.sacn([0, 10], cid: Self.cidA, sequence: 3), at: 4)
+        _ = table.apply(sacn: Self.sacn([10, 200], cid: Self.cidB, sequence: 2), at: 4)
+        table.expire(at: 4.6)  // C silent 2.6 s
+        // both names at p100 (their order is `theHTPTextDoesNotFollowTheOrderOfArrival`'s)
+        let names = table.status(for: Self.s1, at: 4.6).source
+        #expect(slots() == [10, 200] && names.hasSuffix(" (p100)") && Set(names.dropLast(7).split(separator: " + ").map(String.init)) == ["A", "B"], "\(names)")
+        _ = table.apply(sacn: Self.sacn([30, 40], cid: Self.cidB, sequence: 3), at: 6.5)
+        table.expire(at: 6.6)  // A silent 2.6 s, B sending
+        #expect(slots() == [30, 40] && table.status(for: Self.s1, at: 6.6).source == "B (p100)")
+
+        var both = UniverseTable()
+        var merged = UniverseSettings(for: Self.a0)
+        merged.protocols = .both
+        merged.priorityMode = .htp
+        both.configure([Self.a0: merged], at: 0)
+        _ = both.apply(artnet: ArtDmx(portAddress: 0, data: [50, 5]), from: "10.0.0.5", at: 1)
+        _ = both.apply(sacn: Self.sacn([5, 60], sequence: 1), at: 1)
+        #expect(both.slots(for: Self.a0)?.prefix(2) == [50, 60] && both.status(for: Self.a0, at: 1).source == "10.0.0.5 + A (p100)")
+        _ = both.apply(sacn: Self.sacn([5, 60], sequence: 2), at: 3.6)  // Art-Net silent 2.6 s
+        #expect(both.slots(for: Self.a0)?.prefix(2) == [5, 60] && both.status(for: Self.a0, at: 3.6).source == "A (p100)")
+    }
 }

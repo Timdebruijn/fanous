@@ -117,11 +117,40 @@ import Testing
         Row("POST", "/api/library/folder", .programmer, 200, body: #"{"number": 1, "name": "Intro"}"#),
         Row("POST", "/api/library/folder", .token, 200, body: #"{"number": 1, "name": "Intro"}"#),
         Row("POST", "/api/library/folder", .programmer, 400, body: #"{"number": 256, "name": "Intro"}"#),
-        // any role, by design: it only re-reads the disk (a gate added here breaks the monitor's rescan)
-        Row("POST", "/api/library/rescan", .nobody, 200),
+        // B305: each rescan walks the whole root; a GET (a link, a crawler) or a client without a role must not start one
+        Row("GET", "/api/library/rescan", .operator, 405),
+        Row("POST", "/api/library/rescan", .nobody, 403),
+        Row("POST", "/api/library/rescan", .monitor, 403),
+        Row("POST", "/api/library/rescan", .wrongToken, 403),
+        // the gate is operator, not programmer: raising it greys out the operator's Rescan button
+        Row("POST", "/api/library/rescan", .operator, 202),
+        Row("POST", "/api/library/rescan", .token, 202),
+        Row("POST", "/api/library/rescan", .nobodyAllOpen, 202),
         Row("GET", "/api/library", .nobody, 200),
     ])
     func library(_ row: Row) throws { try check(row) }
+
+    /// B305: rescan requests in a burst start one rescan, debounced with the FSEvents ones (a rescan per request let any
+    /// client keep the disk busy).
+    @Test func rescanRequestsAreDebounced() async throws {
+        let f = try Fixture()
+        let library = f.routes.library()
+        library.start()
+        defer { library.stop() }
+        // the setup's own FSEvents can still start a rescan after start: the baseline is taken after 1.5 s without one
+        var scans = library.rescans.load(ordering: .relaxed)
+        var quietSince = ContinuousClock.now
+        let settle = ContinuousClock.now + .seconds(15)
+        while ContinuousClock.now - quietSince < .milliseconds(1500), ContinuousClock.now < settle {
+            try await Task.sleep(for: .milliseconds(50))
+            let now = library.rescans.load(ordering: .relaxed)
+            if now != scans { (scans, quietSince) = (now, .now) }
+        }
+        for _ in 0..<20 { _ = try f.respond(Row("POST", "/api/library/rescan", .operator, 202)) }
+        #expect(await waitUntil { library.rescans.load(ordering: .relaxed) > scans }, "the request rescans")
+        try await Task.sleep(for: .milliseconds(1000))  // the 0.5 s debounce, twice
+        #expect(library.rescans.load(ordering: .relaxed) - scans == 1)
+    }
 
     /// Below operator `/api/library` has no absolute paths (B25): dropping the redaction shows a monitor the root.
     @Test(arguments: [(Who.nobody, true), (.monitor, true), (.wrongToken, true), (.operator, false), (.programmer, false), (.token, false)])

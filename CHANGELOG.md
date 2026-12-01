@@ -11,8 +11,68 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 ## Unreleased
 
 - Engine: headless and offscreen ticking runs at most two command buffers ahead of the GPU, so a slow GPU no longer draws a tick with a later tick's uniforms (B314) (PR #537)
+- Engine: two closures in the audio mixer no longer use `$0` inside a `defer`, which Swift 6.3 on the CI runner does not
+  compile (main's CI could not build since PR #528; Swift 6.4 accepts it) (PR #561)
+- Engine: a library file being written settles only 2 s after the listing it is compared with, not at a second scan right after the first; a test baseline race on the hosted VM fixed with it (B430 follow-up) (PR #562)
+- Engine: an output on a display that has no screen yet (a hot-plug window) no longer stops the compositor: the headless driver ticks until the display's window and driver exist (PR #560)
+- CI: a draft pull request runs no jobs; marking it ready starts its run. The one macOS runner stood queued behind
+  drafts while main's run waited (PR #559)
+- Engine: a layer whose file selection has not come keeps saying so through the shown clip's own errors, says when a selection waits for a free open, and reopens a live input it still shows when that comes back (B380, B366) (PR #531)
+- Web: a test pins that the client reconnects when the engine drops it instead of sending a snapshot; B304 struck as done by #480 (PR #534)
+- Docs: show-day checklist items that keep the output displays black while the engine restarts or after a crash, a troubleshooting section "An output shows the desktop" and a known limitation; B327 keeps the engine part (PR #544)
+- Tests (B403): the CITP cap test prints the server's log when a console within the cap gets nothing; 630 loaded runs did not fail (PR #529)
+- Tests (B376): the Syphon publish malloc test wants at least 18 of 20 publishes at 4 allocations, so a rare publish that allocates more inside Metal no longer turns `check-mallocs.sh` red (PR #535)
+- Tests (B398): the library root switch flake did not come back in 220 loaded runs (PR #469 closed its likeliest cause, the cache-write race) (PR #536)
+- Tests (B378): `UDPFlowTests` drives the flow idle time and the OSC rate limit without real waits, about 30 s to 4 s (PR #541)
+- Tests (B379): `AudioTests` and `MovieWriterTests` run on the hosted CI runner (PR #542)
+- Engine: `HTTPSServer.boundPort` is an atomic and `AudioMixer.keepRunning` is guarded, two data races the thread sanitizer reported (PR #548)
+- Engine: a movie picture goes back to its decoder only once the GPU has read it, also when the GPU runs several ticks behind (B405) (PR #539)
+- Docs: B385 measured, the pop loop keeps last tick's shown frame and the one before (PR #547)
+- Tests: the clock's cadence under ±0.5 ms of target jitter, measured and pinned (B381, B382) (PR #551)
+- Engine: a cue fade starts from what the parameter shows when the cue fires (a console, UI or MIDI value that took it since included), not from the last cue value, so it no longer jumps back before fading (B446) (PR #549)
+- Engine: a file still being copied into a numbered folder is read once, after it stops changing for 2 s, not at every rescan while it grows (where it showed as unreadable), and its growth no longer makes every client fetch the library again; clients refetch once after a probe batch, so a newly read file reaches the Layers picker (B430) (PR #543)
+- Engine: a layer whose library file failed to open opens it again once the library reads it changed (replaced, re-saved, copy done), not in a loop on an unchanged file; a missing number is no longer opened twice when the library changes during its open (B299) (PR #530)
+- Engine: a sync slave held at its last frame under a longer master reads held (offset 0) and is silent instead of
+  repeating 100 ms of its audio (B400) (PR #533)
+- Engine: a sync master's packet carries its positions for the time it leaves, not the tick's, so a remote slave no
+  longer lags by the tick's CPU work and the sender's wake (B425) (PR #555)
+- Engine: the sync packet carries each master layer's in and out frame and play mode after its layer records (older
+  receivers ignore them), so a slave no longer shows the frame past a loop's wrap, a once end or a bounce turn (B426) (PR #554)
+- Engine: decoding a frame makes no sample request or output box of its own: 4 fewer allocations per ProRes frame, 2 per HAP frame (B310) (PR #540)
+- Engine: sACN's DMX to photon starts at the kernel's receive time, so a wait for the DMX queue shows in the metric; Art-Net unchanged (B311) (PR #526)
+- Engine: a dissolve under the Normal blend fades the outgoing file's sound out instead of holding it at full volume
+  and cutting it at the end (PR #553)
+- Engine: Scrub shows the frame at the In point, also when In moves down with Out above it; switching into Scrub now cuts to the In point instead of holding the running frame (PR #556)
+- Engine: a scrub or timecode chase going back shows its frames instead of holding one picture (B373) (PR #545)
+- Engine: a DMX packet and the DMX tick allocate nothing on the DMX queue once the universe and its sources are known, HTP merges included (43–45 per packet and 385 per tick before) (B307) (PR #557)
+- Engine: a tick no longer waits on the preview locks a subscribe or unsubscribe holds; it reads subscriber counts and the streamer list it took last (B309 follow-up) (PR #550)
+- Engine: Freeze takes its canvas copy from a spare made ahead instead of making one on the render thread, and a frozen output with nothing to hold draws black, never live (B315) (PR #558)
+- OSC: a cue, show or timecode command that arrives in the second the engine is still starting runs once the engine has wired its handler instead of being dropped; GO and BACK as their net count, MIDI cue actions too (B326) (PR #525)
 - Web: vite 8.3.8 → 8.4.0 (rolldown 1.3.4); same bundle size, smaller source map (PR #505)
+- Engine: a layer's file stays marked until its first frames decode, and while one decode call runs past a second, so a file that stops the engine there twice is listed as unreadable (B440) (PR #522)
+- Engine: at most 8 preview streamers of either codec (the canvas one counted); past it a new target and size shares the nearest stream of its target or its canvas, else is refused with `tooManyStreams` (B301) (PR #520)
+- Tests (B387): `scripts/soak.sh` records the stale-frame count per sample and judges it against an allowance per generator change; missed, late and stale frames count from the soak's start, not the engine's (PR #517)
+- Tests (B473): `holdUDP` picks a port whose TCP number is free too, so an OSC receiver started on it gets its TCP listener (red once on CI) (PR #524)
+- CI (B361): a job on pushes to main runs the race suites (`ReferenceSwapTests`, `TripleBufferTests`) under the thread sanitizer (PR #527)
+- Engine tests: no tick returns a ring slot the decode thread may write, over 5000 ticks of seeks and turns (B296, done by #453) (PR #516)
+- sACN: a port held at start is bound again by itself within 5 s of coming free, no restart needed (B355) (PR #523)
+- Engine: an audio drift correction plays at most about 0.6 % faster or slower (about 10 cents) over seconds, not up to
+  3 semitones for a tenth of a second (B445) (PR #518)
+- Engine + web: the audio output device is chosen on the Outputs screen's new Audio tab, with the A/V offset
+  (`audio.set`, settings.json `audio.device`); a chosen device that is not connected plays nothing and fails the
+  readiness item Audio device connected (B4) (PR #528)
+- Engine: the render threads no longer wait on the output set, test pattern or edit overlay locks Control holds; they draw what they read last (B309) (PR #532)
 - Web: svelte-check 4.7.8 → 4.7.9; TypeScript 7 still outside its peer range (B247) (PR #507)
+- Web: a layer whose next selection did not open reads a yellow "Not answering" or "Open failed" and keeps describing the clip it plays, no longer a red "Decoder error" (B370) (PR #509)
+- Web + engine: System › Live metrics has a "stale frames" tile and the status bar adds "· N stale" to dropped while a movie layer showed a frame other than its play position; the live document's `metrics` gains `staleFrames` (B384) (PR #511)
+- Engine: a movie whose audio track the engine does not read plays its picture without sound, with a yellow Warning and the reason on its layer, instead of failing to open (B471) (PR #513)
+- Engine: `/api/library/rescan` takes POST and the operator role and is debounced with the library's file events (one rescan 0.5 s after a burst); the Media screen greys out Rescan below operator (B305) (PR #508)
+- Engine: a CITP session holds at most 256 KiB of unsent data plus the answer to one request: above it layer status and stream frames are dropped and the console's next requests wait until it reads (B303) (PR #515)
+- Tests (B369): the sACN replug test checks the dropped memberships in the same queue block as the drop, before the path monitor can re-join them (PR #510)
+- Tests (B401): the display-halt test waits for the "not running" status, which the loader writes just after it halts the input (PR #512)
+- Engine: with a positive `audio.offsetMs` a cut, the end of a dissolve or a pause plays the old sound on until the
+  delayed picture changes, instead of a silent gap of about the offset less 11 ms (B472) (PR #514)
+- Engine: the LTC audio callback allocates nothing and takes no lock; decoded frames reach the clock through a lock-free ring and a delivery queue (B308) (PR #521)
 - Web: svelte 5.59.1 → 5.59.2, runtime fixes (stale derived after a disconnect, effect flushing) (PR #506)
 
 - Docs: the guide audited against main after the stability round: five fixture modes and the Timecode fixture's OSC

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Tim de Bruijn
 // Additional terms under GPLv3 §7 apply: see LICENSE-ADDITIONAL-TERMS.md
 
+import AppKit
 import FanousCore
 import Foundation
 import Logging
@@ -267,6 +268,102 @@ struct CompositorIdleTests {
         rig.setIntensity(1)
         rig.tick(1, from: 10)
         #expect(generator.encodeCount == 2, "drawn in the tick it becomes visible")
+    }
+
+    /// B309 review: a master takes over from the headless driver: once it joined, the compositor forgets the set it drew
+    /// last. Every rebind with the master display unchanged takes the same path with no headless driver: then nothing
+    /// may be forgotten, as the master's own driver is ticking (the forget would race its tick). Before, `headless?.stop()
+    /// == false` was false for a nil driver too, and every mapping edit forgot.
+    @MainActor @Test func onlyAJoinedHeadlessDriverMakesTheCompositorForgetItsSet() throws {
+        let rig = try Rig(idleWork: false, offscreen: false)
+        let coordinator = OutputCoordinator(compositor: rig.compositor, context: rig.context, fps: 60, displays: [], logger: testLogger)
+        coordinator.apply(outputs: [], clockMaster: nil)  // no display: the headless driver ticks
+        defer { coordinator.stop() }
+        let before = coordinator.drawnSetForgets
+        coordinator.stopHeadless(display: "test")
+        #expect(coordinator.drawnSetForgets == before + 1, "the headless driver joined: forgotten once")
+        coordinator.stopHeadless(display: "test")  // a rebind with the master unchanged: no headless driver
+        #expect(coordinator.drawnSetForgets == before + 1, "no headless driver: nothing forgotten")
+    }
+
+    /// B309 review: a driver whose stop did not join (a tick over 1 s) is a stray. While it may still tick, no forget runs,
+    /// even with no driver reference left; asking it again does not wait (one hung thread must not freeze the main actor
+    /// at every later forget); and a canvas reconfigure is refused, so its textures are not replaced under that thread.
+    /// Once the stray has exited, the next forget runs.
+    @MainActor @Test func aStrayDriverKeepsTheCompositorsSet() throws {
+        let rig = try Rig(idleWork: false, offscreen: false)
+        let coordinator = OutputCoordinator(compositor: rig.compositor, context: rig.context, fps: 60, displays: [], logger: testLogger)
+        coordinator.apply(outputs: [], clockMaster: nil)  // the headless driver ticks
+        defer { coordinator.stop() }
+        let hang = DispatchSemaphore(value: 0), entered = DispatchSemaphore(value: 0)
+        let stuck = PacedThread(name: "test.stuck", hz: 60) { _ in  // a tick that hangs
+            entered.signal()
+            _ = hang.wait(timeout: .now() + 30)
+        }
+        entered.wait()
+        #expect(!coordinator.stopTicking(stuck.stop(timeout:)), "its stop does not join: a stray")
+        let before = coordinator.drawnSetForgets
+        let start = ContinuousClock.now
+        coordinator.stopHeadless(display: "test")
+        let asked = ContinuousClock.now - start
+        #expect(coordinator.drawnSetForgets == before, "a stray may still tick: nothing forgotten")
+        #expect(asked < .milliseconds(500), "asking the stray did not wait: \(asked)")
+        #expect(throws: RenderError.self, "no new canvases under a stray") {
+            try coordinator.setCanvases(.init(fps: 60, canvases: [.init(id: 1, width: Self.width, height: Self.height)]))
+        }
+        hang.signal()
+        #expect(stuck.stop(timeout: 2), "the stray exits")
+        try coordinator.setCanvases(.init(fps: 60, canvases: [.init(id: 1, width: Self.width, height: Self.height)]))
+        #expect(coordinator.drawnSetForgets > before, "the stray joined: the reconfigure forgets")
+    }
+
+    /// An output bound to a display that has no `NSScreen` yet (a hot-plug window: the display is listed, its screen not)
+    /// makes that display the clock master, which then gets no window and no driver. Before, nothing ticked the compositor
+    /// at all (clocks, audio, preview, Syphon) until the next rebind; the headless driver now runs until a master driver does.
+    @MainActor @Test func aMasterDisplayWithoutAScreenLeavesTheHeadlessDriverTicking() async throws {
+        let rig = try Rig(idleWork: false, offscreen: false)
+        let compositor = rig.compositor
+        let absent = DisplayInfo(  // an id no NSScreen has: no window is opened
+            id: 0x7EAD_BEEF, uuid: "no-screen", name: "No screen", pixelWidth: 1920, pixelHeight: 1080, scale: 1, hz: 60, isMain: false, isBuiltin: false,
+            modes: [])
+        let coordinator = OutputCoordinator(compositor: compositor, context: rig.context, fps: 60, displays: [absent], logger: testLogger)
+        var output = OutputConfig(id: 1)
+        output.display = DisplayIdentity(uuid: "no-screen", name: "No screen")
+        var statuses: [OutputStatus] = []
+        coordinator.onStatus = { statuses = $0 }
+        coordinator.apply(outputs: [output], clockMaster: 1)
+        defer { coordinator.stop() }
+        let start = compositor.ticks.load(ordering: .relaxed)
+        #expect(await waitUntil { compositor.ticks.load(ordering: .relaxed) >= start + 5 }, "the compositor ticks without a master window")
+        #expect(statuses.map(\.state) == [.lost] && statuses.first?.display == "No screen", "its output shows as lost, not missing: \(statuses)")
+    }
+
+    /// A headless tick with nothing watching skips the canvas; while secondary displays are bound (they present the latest
+    /// canvas, and with a screenless master the headless driver ticks for them) it renders.
+    @Test func boundSecondaryDisplaysMakeAHeadlessTickRender() throws {
+        let rig = try Rig(idleWork: true, offscreen: false)
+        rig.tick(3)
+        let idle = rig.compositor.idleTicks.load(ordering: .relaxed)
+        #expect(idle > 0, "nothing watches: idle")
+        rig.compositor.secondaryOutputs.store(true, ordering: .relaxed)
+        rig.tick(3, from: 3)
+        #expect(rig.compositor.idleTicks.load(ordering: .relaxed) == idle, "a secondary display presents the canvas: rendered")
+    }
+
+    /// AppKit can list a hot-plugged display's screen after CoreGraphics' callbacks settled; its own notification then
+    /// reports the change, but only when the set of screens differs (it is also sent for the menu bar and the Dock).
+    @MainActor @Test func aScreenListChangeAfterTheCallbacksIsReported() async throws {
+        let manager = DisplayManager(logger: testLogger)
+        var reports = 0
+        manager.onChange = { _ in reports += 1 }
+        manager.start()
+        defer { manager.stop() }
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(reports == 0, "the same screens: no rebind")
+        manager.lastScreens = []  // a screen appeared since the last report
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        #expect(await waitUntil { reports == 1 }, "a different screen set: reported once, after the 300 ms settle")
     }
 
     /// B31: the headless loop of an output coordinator without displays keeps running through a canvas change, at the

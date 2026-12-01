@@ -25,8 +25,13 @@ public final class HTTPSServer: @unchecked Sendable {
     public static let maxInlineBody = 1 << 20
     nonisolated(unsafe) public var upload: Upload?
     nonisolated(unsafe) public var upgradeRoute: UpgradeRoute?
-    /// The port actually bound (differs from `port` when 0 was requested); set once the listener is ready.
-    nonisolated(unsafe) public private(set) var boundPort: UInt16?
+    /// The port actually bound (differs from `port` when 0 was requested); set once the listener is ready. Written on the
+    /// listener's queue, read from any thread: an atomic, 0 = not bound yet.
+    public var boundPort: UInt16? {
+        let port = bound.load(ordering: .acquiring)
+        return port == 0 ? nil : port
+    }
+    private let bound = Atomic<UInt16>(0)
 
     /// How many connections an address may hold and how long a connection may wait on its client (B269). Tests shorten
     /// them; set before `start()`.
@@ -111,8 +116,9 @@ public final class HTTPSServer: @unchecked Sendable {
         listener = RecoveringListener(name: "HTTPS listener", queue: queue, logger: logger, make: make) { [weak self, logger, port] state, listener in
             switch state {
             case .ready:
-                self?.boundPort = listener.port?.rawValue ?? port
-                logger.info("HTTPS listening", metadata: ["port": "\(self?.boundPort ?? port)"])
+                let bound = listener.port?.rawValue ?? port
+                self?.bound.store(bound, ordering: .releasing)
+                logger.info("HTTPS listening", metadata: ["port": "\(bound)"])
                 self?.registerHTTPS()
             case .failed, .waiting: self?.deregisterHTTPS()
             case .cancelled: logger.info("HTTPS listener stopped")

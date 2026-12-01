@@ -1,0 +1,3 @@
+Two FanousSync v1 data packets (56 bytes: one layer, no range block) sent by fanousd built from main a7bbc384
+with --no-network to 127.0.0.1:18471, received by a Python UDP socket on 2026-12-01. Layer 1: Sync master group 1,
+folder 1 file 1 (a 60-frame 25p ProRes pattern movie), Loop fwd, in 20 out 39, speed 100 %.

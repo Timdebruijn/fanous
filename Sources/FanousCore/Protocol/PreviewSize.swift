@@ -11,6 +11,9 @@ public enum PreviewSize {
     /// H.264 encoders in total, the canvas one counted, across targets (B70): past it a new (target, size) falls back to
     /// an encoding size of its target or its canvas, else gets JPEG (`PreviewHub`).
     public static let maxEncoders = 4
+    /// Streamers of either codec in total, the canvas one counted (B301): each adds a render pass, a readback and an
+    /// encode. Past it a new (target, class) shares its target's or its canvas's nearest streamer, else is refused.
+    public static let maxStreamers = 8
 
     /// The smallest class at least `wanted` wide, `wanted` clamped to 160–1280; 640 without a wish.
     public static func sizeClass(wanted: Int?) -> Int {
