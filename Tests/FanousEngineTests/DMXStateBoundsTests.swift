@@ -196,7 +196,7 @@ struct DMXStateBoundsTests {
         Self.expectBoundedLog(lines, "17 Art-Net senders")
         let universe = store.snapshot(at: 60).universes.first { $0.id == "artnet:0.0.0" }
         #expect(universe?.packets == packets && universe?.source == "10.0.0.0 (10.0.0.1 standby)", "owner and standby drop nothing")
-        #expect(lines.all.withLock { $0.contains { $0.hasPrefix("DMX limits reached") && $0.contains("packets of a third Art-Net sender ignored (an owner and a standby per universe)") && !$0.contains("; 0 packets of a third") } })
+        #expect(lines.all.withLock { $0.contains { $0.hasPrefix("DMX limits reached") && $0.contains("packets of a third Art-Net sender ignored (two senders per universe: in control and standby, or merged)") && !$0.contains("; 0 packets of a third") } })
     }
 
     /// B306: once the owner and the standby are known, their packets are written into each sender's 512-byte frame in
