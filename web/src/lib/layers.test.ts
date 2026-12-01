@@ -98,6 +98,21 @@ describe('mediaLine and layerState', () => {
     expect(layerState(layer())).toMatchObject({ dot: 'green', chip: 'OK' });
     expect(layerState(layer({ kind: 'live' })).chip).toBe('Live');
   });
+  // B370: the engine keeps the shown picture's status and adds why the next selection did not come (B277)
+  it('keeps the playing clip and says the selection did not come', () => {
+    const late = layer({ error: '3/7 next.mov is not answering: the volume is slow or gone' });
+    expect(mediaLine(late)).toEqual(mediaLine(layer()));
+    expect(layerState(late)).toEqual({ dot: 'yellow', chip: 'Not answering', label: 'Selection 3/7 next.mov is not answering: the volume is slow or gone; the layer keeps its picture' });
+    const failed = layer({ kind: 'still', name: 'logo.png', error: '3/7 next.mov: no video track' });
+    expect(mediaLine(failed)).toMatchObject({ text: '2 / 5 · logo.png · Still · 1920×1080', tone: 'normal' });
+    expect(layerState(failed)).toMatchObject({ dot: 'yellow', chip: 'Open failed' });
+    const live = layer({ folder: 0, file: 21, kind: 'live', name: 'Display: Studio', error: '3/7 next.mov is not answering: the volume is slow or gone' });
+    expect(mediaLine(live)).toMatchObject({ text: 'Display: Studio · Live · 1920×1080', tone: 'normal' });
+    expect(layerState(live).chip).toBe('Not answering');
+    expect(layerState(layer({ kind: 'none', folder: 0, file: 0, error: '3/7 next.mov: no video track' }))).toMatchObject({ dot: 'yellow', chip: 'Open failed' });
+    // an error of the shown clip itself stays a decoder error
+    expect(layerState(layer({ error: 'HapDecode failed' })).chip).toBe('Decoder error');
+  });
 });
 
 describe('parameters', () => {

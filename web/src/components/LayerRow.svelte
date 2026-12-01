@@ -109,7 +109,7 @@
   </span>
   <span class="c-dot">
     <span class="dot dot-{status.dot}" role="img" aria-label={status.label} title={status.label}></span>
-    <span class="chip chip-{status.dot}">{status.chip}</span>
+    <span class="chip chip-{status.dot}" title={status.label}>{status.chip}</span>
   </span>
 </div>
 
@@ -153,6 +153,7 @@
   .chip { font: 600 11px var(--font-ui); text-align: center; line-height: 1.1; color: var(--text-2); }
   .chip-red { color: var(--red); }
   .chip-green { color: var(--green); }
+  .chip-yellow { color: var(--yellow); }
   /* column labels: spoken on the desktop row (the heads are visual), drawn on the tile (no heads there) */
   .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
