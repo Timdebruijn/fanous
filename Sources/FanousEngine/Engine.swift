@@ -544,8 +544,12 @@ public final class Engine: @unchecked Sendable {
         savedShowLock.withLock { $0 = project["showLock"]?.bool ?? false }
         applyTimecodeSettings(ShowCommands.timecodeSettings(from: project))
         store.onProjectChanged = { [weak self] document in self?.projectChanged(document) }
-        // B377: on the feed queue, so it cannot land between two of the timer's publishes in the wrong order
-        store.refreshLive = { [weak self] in self?.feedQueue.sync { self?.publishLive(force: true) } }
+        // B377: on the feed queue, so it cannot land between two of the timer's publishes in the wrong order; not once
+        // `stop` began (a client joining then would build against stopping parts and correct the project after the last flush)
+        store.refreshLive = { [weak self] in
+            guard let self, !self.commandsStopped.load(ordering: .relaxed) else { return }
+            self.feedQueue.sync { self.publishLive(force: true) }
+        }
         let caps: JSONValue = [
             "schema": .number(Double(StateServer.schema)), "version": .string(FanousVersion.string), "chip": .string(SystemInfo.chipName),
             "maxLayers": 32, "fps": .number(fps),

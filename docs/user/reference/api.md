@@ -164,7 +164,8 @@ device's `uid`, `name`, `channels`, `default`; `output` with `device`,
 `capture`, `syphon`, `citp`,
 `sync`, `library`, `ingest`, `versions`, `system`, `engine`, `security`,
 `metrics`, `layers` and the DMX parts. It is rebuilt every 100 ms while a
-client is connected (a `welcome` while none is gets one built for it) and
+client is connected (a `welcome` while none is gets one built for it, whose
+`clients.count` leaves out the joining client) and
 sent every 50 ms, so a fixture value arrives about 10 times a second.
 
 ### Revisions and reconnecting
