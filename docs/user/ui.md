@@ -244,8 +244,10 @@ the programmer role is open; after **Log out** it gets the highest open role
 again. After five login attempts in a minute from one address, right or
 wrong, you must wait a minute. A session lasts 24 hours and does not survive
 an engine restart: a browser that comes back with a lower role than it
-logged in as shows "Logged out: you are monitor, no longer operator" until
-you log in again, or press **Stay monitor** to keep the lower role.
+logged in as shows "Logged out: you are monitor, no longer operator" and
+"Your session is gone (engine restart, expiry, or logout elsewhere). Log in
+again with the role button in the status bar." until you log in again, or
+press **Stay monitor** to keep the lower role.
 
 <img src="images/login.png" width="420" alt="The Log in dialog opened from the role at the right of the status bar">
 

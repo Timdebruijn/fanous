@@ -63,7 +63,7 @@
     {#if app.lostRole && app.connection === 'open'}
       <div class="banner banner-yellow" role="alert">
         <span class="dot dot-yellow"></span>
-        <span><strong>Logged out: you are {app.role}, no longer {app.lostRole}</strong><br />The engine restarted or the session ran out. Log in again with the role button in the status bar.</span>
+        <span><strong>Logged out: you are {app.role}, no longer {app.lostRole}</strong><br />Your session is gone (engine restart, expiry, or logout elsewhere). Log in again with the role button in the status bar.</span>
         <span class="spacer"></span>
         <button class="btn btn-ghost" onclick={() => rememberRole(app.role)}>Stay {app.role}</button>
       </div>

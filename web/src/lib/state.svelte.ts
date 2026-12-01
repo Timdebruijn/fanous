@@ -6,7 +6,7 @@ import { errorHint, TOAST_MS, type UIMessage } from './errors';
 import { playSteps } from './layers';
 import { send } from './media';
 import { applyPatch } from './patch';
-import { lostRole, roleRank, storedRole } from './role';
+import { lostRole, roleRank, roleToAsk, storedRole } from './role';
 import { lockTitle } from './show';
 import { emptyLive, emptyProject, restoreKeys, type LiveDoc, type ProjectDoc } from './docs';
 import type { CommandArgs, CommandName, JSONValue, Role } from './protocol';
@@ -126,11 +126,9 @@ export const client = new FanousClient(
   {
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
     clientId: clientId(),
-    // the role last logged in as, read at every hello: an operator iPad asks for operator again after a restart instead of
-    // being handed the highest open role; never logged in: programmer, the highest the engine grants (B184). The app
-    // window (the shell's token) is always programmer.
+    // read at every hello (B184)
     get role() {
-      return (token ? undefined : storedRole(prefs.get(roleKey))) ?? 'programmer';
+      return roleToAsk(token, prefs.get(roleKey));
     },
     token,
   },
