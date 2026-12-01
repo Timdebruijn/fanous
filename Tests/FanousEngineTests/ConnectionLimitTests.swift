@@ -356,7 +356,10 @@ import Testing
     /// Past the cap an address's next CITP connections are closed at accept, with one log line for all of them.
     @Test func theCITPCapRefusesTheNextConnectionAndLogsOnce() async throws {
         let lines = HTTPSServerLogTests.Lines()
-        let (server, port) = try await Self.citp(perAddress: 2, logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
+        // stall limit 60 s: not this test's subject. With the suite's 0.3 s a console within the cap, starved for that long on
+        // a loaded Mac, was closed as stalled before it read its answer (B403; the server's log showed it, 2026-12-01)
+        let (server, port) = try await Self.citp(
+            perAddress: 2, stallLimit: 60, logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
         defer { server.stop() }
         let consoles = (0..<2).map { _ in CITPServerTests.Client(port: port) }
         defer { consoles.forEach { $0.connection.cancel() } }
