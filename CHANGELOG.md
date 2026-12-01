@@ -10,6 +10,8 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- Engine: two closures in the audio mixer no longer use `$0` inside a `defer`, which Swift 6.3 on the CI runner does not
+  compile (main's CI could not build since PR #528; Swift 6.4 accepts it) (PR #561)
 - Engine: an output on a display that has no screen yet (a hot-plug window) no longer stops the compositor: the headless driver ticks until the display's window and driver exist (PR #560)
 - CI: a draft pull request runs no jobs; marking it ready starts its run. The one macOS runner stood queued behind
   drafts while main's run waited (PR #559)

@@ -96,7 +96,13 @@ public final class AudioMixer: @unchecked Sendable {
             startError.withLock { $0 = nil }
         } catch {
             let text = "\(error)"
-            if startError.withLock({ defer { $0 = text }; return $0 != text }) { onError?(error) }
+            // named, not `$0` inside a `defer`: Swift 6.3 (the CI runner's) rejects that as outside a closure
+            let changed = startError.withLock { last in
+                let changed = last != text
+                last = text
+                return changed
+            }
+            if changed { onError?(error) }
         }
     }
 
@@ -107,7 +113,12 @@ public final class AudioMixer: @unchecked Sendable {
     /// does nothing unless `rebuild` (an `audio.set` that names a device: a replugged device has a new CoreAudio id).
     public func use(device uid: String?, rebuild: Bool = false) {
         control.async { [self] in
-            guard device.withLock({ defer { $0 = uid }; return $0 != uid }) || rebuild else { return }
+            let changed = device.withLock { chosen in
+                let changed = chosen != uid
+                chosen = uid
+                return changed
+            }
+            guard changed || rebuild else { return }
             let reopen = runningFlag.load(ordering: .relaxed) || channels.contains(where: \.isActive)
             if runningFlag.load(ordering: .relaxed) { stopLocked() }
             engine = nil  // a new engine: one whose output was set to a device no longer follows the system default
