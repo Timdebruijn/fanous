@@ -487,7 +487,7 @@ import Testing
 
     /// B303 review: a server stopped and released while its sessions still have receives, sends and their `.cancelled`
     /// state to come: none of those callbacks may reach the freed server (they ran through an `unowned` reference and
-    /// trapped). A console that is behind (sends pending, requests buffered) and one that only negotiated.
+    /// trapped). A console that is behind (sends pending, requests buffered) and one whose request arrives after the stop.
     @Test func callbacksAfterTheServerIsReleasedDoNotReachIt() async throws {
         weak var released: CITPServer?
         var consoles: [Int32] = []
@@ -499,6 +499,9 @@ import Testing
             #expect(await waitUntil(Self.wait) { server.queuedBytes > CITPServer.Session.maxQueuedBytes && server.status.withLock { $0.clients.count } == 2 })
             server.stop()
         }
+        // the second console sends a request and closes: the session's receive completion delivers it after the stop
+        // (measured: without this step the old code never trapped in 4 runs, with it 3 of 6, in `process()` → `handle`)
+        _ = Self.thumbnailRequest.withUnsafeBytes { Darwin.send(consoles[1], $0.baseAddress, $0.count, 0) }
         consoles.forEach { close($0) }
         #expect(await waitUntil(.seconds(5)) { released == nil }, "the server is freed")
         try await Task.sleep(for: .seconds(1))  // the connections' last callbacks run now; a trap ends the test process
