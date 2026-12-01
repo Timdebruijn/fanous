@@ -295,5 +295,8 @@ import Testing
         #expect(engine.tick(at: 2.5).first?.raw == 16384)
         engine.goto(number: 2, at: 10) { _ in [nil] }
         #expect(engine.tick(at: 10).first?.raw == 0, "nothing shown: from the list's own value")
+        var choices = CueEngine(list: CueList(cues: [Cue(number: 1, fadeTime: 3, values: [CueValue(fixture: .layer(1), parameter: .layer(.file), raw: 2)])]))
+        choices.go(at: 0) { asked.append($0); return [nil] }
+        #expect(asked.count == 1, "a cue that only switches choices read what shows")
     }
 }

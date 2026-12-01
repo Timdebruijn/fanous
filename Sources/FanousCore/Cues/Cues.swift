@@ -103,8 +103,9 @@ public struct CueEngine: Sendable {
 
     public init(list: CueList) { self.list = list }
 
-    /// What shows now for a fire's values, in their order (nil: unknown): a fade starts there, not at the cue list's own
-    /// last value, which a console or a fader may have moved since (B446). Read once per fire, never per fade step.
+    /// Where a fire's fades start, in the order of its values (nil: unknown): what the parameter shows of the cue list's
+    /// part, which a fader or a console may have taken since, not the list's own last value (B446). Read once per fire that
+    /// fades, never per fade step.
     public typealias Shown = ([CueValue]) -> [UInt16?]
 
     public mutating func replace(list: CueList) {
@@ -202,7 +203,9 @@ public struct CueEngine: Sendable {
     private mutating func fire(index: Int, at time: TimeInterval, shown: Shown) {
         let cue = list.cues[index]
         currentID = cue.id
-        let showing = cue.values.contains { $0.fadeTime ?? cue.fadeTime > 0 } ? shown(cue.values) : []  // no read for a cue that snaps
+        // no read for a cue that only snaps or switches choices (file, modes)
+        let fading = cue.values.contains { ($0.fadeTime ?? cue.fadeTime) > 0 && ChannelMap.spec($0.parameter).isContinuous }
+        let showing = fading ? shown(cue.values) : []
         for (i, value) in cue.values.enumerated() {
             let key = Key(fixture: value.fixture, parameter: value.parameter)
             let spec = ChannelMap.spec(value.parameter)

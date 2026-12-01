@@ -60,9 +60,10 @@ public final class CueRunner: @unchecked Sendable {
         queue.async { [self] in act { $0.timecode(timecode, at: CACurrentMediaTime(), running: running, shown: shown) } }
     }
 
-    /// B446: what the layers show for a fire's values, where its fades start: one short sync on the DMX queue per fire
-    /// (which runs after the cue values this queue sent before), never per fade step.
-    private func shown(_ values: [CueValue]) -> [UInt16?] { dmx.resolvedRaw(values.map { ($0.fixture, $0.parameter) }) }
+    /// B446: where a fire's fades start (`DMXStore.fadeStarts`): one short sync on the DMX queue per fire (which runs after
+    /// the cue values this queue sent before), never per fade step. Several fires in one step (two timecode triggers in
+    /// one frame, a follow in the same tick) read the same values, those from before the step.
+    private func shown(_ values: [CueValue]) -> [UInt16?] { dmx.fadeStarts(values.map { ($0.fixture, $0.parameter) }) }
 
     private func act(_ body: (inout CueEngine) -> Void) {
         guard !stopped else { return }

@@ -496,10 +496,16 @@ public final class DMXStore: @unchecked Sendable {
         queue.sync { resolvers[fixture]?.resolved(parameter).raw }
     }
 
-    /// The values these parameters show now, in one sync (B446: where a cue's fades start); nil for a fixture that does
-    /// not exist.
-    public func resolvedRaw(_ keys: [(FixtureRef, ParameterID)]) -> [UInt16?] {
-        queue.sync { keys.map { resolvers[$0.0]?.resolved($0.1).raw } }
+    /// Where a cue's fades start (B446), in one sync: under ltp what the parameter shows (a console that moved it since
+    /// included), under the other policies the internal slot's value (the cue's own, or the UI, OSC or MIDI value that
+    /// replaced it): a console above the cue under htp is no level of the cue list's, and a fade from it would hold that
+    /// level after the console is pulled down. nil: no such fixture, or nothing internal holds the parameter.
+    public func fadeStarts(_ keys: [(FixtureRef, ParameterID)]) -> [UInt16?] {
+        queue.sync {
+            keys.map { fixture, parameter in
+                resolvers[fixture].flatMap { $0.policy == .ltp ? $0.resolved(parameter).raw : $0.internalValue(parameter) }
+            }
+        }
     }
 
     /// Compare (`output.show`): `preset` on outputs `ids` for 5 s from now, or 0 to end it.
