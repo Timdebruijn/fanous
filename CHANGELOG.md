@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- Tests (B369): the sACN replug test checks the dropped memberships in the same queue block as the drop, before the path monitor can re-join them (PR #N)
+- Tests (B369): the sACN replug test checks the dropped memberships in the same queue block as the drop, before the path monitor can re-join them (PR #510)
 - Web: svelte 5.59.1 → 5.59.2, runtime fixes (stale derived after a disconnect, effect flushing) (PR #506)
 
 - Docs: the guide audited against main after the stability round: five fixture modes and the Timecode fixture's OSC
