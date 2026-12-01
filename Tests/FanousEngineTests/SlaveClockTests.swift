@@ -205,7 +205,7 @@ struct SlaveClockTests {
 
     /// B400: a slave of the same length as its master is never held. A loop's position runs over [−11/24, 99 + 13/24)
     /// on a 100-frame file (B372), so 99.2 and −0.4 are the master showing frames 99 and 0; on c97a5364 each counted as
-    /// held and cut the slave's audio for a tick at every wrap (2 to 5 ticks per wrap counted over these cases). 25p on
+    /// held and cut the slave's audio for a tick at every wrap (24 to 30 ticks in 12 wraps in these cases). 25p on
     /// 60 Hz. Not here: an entry old enough to extrapolate past the file's end before the master's wrap arrives (97 % at
     /// 8 ms: 5 ticks in 24 wraps) still reads held for that tick; the master's range in the packet (B426) wraps it instead.
     @Test func aSlaveOfTheSameLengthIsNeverHeld() {
