@@ -35,7 +35,7 @@ public struct AudioStatistics: Sendable, Equatable {
 ///   A jump of the layer's clock (retrigger, slave jump, Resync audio) reaches the producer as `jumpGeneration` and the
 ///   consumer as `staleSegment` (B394).
 /// - The clock is one atomic (`clockOffsetBits`); the producer also reads `stampNanos`, a second atomic, for where it
-///   seeks (never before the stamp of the last start, B320); the consumer reads `jumpStampNanos` (B406). Both are
+///   seeks (never before the stamp of the last start, B320); the consumer reads `holdStampNanos` (B406, B472). Both are
 ///   stored before the clock in the same `setState`; a reader that pairs a new stamp with the old clock (rare) moves
 ///   that seek by at most one period; the reseek test uses the clock alone.
 /// - One producer at a time (B397). The compositor's `handOver()` names the next producer in `owner`; a fill from
@@ -86,9 +86,12 @@ public final class LayerAudioChannel: @unchecked Sendable {
     private let stampNanos = Atomic<UInt64>(0)
     /// `handOver()` was called: the next `setState` is a start.
     private let startPending = Atomic<Bool>(false)
-    /// The stamp of the last retrigger (`setState(jumped:)`): the picture shows the old clip until then, so a callback
-    /// whose buffer is heard before it plays the old segment on, straight, and the drain waits for it (B406 review).
-    private let jumpStampNanos = Atomic<UInt64>(0)
+    /// The stamp of the last retrigger (`setState(jumped:)`) or stop (`setState(active: false)`, `end`) of the segment
+    /// that was heard then (`holdSegment`): the picture shows it until then, so a callback whose buffer is heard before
+    /// it plays that segment on, straight, and a drain waits for it (B406 review, B472). A hand-over keeps it: the stop
+    /// of the file that had the channel comes first. Stored after `holdSegment` (release).
+    private let holdStampNanos = Atomic<UInt64>(0)
+    private let holdSegment = Atomic<Int>(0)
     private let activeFlag = Atomic<Bool>(false)
     private let volumeBits = Atomic<UInt32>(Float(1).bitPattern)
     private let panBits = Atomic<UInt32>(Float(0).bitPattern)
@@ -166,20 +169,43 @@ public final class LayerAudioChannel: @unchecked Sendable {
         let start = loop.flatMap { Int(exactly: ($0.start * Self.rate).rounded()) } ?? -1
         let fits = (Self.sampleRate / 2...Int(UInt32.max)).contains(frames) && (0...Int(UInt32.max)).contains(start)
         loopBits.store(fits ? UInt64(start) << 32 | UInt64(frames) : 0, ordering: .relaxed)
-        let stamp = min(nanos, Self.hostNanos() &+ 1_000_000_000)  // a bogus far-future target must not hold the layer silent
+        let stamp = Self.clamped(nanos)
+        let wasActive = activeFlag.load(ordering: .relaxed)
         let handed = startPending.exchange(false, ordering: .relaxed)  // consumed whatever else makes this a start
-        if jumped || (active && !activeFlag.load(ordering: .relaxed)) || handed {
+        if jumped || (active && !wasActive) || handed {
             stampNanos.store(stamp, ordering: .relaxed)
         }
         clockOffsetBits.store((wantedPTS - Double(nanos) / 1e9).bitPattern, ordering: .relaxed)
         if jumped {  // after the clock: a fill that sees the jump sees the new clock
-            jumpStampNanos.store(stamp, ordering: .relaxed)
+            if wasActive { hold(until: stamp) }  // before `jump()` makes the segment stale
             jump()
         }
+        if wasActive && !active { hold(until: stamp) }
         volumeBits.store(volume.bitPattern, ordering: .relaxed)
         panBits.store(pan.bitPattern, ordering: .relaxed)
-        let wasActive = activeFlag.exchange(active, ordering: .acquiringAndReleasing)
+        activeFlag.store(active, ordering: .releasing)
         if active && !wasActive { onActivate?() }
+    }
+
+    /// The playback lets go of the channel (the compositor's retire at a cut or at the end of a dissolve, the loader's
+    /// stop) at the compositor's target `nanos`: `setState(active: false)` at that stamp, but the volume, pan and clock
+    /// stay, so the segment heard now plays on until the stamp the delayed picture still shows it at (B472). 0: at once.
+    public func end(atHostNanos nanos: UInt64) {
+        guard activeFlag.load(ordering: .relaxed) else { return }
+        hold(until: Self.clamped(nanos))
+        activeFlag.store(false, ordering: .releasing)
+    }
+
+    /// A bogus far-future target must not hold the layer silent, or a stopped one playing, for more than a second.
+    private static func clamped(_ nanos: UInt64) -> UInt64 { min(nanos, hostNanos() &+ 1_000_000_000) }
+
+    /// Plays the segment heard now on, straight, for a buffer heard before `stamp` (B406 review, B472). Only the
+    /// owner's live segment: one from before a retrigger or a hand-over already has its own hold, which ends earlier.
+    private func hold(until stamp: UInt64) {
+        let segment = segmentGeneration.load(ordering: .relaxed)
+        guard segment != staleSegment.load(ordering: .relaxed), segmentOwner.load(ordering: .relaxed) == owner.load(ordering: .relaxed) else { return }
+        holdSegment.store(segment, ordering: .relaxed)
+        holdStampNanos.store(stamp, ordering: .releasing)
     }
 
     /// The channel goes to another file's decoder (the compositor's swap, after the file that had it was released, at
@@ -420,23 +446,21 @@ public final class LayerAudioChannel: @unchecked Sendable {
     /// first frame is played when the clock reaches the target the picture shows it at. The frames dropped
     /// there are never heard. Silent and consuming nothing while inactive, and while the ring still holds the segment
     /// from before a jump or a hand-over to another file (B396), until the producer has started a new one; except
-    /// that a buffer heard (`host`, the mixer's heard time; `.max` = none) before a retrigger's stamp plays the old
-    /// segment on, straight, as the picture still shows it then (a positive A/V offset), and the drain waits until then.
+    /// that a buffer heard (`host`, the mixer's heard time; `.max` = none) before the stamp of a retrigger or a stop
+    /// plays the segment heard then on, straight, as the picture still shows it then (a positive A/V offset), also
+    /// after the channel went to another file, and a drain waits until then (B406 review, B472).
     /// Real-time safe: no allocation, no locks, no logging.
     public func pull(
         into left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frames: Int, wantedPTS: Double, atHostNanos host: UInt64 = .max
     ) {
-        // before the retrigger's stamp, on this producer's own segment: a handed-over one is never heard, so its drain
-        // does not wait (the new producer seeks at once, at the in point)
-        let holding = host < jumpStampNanos.load(ordering: .relaxed)
-            && segmentOwner.load(ordering: .relaxed) == owner.load(ordering: .relaxed)
+        let active = activeFlag.load(ordering: .acquiring)  // before the hold: a stop stores the hold first
+        var holding = host < holdStampNanos.load(ordering: .acquiring) && segmentGeneration.load(ordering: .relaxed) == holdSegment.load(ordering: .relaxed)
         let generation = flushGeneration.load(ordering: .acquiring)
         if generation != appliedGeneration, !holding {
             appliedGeneration = generation
             head.store(max(head.load(ordering: .relaxed), flushTarget.load(ordering: .relaxed)), ordering: .releasing)  // holding consumed on
         }
-        let active = activeFlag.load(ordering: .acquiring)
-        guard active, frames > 0 else {
+        guard active || holding, frames > 0 else {
             previousGainL = 0
             previousGainR = 0
             if !active { alignNext = true }
@@ -456,16 +480,17 @@ public final class LayerAudioChannel: @unchecked Sendable {
         var repeats = 0  // a correction: frames played slower to let the clock catch up
         var lead = 0  // frames of silence before the ring's first frame: a landing found the audio ahead of the clock
         let segment = segmentGeneration.load(ordering: .relaxed)  // ordered by the tail load above
+        holding = holding && segment == holdSegment.load(ordering: .relaxed)  // an emptied ring may hold a new segment by now
         let handedOver = segmentOwner.load(ordering: .relaxed) != owner.load(ordering: .relaxed)
         let stale = segment == staleSegment.load(ordering: .relaxed) || handedOver
-        if available > 0, stale, !(holding && !handedOver) {
+        if available > 0, stale, !holding {
             // the segment from before a jump (not this clock's) or from a producer the channel was taken from (not this file's): not heard
             previousGainL = targetL
             previousGainR = targetR
             underrunCount.add(1, ordering: .relaxed)
             return
         }
-        if available > 0, !stale {
+        if available > 0, !stale, !holding {  // a hold plays straight: what the picture showed, not this clock
             var drift = Self.frames(from: wrapped(pts(ofFrame: h) - wantedPTS) * Self.rate)  // < 0: audio is behind the clock
             let landing = alignNext || segment != alignedGeneration
             if abs(drift) > Self.resyncThresholdFrames {  // a seek or retrigger the producer has not caught up with yet
