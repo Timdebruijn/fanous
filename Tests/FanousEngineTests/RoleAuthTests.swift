@@ -61,6 +61,24 @@ struct RoleAuthTests {
         #expect(auth.grant(requested: .monitor, sessionRole: nil) == nil)
     }
 
+    @Test func emptyPasswordAndEmptySaltAreRefusedWithoutATrap() throws {
+        // B330: an empty buffer may have a nil baseAddress; CommonCrypto must still answer, and pbkdf2 must not trap
+        #expect(RoleAuth.pbkdf2("", salt: Data(repeating: 1, count: 16), iterations: 1000).count == 32)
+        #expect(RoleAuth.pbkdf2("pw", salt: Data(), iterations: 1000).count == 32)
+        #expect(RoleAuth.pbkdf2("", salt: Data(), iterations: 1000).count == 32)
+        let (auth, file) = try Self.settingsAuth(nil)
+        try auth.setPassword("op", for: .operator)
+        #expect(!auth.verify("", for: .operator))
+        #expect(throws: RoleAuth.LoginError.wrongPassword) { try auth.login(role: .operator, password: "", from: "10.0.0.9") }
+        // a hand-edited record with an empty salt
+        var edited = try Self.raw(file)
+        try edited.set(.string(""), at: "/passwords/operator/salt")
+        try JSONEncoder().encode(edited).write(to: file)
+        let fresh = RoleAuth(settingsURL: file, shellTokenURL: nil, iterations: 1000, logger: testLogger)
+        #expect(!fresh.isOpen(.operator))
+        #expect(!fresh.verify("", for: .operator) && !fresh.verify("op", for: .operator))
+    }
+
     @Test func loginIsRateLimitedPerAddress() throws {
         let (auth, _) = Self.makeAuth()
         try auth.setPassword("pw", for: .programmer)

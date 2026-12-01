@@ -263,8 +263,8 @@ struct StaleFrameTests {
         defer { gate.signaledValue = 1 }
         let drawn = Drawn()
         nonisolated(unsafe) let unsafeRig = rig
-        let tickNow = { self.tickNow(unsafeRig) }
-        func ringFull() -> Bool { unsafeRig.ring.count == unsafeRig.ring.capacity }
+        let tickNow: @Sendable () -> Void = { self.tickNow(unsafeRig) }
+        @Sendable func ringFull() -> Bool { unsafeRig.ring.count == unsafeRig.ring.capacity }
         Thread {
             for (t, position) in [(0, 60.0), (1, nil), (2, 20.0)] {
                 if let position { unsafeRig.playback.clock.position = position }

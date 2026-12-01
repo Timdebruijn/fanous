@@ -433,10 +433,11 @@ flowchart TD
   Art-Net senders** setting says so (for two consoles on different layers;
   see the warning under [Universe settings](#universe-settings)): the first console it
   hears is in control and the other is the standby, whose levels do not
-  apply. The Universes panel names the senders by address, the one in
-  control first: "10.0.0.1 (10.0.0.2 standby)" (its packet count includes
-  the standby's packets), and the log warns "two Art-Net senders on one
-  universe". The backup takes over when the main has been silent for the
+  apply. The Universes panel reads "two Art-Net senders: 10.0.0.1 in
+  control, 10.0.0.2 standby", the one in control first, and the universe's
+  pill **2 senders**; System › Machine › DMX universes has the packet count
+  (it includes the standby's packets), and the log warns "two Art-Net
+  senders on one universe". The backup takes over when the main has been silent for the
   universe's Signal lost after, but at least 4.5 s (an idle Art-Net desk
   repeats its levels only about every 4 s: give such a desk 5 s or more), or
   at once when the backup sends ArtAddress AcCancelMerge, the Art-Net
@@ -453,6 +454,20 @@ flowchart TD
   + sACN. Art-Net counts as sACN priority 100 on the paired universe (`S 1`
   for `A 0.0.0`): give the sACN console a priority above 100 to make it the
   primary, or below 100 to make it the backup. Equal priorities fight.
+- **Many sources on one universe.** Fanous keeps 16 sACN sources per
+  universe. A 17th that has no higher priority than the weakest of the 16
+  (never the one in control) is turned away, and one with a higher priority
+  takes the weakest one's place. For a minute after it happens the universe's
+  pill in the status bar reads **S 1 · refused** or **S 1 · replaced** in
+  yellow, also while another source keeps it receiving, and the Universes
+  panel reads **sACN source refused** or **sACN source replaced**; the
+  tooltips have the counts. On Art-Net a universe takes two senders and
+  ignores a third: **3rd sender** (panel: **packets of a third Art-Net
+  sender ignored**), in every Two Art-Net senders setting. In the Standby
+  setting, two Art-Net senders read **2 senders** (panel: "two Art-Net
+  senders: 10.0.0.1 in control, 10.0.0.2 standby") for as long as both send;
+  a merge shows no such pill, its source reads "10.0.0.1 + 10.0.0.2 (HTP)". Send each universe from the consoles that need it,
+  not from every node on the network.
 - **Hold on signal loss with a backup.** Keep Hold last values. With Go to
   zero and a Signal lost after below the 2.5 s source timeout, the universe
   goes black before the backup takes over.
@@ -466,8 +481,9 @@ flowchart TD
 ## Before the show
 
 - Every patched universe's pill in the status bar is green while the desk
-  runs; the Patch screen's Universes panel shows the winning sender and the
-  packet count.
+  runs (not yellow with "refused", "replaced", "3rd sender" or "2 senders");
+  the Patch screen's Universes panel shows the winning sender and the packet
+  count.
 - The toolbar reads 0 collisions.
 - Pin a cell in the DMX monitor to see a channel's received value and what
   the engine applies after Who controls; the layer panel on the Layers screen

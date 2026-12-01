@@ -5,7 +5,8 @@
   import Login from './Login.svelte';
   import { timecodeOn } from '../lib/show';
   import { describeJobState } from '../lib/media';
-  import { universeName } from '../lib/patch-screen';
+  import { universeLimit, universeName } from '../lib/patch-screen';
+  import type { UniverseInfo } from '../lib/docs';
   import { blockingNote, readinessSummary, resumedText, staleCaption } from '../lib/system';
   import { lastVersionText } from '../lib/versions';
   import { app, can, cmd, shell, toggleLock } from '../lib/state.svelte';
@@ -28,15 +29,18 @@
   const running = $derived(app.live.ingest.map((j) => describeJobState(j.state)).filter((s) => s.label === 'transcoding'));
   const progress = $derived(running[0] ? Math.round(running[0].progress * 100) : null);
 
-  function universeClass(u: { active: boolean; ageSeconds: number; id: string }): string {
-    if (u.active) return 'pill-green';
+  function universeClass(u: UniverseInfo): string {
+    // a source the limits refused, replaced or ignored, or two Art-Net senders (B347): yellow, also while receiving
+    if (u.active) return universeLimit(u) ? 'pill-yellow' : 'pill-green';
     // never received = not yet (yellow); lost after having received on a patched universe = look now (red)
     if (u.ageSeconds < 0) return 'pill-yellow';
     return u.ageSeconds > 2.5 && patchedUniverses.has(u.id) ? 'pill-red' : 'pill-yellow';
   }
-  function universeLabel(u: { id: string; active: boolean; ageSeconds: number }): string {
+  function universeLabel(u: UniverseInfo): string {
     const name = universeName(u.id);
-    if (u.active) return name;
+    const limit = universeLimit(u);
+    // short, about as wide as "silent": the bar keeps its height when a limit acts (B134); the pill's title says more
+    if (u.active) return limit ? `${name} · ${limit.short}` : name;
     if (u.ageSeconds < 0) return `${name} · silent`;
     return `${name} · ${u.ageSeconds.toFixed(1)} s`;
   }
@@ -97,7 +101,7 @@
   </div>
   <div class="item dmx">
     {#each universes as u (u.id)}
-      <span class="pill {universeClass(u)}"><span class="dot"></span>{universeLabel(u)}</span>
+      <span class="pill {universeClass(u)}" title={universeLimit(u)?.title}><span class="dot"></span>{universeLabel(u)}</span>
     {:else}
       <span class="caption" title="Nothing has arrived on Art-Net or sACN yet: check the console's output address, the network cable and the universe numbers (System shows details).">no DMX received</span>
     {/each}

@@ -540,6 +540,22 @@ public struct UniverseStatus: Equatable, Sendable {
     public var source: String
     /// Two Art-Net senders: one in control, one standby (B306).
     public var conflict = false
+    /// What the caps did on this universe since the engine started; nil when nothing (B347).
+    public var limits: UniverseLimits?
+}
+
+/// What the per-universe caps did on one universe since the engine started, for the live document (B347): per kind a
+/// count and when the last one was counted (on the tick; 0 = never).
+public struct UniverseLimits: Equatable, Sendable {
+    public struct Count: Equatable, Sendable {
+        public var count = 0
+        public var at: TimeInterval = 0
+        mutating func add(_ n: Int, at time: TimeInterval) { (count, at) = (count + n, time) }
+    }
+    /// Packets of new sACN sources refused (`SACNUniverseMerger.maxSources`), sACN sources replaced by a higher-priority
+    /// newcomer, and packets of a third Art-Net sender ignored (`ArtNetUniverseState`: a universe takes two).
+    public var sourcesRefused = Count(), sourcesReplaced = Count(), sendersIgnored = Count()
+    var isEmpty: Bool { self == UniverseLimits() }
 }
 
 /// All received universes, both transports, routed by the per-universe settings (B28): a wire packet feeds its own
@@ -559,6 +575,7 @@ public struct UniverseTable: Sendable {
         var source = ""
         /// What `source` was made from (B307: the text is made again only when one of these changes, not per packet).
         var sourceKey: SourceKey?
+        var limits = UniverseLimits()
     }
     private enum From: Equatable { case none, artnet, sacn, merged }
     private struct SourceKey: Equatable {
@@ -597,6 +614,8 @@ public struct UniverseTable: Sendable {
         }
     }
     private var refused = Refusals()
+    /// Packets of universes refused by `maxEntries` since the engine started, and when the last one was (B347).
+    public private(set) var universesRefused = (packets: 0, at: TimeInterval(0))
 
     public init() {}
 
@@ -734,8 +753,8 @@ public struct UniverseTable: Sendable {
         fed.removeAll(keepingCapacity: true)
         // a bare wire universe routed to one that merges its Art-Net senders merges them too (B502), so it does not read
         // "A (B standby)" or raise a conflict while its target reads "A + B (HTP)"
-        if settings[wire] == nil { feed(wire, from: sender, accept, merge: routes[wire].flatMap(mergeOf)) }
-        if let routed = routes[wire] { for id in routed { feed(id, from: sender, accept) } }
+        if settings[wire] == nil { feedOne(wire, from: sender, at: time, accept, merge: routes[wire].flatMap(mergeOf)) }
+        if let routed = routes[wire] { for id in routed { feedOne(id, from: sender, at: time, accept) } }
         for id in fed { count(id, at: time) }
         return fed
     }
@@ -746,12 +765,14 @@ public struct UniverseTable: Sendable {
         return nil
     }
 
-    private mutating func feed(
-        _ id: UniverseID, from sender: String, _ accept: (inout Entry, UniverseSettings) -> Bool, merge: UniverseSettings.ArtnetMerge? = nil
+    private mutating func feedOne(
+        _ id: UniverseID, from sender: String, at time: TimeInterval, _ accept: (inout Entry, UniverseSettings) -> Bool,
+        merge: UniverseSettings.ArtnetMerge? = nil
     ) {
         guard accepts(id, from: sender) else { return }
         guard entries.index(forKey: id) != nil || entries.count < Self.maxEntries || isKept(id) else {
             refused.universes += 1
+            universesRefused = (universesRefused.packets + 1, time)
             return
         }
         var s = settings(for: id)
@@ -852,9 +873,14 @@ public struct UniverseTable: Sendable {
         ids.append(contentsOf: entries.keys)
         for id in ids {
             guard let i = entries.index(forKey: id) else { continue }
-            refused.sources += entries.values[i].sacn.refused
-            refused.replaced += entries.values[i].sacn.replaced
-            refused.senders += entries.values[i].artnet.ignored
+            let (sources, replaced, ignored) = (entries.values[i].sacn.refused, entries.values[i].sacn.replaced, entries.values[i].artnet.ignored)
+            refused.sources += sources
+            refused.replaced += replaced
+            refused.senders += ignored
+            // B347: per universe and kind, for the live document
+            if sources > 0 { entries.values[i].limits.sourcesRefused.add(sources, at: time) }
+            if replaced > 0 { entries.values[i].limits.sourcesReplaced.add(replaced, at: time) }
+            if ignored > 0 { entries.values[i].limits.sendersIgnored.add(ignored, at: time) }
             entries.values[i].sacn.refused = 0
             entries.values[i].sacn.replaced = 0
             entries.values[i].artnet.ignored = 0
@@ -880,7 +906,7 @@ public struct UniverseTable: Sendable {
         let seen = entry?.lastSeen ?? 0
         return UniverseStatus(
             universe: id, active: seen > 0 && time - seen <= settings(for: id).lossTimeout, lastSeen: seen, packets: entry?.packets ?? 0,
-            source: entry?.source ?? "", conflict: entry?.artnet.conflict ?? false)
+            source: entry?.source ?? "", conflict: entry?.artnet.conflict ?? false, limits: entry.flatMap { $0.limits.isEmpty ? nil : $0.limits })
     }
 
     public var knownUniverses: [UniverseID] { entries.filter { $0.value.packets > 0 }.keys.sorted() }
