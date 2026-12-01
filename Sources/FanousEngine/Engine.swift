@@ -869,6 +869,7 @@ public final class Engine: @unchecked Sendable {
         }
         let sender = SyncSender(machine: machine, settings: settings, network: options.network, logger: logger)
         sender.start()
+        receiver.ownPort.store(sender.sourcePort.load(ordering: .relaxed), ordering: .relaxed)
         compositor.sync = (receiver, sender)
         syncReceiver = receiver
         syncSender = sender
@@ -940,7 +941,8 @@ public final class Engine: @unchecked Sendable {
     private func syncCounters() -> (json: [String: JSONValue], text: String)? {
         guard let receiver = syncReceiver, let sender = syncSender else { return nil }
         let (i, o, d, e) = (receiver.packetsIn.load(ordering: .relaxed), sender.packetsOut.load(ordering: .relaxed), sender.packetsDropped.load(ordering: .relaxed), receiver.decodeErrors.load(ordering: .relaxed))
-        return (["packetsIn": .number(Double(i)), "packetsOut": .number(Double(o)), "packetsDropped": .number(Double(d)), "decodeErrors": .number(Double(e))], "sync: packets in \(i)  out \(o)  dropped \(d)  decode errors \(e)")
+        let same = receiver.sameIdPackets.load(ordering: .relaxed)
+        return (["packetsIn": .number(Double(i)), "packetsOut": .number(Double(o)), "packetsDropped": .number(Double(d)), "decodeErrors": .number(Double(e)), "sameIdPackets": .number(Double(same))], "sync: packets in \(i)  out \(o)  dropped \(d)  decode errors \(e)  same id \(same)")
     }
 
     /// B198: the DMX and MIDI queues hand a command over and go on; it runs on `commandQueue` after the ones before it,

@@ -105,6 +105,39 @@ struct SyncReceiverTests {
         #expect(receiver.packetsIn.load(ordering: .relaxed) == 2, "the keepalive and the clock; not our own")
     }
 
+    /// B179: a packet with our id from our own sender (its broadcast echo) is dropped silently; one with our id from any
+    /// other socket, so another Mac with a copied install-uuid, is dropped too but counted. Two senders of one id in one
+    /// process: this engine's `SyncSender` and a throwaway socket with another port.
+    @Test func ourIdFromAnotherSenderIsCounted() async throws {
+        let (receiver, port) = try Self.receiver()
+        defer { receiver.stop() }
+        var settings = SyncSettings()
+        settings.target = "127.0.0.1:\(port)"
+        let sender = SyncSender(machine: Self.own, settings: settings, network: false, logger: testLogger)
+        sender.start()
+        defer { sender.stop() }
+        let ownPort = sender.sourcePort.load(ordering: .relaxed)
+        #expect(ownPort != 0)
+        receiver.ownPort.store(ownPort, ordering: .relaxed)
+        sender.slots.write { slot in
+            slot.packet.tick = 9
+            slot.packet.layers.append(Self.clock(group: 1))
+        }
+        sender.wake.signal()
+        #expect(await waitUntil { sender.packetsOut.load(ordering: .relaxed) >= 1 })
+        // one socket queue, read in order: once group 2 is in, our sender's packet before it was handled
+        sendUDP(Self.packet(from: Self.low, [Self.clock(group: 2)]), to: port)
+        #expect(try await Self.entry(receiver, group: 2) != nil)
+        #expect(receiver.sameIdPackets.load(ordering: .relaxed) == 0, "our own echo is not another sender")
+
+        sendUDP([Self.packet(from: Self.own, [Self.clock(group: 3)]), Self.packet(from: Self.low, [Self.clock(group: 4)])], to: port)
+        #expect(try await Self.entry(receiver, group: 4) != nil)
+        let table = receiver.table.withLock { $0 }
+        #expect(table.entries[0] == nil && table.entries[2] == nil, "both packets with our id are dropped")
+        #expect(receiver.sameIdPackets.load(ordering: .relaxed) == 1)
+        #expect(receiver.packetsIn.load(ordering: .relaxed) == 2, "only the two from the other machine")
+    }
+
     @Test func theLowerMachineIdWinsAGroup() async throws {
         let (receiver, port) = try Self.receiver()
         defer { receiver.stop() }

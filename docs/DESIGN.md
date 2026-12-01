@@ -5847,7 +5847,9 @@ differs from the text above:
   mixed pair decodes the other's packets (no decode errors) and keeps the
   behaviour of its own version as a slave.
 - `live.sync` carries packet totals (`packetsIn`, `packetsOut`,
-  `packetsDropped` since B123, `decodeErrors`) and the machine id instead of `packetsPerSecond`; the UI
+  `packetsDropped` since B123, `decodeErrors`, `sameIdPackets` since B179: packets with this machine's id from a
+  source port other than this engine's sender, so another Mac with a copied `install-uuid`; discarded, counted and
+  logged once a minute) and the machine id instead of `packetsPerSecond`; the UI
   shows the totals. A master's `name` is shown for masters on this machine only.
 - The two-engine check of §23.5 is manual (`docs/DEVELOPMENT.md`); the bench
   numbers are printed by `SyncCompositorTests`, which asserts no allocation.

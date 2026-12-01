@@ -84,6 +84,9 @@ final class SyncSender: @unchecked Sendable {
     let packetsOut = Atomic<Int>(0)
     /// Packets the non-blocking socket could not take at once (B123).
     let packetsDropped = Atomic<Int>(0)
+    /// The local port every packet leaves from, set by `start` (0 before, or when the bind failed): the receiver tells
+    /// its own broadcast echo by it (B179).
+    let sourcePort = Atomic<UInt16>(0)
     private let network: Bool
     private let logger: Logger
     private let running = Atomic<Bool>(false)
@@ -107,6 +110,13 @@ final class SyncSender: @unchecked Sendable {
         guard fd >= 0 else { return logger.error("sync socket failed; not sending", metadata: ["errno": "\(errno)"]) }
         var on: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &on, socklen_t(MemoryLayout<Int32>.size))
+        // the port the first send would pick, taken now so the receiver knows it before our first packet comes back
+        var any = sockaddr_in()
+        any.sin_family = sa_family_t(AF_INET)
+        let bound = withUnsafePointer(to: &any) { p in
+            p.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        if bound == 0, let port = UDPSend.localPort(fd) { sourcePort.store(port, ordering: .relaxed) }
         let thread = Thread { [self] in loop(fd) }
         thread.name = "org.fanous.sync.send"
         thread.qualityOfService = .userInteractive
