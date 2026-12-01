@@ -792,7 +792,7 @@ three existing modes and their footprints alone.
   switches, merge modes, AcnPriority, every other command: Fanous is not
   programmed over Art-Net) and answered with an ArtPollReply, as the
   specification asks. ArtPollReply's GoodOutput bit 3 ("merging") stays
-  clear: Fanous does not merge. A sender's silence counts from its last
+  clear in this mode, the default; the merge modes of §6.5a set it. A sender's silence counts from its last
   packet that passed the sequence gate. A console that changes its Physical
   value is a new sender (with a standby present, a third); two senders
   behind one address and Physical value are one sender. Before B306 the
@@ -821,12 +821,43 @@ three existing modes and their footprints alone.
 
 ### 6.5a Per-universe settings as built (2026-10-26, B28)
 
+- **Two Art-Net senders** (`artnetMerge`, B502, an owner request): `standby`
+  (§6.5, the default and the safe one for this fixture), or the
+  specification's merge (Art-Net 4, Document Revision 1.4dp, printed pages
+  64–66): `htp`, per slot the higher of the two senders' values (the
+  specification's default merge mode), or `ltp`. The specification names LTP
+  and does not define it; we do it as nodes commonly do: a packet writes into
+  the merged frame the slots that differ from its sender's own previous
+  frame, so a sender repeating an unchanged value takes nothing back, and a
+  joining sender's first frame counts as changed on every slot where it
+  differs from what is shown (our choice). Two sources at most, a third
+  ignored and counted. A source silent for 10 s
+  (`ArtNetUniverseState.mergeHold`, page 66) is held in the merge, then
+  leaves and the other's frame shows alone; the universe's own loss handling
+  starts only when no sender is left. AcCancelMerge in a merge mode follows
+  the specification's letter: the next ArtDmx's sender is the only source,
+  the other is discarded while it keeps sending and is a new second source
+  once it has been silent for 10 s. Source text: "A + B (HTP)", "A + B
+  (LTP)", and "A (B discarded)" after a cancel; `conflict` is false, and no
+  warning is logged: two senders are intended. ArtPollReply sets GoodOutput
+  bit 3 ("merging") on a port while two senders merge and bit 1 ("merge mode
+  is LTP") on a port set to `ltp` (page 29). The mode is set in Fanous only:
+  ArtAddress AcMergeLtp/AcMergeHtp are ignored. The merged frame is 512
+  bytes written in place: no allocation per packet. Not safe for a main and a
+  backup: a 16-bit pair can take its coarse byte from one console and its
+  fine byte from the other, a clip number is the higher of two (HTP), Master
+  Control at Blackout wins (HTP); under LTP the console that last moved a
+  channel has it, per byte of a 16-bit pair. For two consoles that control
+  different layers or parameters of one universe.
+
 - The project's `/universes` list holds one entry per changed universe,
   keyed by the patch's universe id: `protocol` (`artnet | sacn | both`),
   `interface` (`any`, a BSD name or an IPv4 address of the Mac),
   `holdOnLoss` (`hold | zero | internal`), `lossTimeout` (1–60 s; consoles
   that send only on change repeat every 0.8–1 s), `sacnPriorityMode`
-  (`highest | htp`) and `pair`. A universe without an entry runs the
+  (`highest | htp`), `artnetMerge` (`standby | htp | ltp`, B502; written
+  only when not `standby`, so older entries read and write the same) and
+  `pair`. A universe without an entry runs the
   defaults (own protocol, any interface, hold, 2.5 s, highest), which are the
   behaviour before B28; an entry set back to the defaults is removed.
   `universe.set {id, path, value}` (programmer, refused under show lock,

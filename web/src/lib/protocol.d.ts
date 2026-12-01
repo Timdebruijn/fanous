@@ -183,8 +183,8 @@ export interface CommandArgs {
   'timecode.set': { path: string; value: JSONValue };
   /** Undo the last undoable command (global history). Role: programmer, refused under show lock. */
   'undo': Record<string, never>;
-  /** Set one receive setting of a universe: protocol (artnet, sacn, both), interface (any, en0, an IPv4 address), holdOnLoss (hold, zero, internal), lossTimeout (1–60 s; the sACN source timeout stays 2.5 s), sacnPriorityMode (highest, htp), pair (the other protocol's universe; null = default); applies live. Role: programmer, refused under show lock, undoable. */
-  'universe.set': { id: string; path: '/protocol' | '/interface' | '/holdOnLoss' | '/lossTimeout' | '/sacnPriorityMode' | '/pair'; value: JSONValue };
+  /** Set one receive setting of a universe: protocol (artnet, sacn, both), interface (any, en0, an IPv4 address), holdOnLoss (hold, zero, internal), lossTimeout (1–60 s; the sACN source timeout stays 2.5 s), sacnPriorityMode (highest, htp), artnetMerge (standby, htp, ltp: two Art-Net senders), pair (the other protocol's universe; null = default); applies live. Role: programmer, refused under show lock, undoable. */
+  'universe.set': { id: string; path: '/protocol' | '/interface' | '/holdOnLoss' | '/lossTimeout' | '/sacnPriorityMode' | '/artnetMerge' | '/pair'; value: JSONValue };
   /** Make a projector wall of cols × rows outputs (row-major, 1–4 each, at least 2; an output in one wall at most) with an overlap fraction of one projector (0–0.5): computes slice 1's source and the inner blend overlaps, seams start at power 2, gamma 2.2. fit canvas uses the whole canvas; makeCanvas first sizes the canvas to the wall (as canvas.set, refused in show mode). Returns the new id. Role: programmer, refused under show lock, undoable. */
   'wall.add': { cols: number; rows: number; outputs: number[]; overlap: { x: number; y: number }; canvas?: number; fit: 'canvas' | 'makeCanvas'; name?: string };
   /** Remove a wall; its outputs stay as they are. Role: programmer, refused under show lock, undoable. */

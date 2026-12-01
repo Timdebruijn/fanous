@@ -203,7 +203,8 @@ The fixtures hold their last values meanwhile, unless the universe's
    you patched 0, `A 0.0.1` says that while `A 0.0.0` stays silent.
 4. Network: Mac and console on the same subnet, one active interface, the
    firewall allowing UDP 6454 (Art-Net) and 5568 (sACN).
-5. Two sources on one universe: Art-Net has no priority, so the first
+5. Two sources on one universe: Art-Net has no priority, so (unless the
+   universe's Two Art-Net senders setting merges them) the first
    Art-Net sender is in control and a second is standby, whose levels do
    not apply until the first has been silent for Signal lost after (at
    least 4.5 s), or until it sends AcCancelMerge. The universe's source on

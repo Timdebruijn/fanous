@@ -252,9 +252,22 @@ They apply at once and are part of the project and of undo.
 | **Interface** | All interfaces, an interface with its addresses (`en0 (10.0.1.20)`) | All interfaces | All: every sender is accepted and sACN multicast is joined on every interface. Named: senders on that subnet only, multicast there alone |
 | **Hold on signal loss** | Hold last values, Go to zero, UI and cues take over | Hold last values | What the fixtures do when the universe is lost ([next section](#when-the-console-goes-silent)) |
 | **Signal lost after (s)** | 1 to 60 | 2.5 | Silence after which the universe counts as lost. sACN desks that send only on change repeat about every second; Art-Net desks may repeat only every 4 s, so give such a desk 5 s or more |
+| **Two Art-Net senders** | First in control, second standby; Merge, highest value (HTP); Merge, latest change (LTP) | First in control, second standby | What two Art-Net consoles on this universe do (below). Standby: the first is in control, the other waits ([Two consoles](#two-consoles)). HTP: per channel the higher of the two. LTP: per channel the console that changed it last. A third console is ignored; a console silent for 10 s drops out of a merge. Shown for Art-Net and Art-Net + sACN |
 | **sACN priority** | Highest wins, Merge equal (HTP) | Highest wins | Highest wins: the highest priority wins, and two sources at that priority go to the latest packet. Merge equal: those two merge by highest value per channel. Shown for sACN and Art-Net + sACN |
 
 <img src="images/universe-settings-sacn.png" width="712" alt="A 0.0.0 fed by sACN: the Protocol list reads sACN, the sACN universe field S 1, and the sACN priority list appears">
+
+> **Merging two Art-Net consoles is for two consoles that control different
+> layers or parameters of one universe, never for a main and a backup.**
+> Fanous is not a dimmer rack. Under HTP a 16-bit parameter (position,
+> scale, intensity) can take its coarse byte from one console and its fine
+> byte from the other, so it jumps; a folder or file number is the higher
+> of the two, which is another clip; and Blackout or Freeze all on the
+> Master's Control channel wins over the other console's Normal. Under LTP
+> the console that last moved a channel has it, also per byte of a 16-bit
+> pair. For a main and a backup, keep "First in control, second standby",
+> or use sACN with priorities. The mode is set here only: a console's
+> ArtAddress merge commands are ignored.
 
 Two timeouts exist. **Signal lost after** is this universe's: when it counts
 as lost and Hold on signal loss applies. The sACN **source timeout** is
@@ -400,7 +413,9 @@ flowchart TD
   loss does not act. The Universes panel shows only the winning source: check
   that the backup is alive on the desk, not in Fanous.
 - **A main and a backup console on Art-Net.** Art-Net has no priority, so
-  Fanous does not merge two consoles on one universe: the first console it
+  Fanous does not merge two consoles on one universe unless its **Two
+  Art-Net senders** setting says so (for two consoles on different layers;
+  see the warning under [Universe settings](#universe-settings)): the first console it
   hears is in control and the other is the standby, whose levels do not
   apply. The Universes panel names the senders by address, the one in
   control first: "10.0.0.1 (10.0.0.2 standby)" (its packet count includes
