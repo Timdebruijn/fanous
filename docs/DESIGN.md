@@ -4386,7 +4386,9 @@ arrows (±1 fine, ±10 coarse with Shift, ±0.1 with Alt).
   library, ingest, the channel map, metrics, `/healthz`, the session and
   login/logout, and it mutates state itself (`POST /api/ingest`, its
   cancel/remove, `PUT /api/upload/…`, `POST /api/library/folder`,
-  `POST /api/library/rescan`, login/logout); REST has no Origin
+  `POST /api/library/rescan`, login/logout). Since B171 the folder, ingest
+  and upload routes are refused under show lock too (409 with the
+  `showLocked` text); cancel, remove and rescan are not. REST has no Origin
   check, so its CSRF protection is the `SameSite=Strict` cookie. The full
   route table with roles is `docs/user/reference/api.md`.
 - The protocol sketch above omits `role` in `hello` (read; default

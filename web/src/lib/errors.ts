@@ -18,6 +18,9 @@ export const BANNER_MS = 10_000;
 /** an Undo toast stays this long */
 export const TOAST_MS = 8_000;
 
+/** The engine's text for a change refused under the show lock (`CommandError.showLocked`, also REST's 409, B171). */
+export const SHOW_LOCKED = 'the show is locked; unlock it first (programmer)';
+
 /** Why show mode is refused while the library root switches (B51): not a readiness item, it passes by itself. */
 export const ROOT_SWITCH_CAUSE = 'the library root is being switched';
 

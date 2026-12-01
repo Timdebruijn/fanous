@@ -784,8 +784,8 @@ public final class Engine: @unchecked Sendable {
         let server = try HTTPSServer(port: options.port, identity: identity, webRoot: options.webRoot, loopbackOnly: !options.network, logger: logger) {
             routes.handle($0)
         }
-        // large uploads stream to _incoming/ before the route runs (role checked before the body is accepted)
-        server.upload = ({ routes.uploadTarget($0) }, { request, file in ingestAPI.handle(request, uploadedFile: file) })
+        // large uploads stream to _incoming/ before the route runs (role and show lock checked before the body is accepted)
+        server.upload = ({ routes.uploadTarget($0) }, { request, file in routes.uploaded(request, file: file) })
         server.upgradeRoute = { request in stateServer.upgrade(request) }
         if options.network { server.bonjour(name: SystemInfo.hostName) }
         logger.info("engine start", metadata: ["step": "https listener"])

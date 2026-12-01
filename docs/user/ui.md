@@ -278,9 +278,10 @@ change with the yellow banner instead. The outcome is the same.
 
 **What keeps working while the show is locked:** Go, Back and Go to, show
 mode on and off, the timecode switch, Run checks, Acknowledge and Take back
-on the System screen, Save version…, logging in and out, and everything the console
+on the System screen, Save version…, Rescan, Cancel and Remove in the
+Media screen's ingest queue, logging in and out, and everything the console
 sends. Everything that changes the setup is
-refused: patch, media, outputs, warp, cues, timecode settings, MIDI maps,
+refused: patch, media (New folder, Import…, Transcode, Play on layer), outputs, warp, cues, timecode settings, MIDI maps,
 Control and Keep in the layer panel (Release is greyed in the UI, though the
 engine would accept it), Revert and Delete under Project versions, Forget
 and Number on the Inputs screen, Set and Clear under Roles and passwords.

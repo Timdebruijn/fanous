@@ -36,9 +36,10 @@ import Testing
         let auth: RoleAuth
         var cookies: [Who: String] = [:]
 
-        init(allOpen: Bool = false) throws {
+        init(allOpen: Bool = false, locked: Bool = false) throws {
             auth = RoleAuth(settingsURL: nil, shellTokenURL: tempFile("shell-token"), iterations: 1000, logger: testLogger)
             (routes, dir) = try testRoutes(store: testStore().store, auth: auth)
+            if locked { _ = try routes.store.execute("show.lock", role: .programmer).get() }
             guard !allOpen else { return }
             try auth.setPassword("op", for: .operator)
             try auth.setPassword("prog", for: .programmer)
@@ -104,6 +105,45 @@ import Testing
         let f = try Fixture()
         // dropping the role check lets any client fill the disk under the library root
         #expect((f.routes.uploadTarget(try f.request("PUT", "/api/upload/1/clip.mov", who)) != nil) == accepted)
+    }
+
+    /// B171: a locked show refuses the library writes as the WebSocket refuses a configuration command, 409 with its
+    /// text; without the check, New folder, Import and Transcode changed the library under a locked show. Cancel and
+    /// remove (they take load off the show) and Rescan (it reads what is on disk anyway) stay allowed; the role gate
+    /// comes first.
+    @Test(arguments: [false, true])
+    func showLockCoversLibraryWrites(_ locked: Bool) throws {
+        let f = try Fixture(locked: locked)
+        let source = f.dir.appending(path: "clip.png")
+        try Data([0]).write(to: source)
+        let refused = 409
+        func status(_ method: String, _ target: String, _ who: Who = .programmer, body: String = "") throws -> Int? {
+            try f.respond(Row(method, target, who, nil, body: body))?.status
+        }
+        #expect(try status("POST", "/api/library/folder", body: #"{"number": 1, "name": "Intro"}"#) == (locked ? refused : 200))
+        #expect(FileManager.default.fileExists(atPath: f.dir.appending(path: "library/001_Intro").path) == !locked)
+        #expect(try status("POST", "/api/ingest", body: #"{"source": "\#(source.path)", "folder": 2}"#) == (locked ? refused : 202))
+        #expect(try status("PUT", "/api/upload/3/clip.mov", body: "x") == (locked ? refused : 202))
+        #expect(try status("POST", "/api/ingest", .token, body: "{}") == (locked ? refused : 400), "the shell token is no way past the lock")
+        #expect(try status("POST", "/api/ingest", .operator, body: "{}") == 403, "the role gate first")
+        let response = try #require(try f.respond(Row("PUT", "/api/upload/3/clip.mov", .programmer, nil, body: "x")))
+        if locked { #expect(String(decoding: response.body, as: UTF8.self) == CommandError.showLocked.message) }
+        // a large upload: refused before its body (the sink names no file), and one locked while it streamed is removed
+        let upload = try f.request("PUT", "/api/upload/3/big.mov", .programmer)
+        let target = f.routes.uploadTarget(upload)
+        #expect((target == nil) == locked)
+        let streamed = f.dir.appending(path: "streamed.mov")
+        try Data([0]).write(to: streamed)
+        #expect(f.routes.uploaded(upload, file: streamed).status == (locked ? refused : 202))
+        #expect(FileManager.default.fileExists(atPath: streamed.path) == !locked)
+        // what takes load off the show or only reads the disk
+        let job = UUID()
+        #expect(try status("POST", "/api/ingest/\(job)/cancel") == 200)
+        #expect(try status("POST", "/api/ingest/\(job)/remove") == 200)
+        #expect(try status("POST", "/api/library/rescan", .operator) == 202)
+        #expect(try status("GET", "/api/ingest", .operator) == 200)
+        // the exception is the cancel and remove routes only, not an upload whose name ends in them
+        #expect(try status("PUT", "/api/upload/3/x/cancel", body: "x") == (locked ? refused : 202))
     }
 
     @Test(arguments: [
