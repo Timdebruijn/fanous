@@ -10,6 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- Engine: a cue GO while the last cue is current, a BACK at the first and a GOTO to a number no cue has are refused with `notFound` ("no next cue", "no previous cue", "no cue 7") instead of answering ok and doing nothing; a refused OSC project load is throttled and shown on the OSC panel like any other refusal (B324) (PR #584)
 - Engine: each command buffer in flight has its own uniform set, so a headless or offscreen tick under GPU load no longer draws with a later tick's uniforms (B314) (PR #537)
 - Engine: two closures in the audio mixer no longer use `$0` inside a `defer`, which Swift 6.3 on the CI runner does not
   compile (main's CI could not build since PR #528; Swift 6.4 accepts it) (PR #561)
