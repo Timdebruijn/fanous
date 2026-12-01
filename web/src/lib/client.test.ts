@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Tim de Bruijn
 // Additional terms under GPLv3 §7 apply: see LICENSE-ADDITIONAL-TERMS.md
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FanousClient } from './client';
 
 /** A connected client on a fake socket; `deliver` plays a server message. */
@@ -61,6 +61,10 @@ describe('FanousClient thumbnail subscriptions (B29)', () => {
 });
 
 describe('FanousClient resync (B304)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('reconnects when the engine drops it instead of sending a snapshot, and takes patches again after the welcome', () => {
     vi.useFakeTimers();
     const sockets: WebSocket[] = [];
@@ -95,6 +99,5 @@ describe('FanousClient resync (B304)', () => {
     deliver({ t: 'patch', doc: 'live', rev: 10, ops: [] });
     expect(onPatch).toHaveBeenCalledWith('live', [], 10);
     client.close();
-    vi.useRealTimers();
   });
 });
