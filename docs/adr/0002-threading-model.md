@@ -170,9 +170,12 @@ it on the encoding queue: no longer than on Control before.
 
 Engaging Freeze made a canvas-sized texture on the render thread that drew the
 output and, when Metal refused it, played the output live while the console
-showed Freeze. The copies now come from
-`FreezePool`: one spare per canvas made with the canvases, taken by the render
-thread at engage and made again by the media loader. Its `Mutex` is a
-blocking lock that render threads take only when Freeze engages or ends,
-never per frame; the critical sections move references and compare a command
-buffer's status, and the loader allocates outside it.
+showed Freeze. The copies now come from `FreezePool`: one spare per canvas
+made with the canvases, taken by the render thread at engage and made again by
+the media loader. Its `Mutex` is an exception to the B309 amendment's list of
+blocking locks on the render path and to "the preview path takes no blocking
+lock on a tick". Render threads take it when Freeze engages or ends, every
+frame while a frozen plan has no copy yet (`missed` or `pending`, retried),
+and in the output preview's tap. The critical sections move references and
+read a command buffer's status; released copies are parked for the loader, and
+the loader allocates and frees outside the lock.

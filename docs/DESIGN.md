@@ -2299,19 +2299,30 @@ the render thread. There is one spare per canvas, made with the canvases (at
 start and at `reconfigure`), at the canvas size and format (rgba16Float: 16.6 MB
 at 1920 × 1080, 66.4 MB at 3840 × 2160). The thread that engages Freeze takes
 the spare and blits the canvas into it, and the media loader makes the next
-spare on its own thread (woken at once, at most 100 ms later). Plans that
-engage on the same command buffer share that copy. A freeze that finds no
-spare shares the canvas's newest hold, once the command buffer that copies it
-is committed. When the last plan holding the newest copy releases, the copy
-becomes the spare again. A canvas that gets nothing at all (no spare, no hold
-to share) draws its slices black, never live, and the hold is tried again each
-frame (`OutputPlan.missed`). Engaging Freeze no longer makes a texture on the
-render thread (18 to 88 µs at 1080p measured, and the call that could fail):
-a repeated engage allocates 28 on the ticking thread instead of 37; the first
-engage in a process is dominated by Metal's own first use either way
-(`mallocCounterFreezeEngage`). The pool's lock is taken by
-render threads only when Freeze engages or ends, and it only moves
-references. An edit while frozen recompiles the plans: the new
+spare on its own thread (woken at once, at most 100 ms later). Each engage
+therefore costs one canvas-sized texture, made on the loader thread. Plans
+that engage on the same command buffer share that copy.
+
+A freeze that finds no spare shares the canvas's newest hold while it is
+fresh: its command buffer committed and not yet completed, or completed within
+0.5 s. While that buffer is not yet committed (another thread took the spare
+in the same frame), the canvas stays live for this frame and is held from the
+next (`OutputPlan.pending`), as a secondary display engages a frame late
+anyway. An older or failed copy is not shared. A canvas that gets nothing (no
+spare, no fresh copy) draws its slices black, never live, and the hold is
+tried again each frame (`OutputPlan.missed`). Those frames are counted
+(`/metrics` `freezeMisses`) and the loader logs them at most every 10 s.
+
+When the last plan holding the newest copy releases it, the copy becomes the
+spare if the slot has none (only without a loader, as in tests); otherwise it
+is parked in the slot's `retired` list and the loader drops it, so its last
+release is not on a render thread. Engaging Freeze no longer makes a texture
+on the render thread (18 to 88 µs at 1080p measured, and the call that could
+fail): a repeated engage allocates 28 on the ticking thread instead of 37; the
+first engage in a process is dominated by Metal's own first use either way
+(`mallocCounterFreezeEngage`). Render threads take the pool's lock when
+Freeze engages or ends, every frame while a plan is `missed` or `pending`, and
+in the output preview's tap; it only moves references. An edit while frozen recompiles the plans: the new
 `OutputSet` carries the last set that rendered (`previous`, behind a mutex; a set
 that never rendered drops out, so the chain is one set long), and the thread that
 renders it takes each frozen plan's hold from the replaced plan with its id, once,
