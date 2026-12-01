@@ -739,7 +739,7 @@ export interface UniverseRow {
   /** the fixtures on it, "feeds A 0.0.0" (its pair), "heard, nothing patched" (a console sending to the wrong universe) or "not used" */
   text: string;
   tone: 'ok' | 'warn' | 'faint';
-  /** the pill as a word, without the live packet count: receiving, quiet, lost or never seen */
+  /** the pill as a word, without the live packet count: receiving, quiet, lost, never seen, or what a cap did (B347) */
   state: string;
 }
 
