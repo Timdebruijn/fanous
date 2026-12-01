@@ -398,7 +398,7 @@ public final class OSCReceiver: @unchecked Sendable {
                     if delay > Self.noticeable { delayed(by: delay) }
                     store.queue.asyncAfter(deadline: min(.now() + delay, latest)) { [self] in
                         held -= 1
-                        guard !stopped.load(ordering: .relaxed) else { return }  // nothing reaches the store after stop()
+                        guard !stopped.load(ordering: .relaxed) else { return }  // none starts once stop() set the flag
                         for element in bundle.elements { dispatch(element, from: source, latest: latest) }
                     }
                     return
@@ -413,7 +413,7 @@ public final class OSCReceiver: @unchecked Sendable {
     /// sender whose clock runs ahead: its GO must not wait for it) they run at once and are counted. At most `heldLimit`
     /// bundles wait at once (a flood of future bundles holds no more memory); over it they run at once too. Tests set
     /// both before the receiver starts. A held bundle runs at most `horizon` after its packet arrived, nested ones too, and
-    /// not at all after `stop()`.
+    /// none starts once `stop()` has set its flag (one already running on the DMX queue then finishes).
     var horizon: Double = 1
     var heldLimit = 256
     /// A bundle held longer than this is counted and logged (once a minute): a sender whose clock runs 0.1 to 1 s ahead
