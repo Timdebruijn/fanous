@@ -225,22 +225,25 @@ import VideoToolbox
     }
 
     /// Where the moving white bar (`PatternFrames`) is in every frame AVFoundation decodes from `url`, in order
-    /// (frame n: x = 8n mod 304; a row below the counter, where only the bar has a blue channel above 200).
+    /// (frame n: x = 8n mod 304; a row below the counter, where only the bar has a blue channel above 200). The read
+    /// blocks, so it runs off the pool (B157).
     static func barPositions(of url: URL) async throws -> [Int] {
-        let asset = AVURLAsset(url: url)
-        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
-        reader.add(output)
-        reader.startReading()
-        var positions: [Int] = []
-        while let sample = output.copyNextSampleBuffer(), let buffer = CMSampleBufferGetImageBuffer(sample) {
-            CVPixelBufferLockBaseAddress(buffer, .readOnly)
-            let row = CVPixelBufferGetBaseAddress(buffer)!.assumingMemoryBound(to: UInt8.self) + 100 * CVPixelBufferGetBytesPerRow(buffer)
-            positions.append((0..<CVPixelBufferGetWidth(buffer)).first { row[$0 * 4] > 200 } ?? -1)
-            CVPixelBufferUnlockBaseAddress(buffer, .readOnly)
+        try await offPool {
+            let asset = AVURLAsset(url: url)
+            let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+            reader.add(output)
+            reader.startReading()
+            var positions: [Int] = []
+            while let sample = output.copyNextSampleBuffer(), let buffer = CMSampleBufferGetImageBuffer(sample) {
+                CVPixelBufferLockBaseAddress(buffer, .readOnly)
+                let row = CVPixelBufferGetBaseAddress(buffer)!.assumingMemoryBound(to: UInt8.self) + 100 * CVPixelBufferGetBytesPerRow(buffer)
+                positions.append((0..<CVPixelBufferGetWidth(buffer)).first { row[$0 * 4] > 200 } ?? -1)
+                CVPixelBufferUnlockBaseAddress(buffer, .readOnly)
+            }
+            return positions
         }
-        return positions
     }
 
     // MARK: (a) ProRes + audio → HAP Q and ProRes 422 HQ
@@ -1020,13 +1023,17 @@ import VideoToolbox
         #expect(size.width == 176 && size.height == 320)
         #expect(try await track.load(.preferredTransform).isIdentity)
         // Frame 0: the source's top rows are the black counter, its left edge the white bar. Rotated clockwise, the black lands on the right edge and the bar on the left.
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
-        reader.add(output)
-        reader.startReading()
-        let first = try #require(output.copyNextSampleBuffer())
-        var count = 1
-        while output.copyNextSampleBuffer() != nil { count += 1 }
+        // The read blocks, so it runs off the pool (B157).
+        let (first, count) = try await offPool {
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+            reader.add(output)
+            reader.startReading()
+            let first = try #require(output.copyNextSampleBuffer())
+            var count = 1
+            while output.copyNextSampleBuffer() != nil { count += 1 }
+            return (first, count)
+        }
         #expect(count == 25)
         let buffer = try #require(CMSampleBufferGetImageBuffer(first))
         CVPixelBufferLockBaseAddress(buffer, .readOnly)

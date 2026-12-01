@@ -206,16 +206,18 @@ extension AVAssetWriter {
     }
 }
 
-/// The first frame of `url`'s video track, decoded to `format`.
+/// The first frame of `url`'s video track, decoded to `format`. The read blocks, so it runs off the pool (B157).
 func firstFrame(of url: URL, format: OSType = kCVPixelFormatType_32BGRA) async throws -> CVPixelBuffer {
-    let asset = AVURLAsset(url: url)
-    let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
-    let reader = try AVAssetReader(asset: asset)
-    let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: format])
-    reader.add(output)
-    reader.startReading()
-    defer { reader.cancelReading() }
-    return try #require(output.copyNextSampleBuffer().flatMap(CMSampleBufferGetImageBuffer))
+    try await offPool {
+        let asset = AVURLAsset(url: url)
+        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: format])
+        reader.add(output)
+        reader.startReading()
+        defer { reader.cancelReading() }
+        return try #require(output.copyNextSampleBuffer().flatMap(CMSampleBufferGetImageBuffer))
+    }
 }
 
 /// A compositor of `size` at `fps` for `maxLayers` layers, over `parameters` or a buffer of its own; no layers set.
