@@ -205,4 +205,57 @@ import Testing
         #expect(table.status(for: UniverseID(.artnet, 101), at: 12).active)
         #expect(table.slots(for: Self.s1) == nil && table.status(for: Self.s1, at: 12).source == "", "the timed-out source is gone")
     }
+
+    /// B307 review: the HTP text orders the names by CID, so two orders of arrival give the same text (on main it followed
+    /// the last packet).
+    @Test func theHTPTextDoesNotFollowTheOrderOfArrival() {
+        func text(_ first: [UInt8], _ second: [UInt8]) -> String {
+            var table = UniverseTable()
+            var s = UniverseSettings(for: Self.s1)
+            s.priorityMode = .htp
+            table.configure([Self.s1: s], at: 0)
+            _ = table.apply(sacn: Self.sacn([1], cid: first), at: 1)
+            _ = table.apply(sacn: Self.sacn([1], cid: second), at: 1.1)
+            return table.status(for: Self.s1, at: 1.2).source
+        }
+        #expect(text(Self.cidA, Self.cidB) == "A + B (p100)")
+        #expect(text(Self.cidB, Self.cidA) == "A + B (p100)")
+    }
+
+    /// B307 review: the in-place merges follow sources down and out, as the arrays did: HTP of A and B, A lowered, C above
+    /// them, C timing out, A timing out with B still sending; and Art-Net with sACN until Art-Net is silent for 2.5 s.
+    /// Passes on main too: a guard for the rewrite.
+    @Test func htpMergeFollowsASourceDownAndOut() {
+        let cidC: [UInt8] = (33...48).map { UInt8($0) }
+        var table = UniverseTable()
+        var s = UniverseSettings(for: Self.s1)
+        s.priorityMode = .htp
+        table.configure([Self.s1: s], at: 0)
+        func slots() -> [UInt8] { Array((table.slots(for: Self.s1) ?? []).prefix(2)) }
+        _ = table.apply(sacn: Self.sacn([200, 10], cid: Self.cidA, sequence: 1), at: 1)
+        _ = table.apply(sacn: Self.sacn([10, 200], cid: Self.cidB, sequence: 1), at: 1)
+        #expect(slots() == [200, 200])
+        _ = table.apply(sacn: Self.sacn([0, 10], cid: Self.cidA, sequence: 2), at: 1.5)
+        #expect(slots() == [10, 200])
+        _ = table.apply(sacn: SACNData(cid: cidC, sourceName: "C", priority: 120, sequence: 1, universe: 1, slots: [255, 255]), at: 2)
+        #expect(slots() == [255, 255] && table.status(for: Self.s1, at: 2).source == "C (p120)")
+        _ = table.apply(sacn: Self.sacn([0, 10], cid: Self.cidA, sequence: 3), at: 4)
+        _ = table.apply(sacn: Self.sacn([10, 200], cid: Self.cidB, sequence: 2), at: 4)
+        table.expire(at: 4.6)  // C silent 2.6 s
+        #expect(slots() == [10, 200] && table.status(for: Self.s1, at: 4.6).source == "A + B (p100)")
+        _ = table.apply(sacn: Self.sacn([30, 40], cid: Self.cidB, sequence: 3), at: 6.5)
+        table.expire(at: 6.6)  // A silent 2.6 s, B sending
+        #expect(slots() == [30, 40] && table.status(for: Self.s1, at: 6.6).source == "B (p100)")
+
+        var both = UniverseTable()
+        var merged = UniverseSettings(for: Self.a0)
+        merged.protocols = .both
+        merged.priorityMode = .htp
+        both.configure([Self.a0: merged], at: 0)
+        _ = both.apply(artnet: ArtDmx(portAddress: 0, data: [50, 5]), from: "10.0.0.5", at: 1)
+        _ = both.apply(sacn: Self.sacn([5, 60], sequence: 1), at: 1)
+        #expect(both.slots(for: Self.a0)?.prefix(2) == [50, 60] && both.status(for: Self.a0, at: 1).source == "10.0.0.5 + A (p100)")
+        _ = both.apply(sacn: Self.sacn([5, 60], sequence: 2), at: 3.6)  // Art-Net silent 2.6 s
+        #expect(both.slots(for: Self.a0)?.prefix(2) == [5, 60] && both.status(for: Self.a0, at: 3.6).source == "A (p100)")
+    }
 }

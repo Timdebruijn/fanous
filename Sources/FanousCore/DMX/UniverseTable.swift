@@ -127,20 +127,27 @@ public struct SACNUniverseMerger: Sendable {
         }
     }
 
-    /// What `sourceName(mode)` is made of, without making it: the winner's priority and its name, or (`htp`) the names at
-    /// that priority, as one sum of hashes (B307: the text is made again only when this changes).
+    /// What `sourceName(mode)` is made of, without making it: the winner's priority and its name, or (`htp`) each source
+    /// at that priority with its CID, as one sum of hashes (B307: the text is made again only when this changes; the CID
+    /// is in it because the text orders the names by CID).
     func nameKey(_ mode: UniverseSettings.PriorityMode) -> (priority: UInt8, names: Int)? {
         guard let winner else { return nil }
         guard mode == .htp else { return (winner.priority, winner.name.hashValue) }
         var names = 0
-        for source in sources.values where source.priority == winner.priority { names &+= source.name.hashValue }
+        for source in sources.values where source.priority == winner.priority {
+            var hasher = Hasher()
+            hasher.combine(source.cid)
+            hasher.combine(source.name)
+            names &+= hasher.finalize()
+        }
         return (winner.priority, names)
     }
 
-    /// "Console A (p100)", or "Console A + Console B (p100)" for an HTP merge.
+    /// "Console A (p100)", or "Console A + Console B (p100)" for an HTP merge, the names in CID order (B307: fixed, not
+    /// the order of the last packets, so the text changes only with the sources).
     public func sourceName(_ mode: UniverseSettings.PriorityMode) -> String {
         guard let winner else { return "" }
-        let names = mode == .htp ? top.map(\.name) : [winner.name]
+        let names = mode == .htp ? top.sorted { $0.cid.lexicographicallyPrecedes($1.cid) }.map(\.name) : [winner.name]
         return "\(names.joined(separator: " + ")) (p\(winner.priority))"
     }
 }

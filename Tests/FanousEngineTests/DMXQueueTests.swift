@@ -120,8 +120,9 @@ struct DMXQueueTests {
             .appending(path: "Fixtures/captures/sacn/sacnview-universe1-000.bin")
         let sacnTemplate = Array(try Data(contentsOf: capture))
         func artnet(_ level: UInt8, _ universe: UInt16) -> [UInt8] { ArtDmx(portAddress: universe, data: [UInt8](repeating: level, count: 512)).encoded() }
-        func sacn(_ level: UInt8, _ universe: UInt16, _ sequence: UInt8, source: UInt8 = 0) -> [UInt8] {
+        func sacn(_ level: UInt8, _ universe: UInt16, _ sequence: UInt8, source: UInt8 = 0, name: String? = nil) -> [UInt8] {
             var bytes = sacnTemplate
+            if let name { bytes.replaceSubrange(44..<108, with: Array(name.utf8) + [UInt8](repeating: 0, count: 64 - name.utf8.count)) }
             bytes[22] ^= source  // another CID: another source
             bytes[111] = sequence
             (bytes[113], bytes[114]) = (UInt8(universe >> 8), UInt8(universe & 0xFF))
@@ -174,6 +175,7 @@ struct DMXQueueTests {
             ("sACN steady", perPacket(.sacn) { sacn(100, 1, UInt8($0 & 0xFF)) }),
             ("sACN changing", perPacket(.sacn) { sacn($0 % 2 == 0 ? 100 : 200, 1, UInt8($0 & 0xFF)) }),
             ("sACN two universes", perPacket(.sacn) { sacn(100, UInt16($0 % 2 + 1), UInt8(($0 / 2) & 0xFF)) }),
+            ("sACN, a non-ASCII source name", perPacket(.sacn) { sacn(100, 1, UInt8($0 & 0xFF), name: "Desk \u{2013} Main") }),
             ("sACN HTP, two sources", perPacket(.sacn, htp: true) { sacn($0 % 4 < 2 ? 100 : 200, 1, UInt8(($0 / 2) & 0xFF), source: UInt8($0 % 2)) }),
         ]
         for (name, count) in results {
