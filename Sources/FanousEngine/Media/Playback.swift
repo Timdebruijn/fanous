@@ -488,8 +488,14 @@ public final class MediaLoader: @unchecked Sendable {
     /// Loader thread: the packed key of the playback last handed to each layer (what it shows), which the live-input
     /// checks follow while a file selection is still opening, was given up or failed late.
     private var shown: [UInt32]
-    /// Loader thread (B366): since when the layer's selection waits for a free open.
-    private var waitingSince: [ContinuousClock.Instant?]
+    /// Loader thread (B366): a layer's file selection waiting for a free open: since when, whether it wrote "is waiting"
+    /// yet, and the not-come text that this overwrote (a selection given up before, which the layer may go back to).
+    private struct Waiting {
+        var since: ContinuousClock.Instant
+        var written = false
+        var before: String?
+    }
+    private var waiting: [Waiting?]
     /// Loader thread: the last hand-over of the layer was no playback (B363: Clear error opens such a selection again).
     private var blank: [Bool]
     typealias Answer = (layer: Int, id: Int, key: MediaKey, url: URL, result: Result<OpenedFile, Error>)
@@ -520,7 +526,7 @@ public final class MediaLoader: @unchecked Sendable {
         opening = Array(repeating: nil, count: layers.count)
         newest = Array(repeating: 0, count: layers.count)
         shown = Array(repeating: 0, count: layers.count)
-        waitingSince = Array(repeating: nil, count: layers.count)
+        waiting = Array(repeating: nil, count: layers.count)
         blank = Array(repeating: true, count: layers.count)
         openFile = { url, audio in
             if StillSource.extensions.contains(url.pathExtension.lowercased()) { return .still(try StillSource.load(url: url, device: device)) }
@@ -704,9 +710,11 @@ public final class MediaLoader: @unchecked Sendable {
                 }
                 let want = layer.wanted.load(ordering: .relaxed)
                 guard want != loaded[i] else {
-                    if let since = waitingSince[i] {  // back to what it has while a selection waited for a free open (B366)
-                        waitingSince[i] = nil
-                        if since.duration(to: .now) >= openDeadline { layer.mediaStatus.withLock { $0.notCome = nil } }  // its "is waiting"
+                    // back to what it has while a selection waited for a free open (B366): its "is waiting" goes; a
+                    // selection given up before (loaded, not shown) says again that it has not come
+                    if let wait = waiting[i] {
+                        waiting[i] = nil
+                        if wait.written { layer.mediaStatus.withLock { $0.notCome = loaded[i] == shown[i] ? nil : wait.before } }
                     }
                     continue
                 }
@@ -717,14 +725,17 @@ public final class MediaLoader: @unchecked Sendable {
                     // layer keeps its picture and asks again on the next pass; one that has waited a whole deadline says so
                     // (B366: all open threads stuck on volumes that do not answer)
                     guard opening[i] == nil, opening.count(where: { $0 != nil }) < maxOpens, openThreads < maxOpenThreads else {
-                        let since = waitingSince[i] ?? .now
-                        waitingSince[i] = since
-                        if since.duration(to: .now) >= openDeadline {
+                        var wait = waiting[i] ?? Waiting(since: .now)
+                        if wait.since.duration(to: .now) >= openDeadline {
+                            if !wait.written { (wait.written, wait.before) = (true, layer.mediaStatus.withLock { $0.notCome }) }
                             notCome(i, MediaKey(packed: want), "\(file.lastPathComponent) is waiting: earlier files are not answering")
                         }
+                        waiting[i] = wait
                         continue
                     }
-                    waitingSince[i] = nil
+                    // its open starts: "is waiting" no longer holds (the selections before it are left)
+                    if waiting[i]?.written == true { layer.mediaStatus.withLock { $0.notCome = nil } }
+                    waiting[i] = nil
                     loaded[i] = want
                     startOpen(MediaKey(packed: want), url: file, layer: i)
                 } else {
@@ -732,7 +743,7 @@ public final class MediaLoader: @unchecked Sendable {
                     // not given up over this selection's status)
                     loaded[i] = want
                     opening[i] = nil
-                    waitingSince[i] = nil
+                    waiting[i] = nil
                     lastID += 1
                     newest[i] = lastID
                     hand(playback, of: want, to: i)
@@ -845,29 +856,29 @@ public final class MediaLoader: @unchecked Sendable {
     }
 
     /// Loader thread (B366): the live input the layer shows came back or moved to another number. It is opened again,
-    /// also while the layer's newest selection is a file that has not come: that open is left alone (it still plays
-    /// when it answers) and the status keeps saying it did not come.
+    /// also while the layer's newest selection is a file that has not come or waits for a free open: that file is left
+    /// alone (it still plays when it answers) and the status keeps saying it did not come.
     private func reopenShown(_ layer: Int) {
-        guard loaded[layer] != shown[layer] else {
+        // what the layer wants decides, not `loaded`: a file waiting for a free open has not set `loaded` yet
+        guard layers[layer].wanted.load(ordering: .relaxed) != shown[layer] else {
             loaded[layer] = .max  // never a packed key: opened again in the loop
             return
         }
-        let notCome = layers[layer].mediaStatus.withLock { $0.notCome }
         var file: URL?
-        let playback = open(MediaKey(packed: shown[layer]), layer: layer, file: &file)  // a live input, never a file
+        let playback = open(MediaKey(packed: shown[layer]), layer: layer, file: &file, keepNotCome: true)  // a live input, never a file
         hand(playback, of: shown[layer], to: layer)
-        layers[layer].mediaStatus.withLock { $0.notCome = notCome }
     }
 
     /// Loader thread: the playback of `key` on `layer`, or nil (status says why). A movie or a still file is not opened
     /// here: `file` is set to it and the caller opens it on a thread of its own (B277), which a slow volume can hold up.
-    private func open(_ key: MediaKey, layer: Int, file: inout URL?) -> LayerPlayback? {
+    /// `keepNotCome`: the new status keeps the not-come text, written under the same lock (`reopenShown`).
+    private func open(_ key: MediaKey, layer: Int, file: inout URL?, keepNotCome: Bool = false) -> LayerPlayback? {
         var status = LayerMediaStatus()
         status.folder = key.folder
         status.file = key.file
         // a file leaves the books on what the layer shows until its playback is handed over (takeAnswers)
         let books = (syphonOpen[layer], captureOpen[layer])
-        defer { if file == nil { layers[layer].mediaStatus.withLock { $0 = status } } else { (syphonOpen[layer], captureOpen[layer]) = books } }
+        defer { if file == nil { layers[layer].mediaStatus.withLock { if keepNotCome { status.notCome = $0.notCome }; $0 = status } } else { (syphonOpen[layer], captureOpen[layer]) = books } }
         syphonOpen[layer] = nil
         captureOpen[layer] = nil
         guard !key.isNone else { return nil }

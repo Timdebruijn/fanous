@@ -253,6 +253,7 @@ import Testing
         #expect(await waitUntil { !input.alive }, "the display bound as an output was not halted")
         try await Task.sleep(for: .milliseconds(200))  // nothing to wait for: two loader passes
         #expect(showsDisplay(), "the display's \"not running\" replaced the text of the selection that has not come")
+        #expect(layers[0].mediaStatus.withLock { $0.pictureError } == "not running")
         #expect(Self.take(layers[0]) == nil)
     }
 
@@ -295,6 +296,93 @@ import Testing
         Self.select(layers[0], 2, loader)
         #expect(await waitUntil { opens.started.withLock { $0 }.contains("2.png") })
         #expect(opens.started.withLock { $0 } == ["1.png", "2.png"], "the file was opened twice")
+    }
+
+    /// Review of B366: the display comes back while the layer's file waits for a free open ("is waiting": the one open
+    /// thread is stuck on layer 2's file). The display is opened again; the waiting file starts no open. The first version
+    /// went by `loaded`, which a waiting file has not set, and tried the file instead: the halted frame stayed.
+    @Test func aDisplayThatComesBackIsReopenedWhileAFileWaitsForAFreeOpen() async throws {
+        let opens = Opens()
+        opens.held.withLock { $0 = ["1.png", "2.png"] }
+        let (loader, layers) = try Self.loader(layers: 2, opens: opens, deadline: .milliseconds(50))
+        loader.maxOpenThreads = 1
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let catalog = LiveCatalog(.screens)
+        catalog.onChange = { [loader] in loader.changed(.screens) }
+        loader.screensCatalog = catalog
+        let displays = [ScreenInputTests.display(1, "uuid-a", "Built-in Retina Display"), ScreenInputTests.display(2, "uuid-b", "DELL U2720Q")]
+        catalog.update(running: LiveCatalog.screens(displays, bound: []))
+        loader.screenFactory = { _ in ScreenInputTests.input(device) }
+        loader.start()
+        defer { loader.stop() }
+        defer { opens.held.withLock { $0 = [] } }
+        layers[0].wanted.store(MediaKey(folder: 0, file: 22).packed, ordering: .relaxed)
+        loader.wake.signal()
+        #expect(await waitUntil { Self.take(layers[0]) == MediaKey(folder: 0, file: 22) })
+        Self.select(layers[1], 2, loader)
+        #expect(await waitUntil { opens.started.withLock { $0 } == ["2.png"] })
+        catalog.update(running: LiveCatalog.screens(displays, bound: ["uuid-b"]))
+        #expect(await waitUntil { layers[0].mediaStatus.withLock { $0.error } == "not running" })
+        Self.select(layers[0], 1, loader)
+        #expect(await waitUntil { layers[0].mediaStatus.withLock { $0.error } == "1/1 1.png is waiting: earlier files are not answering" })
+        catalog.update(running: LiveCatalog.screens(displays, bound: []))
+        #expect(await waitUntil { Self.take(layers[0]) == MediaKey(folder: 0, file: 22) }, "the display did not come back")
+        #expect(layers[0].mediaStatus.withLock { $0.name == "Display: DELL U2720Q" && $0.error == "1/1 1.png is waiting: earlier files are not answering" })
+        #expect(opens.started.withLock { $0 } == ["2.png"], "the waiting file started an open")
+    }
+
+    /// Review of B366: a layer that goes back to a selection given up before ("is not answering", its open still stuck)
+    /// after another selection waited for a free open says again that it has not come. The first version cleared the text:
+    /// the row looked fine while the layer still wanted a file that did not come.
+    @Test func goingBackToAGivenUpSelectionAfterAWaitKeepsItsText() async throws {
+        let opens = Opens()
+        let (loader, layers) = try Self.loader(layers: 2, opens: opens, deadline: .milliseconds(50))
+        loader.maxOpenThreads = 2
+        loader.start()
+        defer { loader.stop() }
+        defer { opens.held.withLock { $0 = [] } }
+        Self.select(layers[0], 3, loader)
+        #expect(await waitUntil { Self.take(layers[0]) == MediaKey(folder: 1, file: 3) })
+        opens.held.withLock { $0 = ["1.png", "2.png"] }
+        Self.select(layers[1], 2, loader)
+        Self.select(layers[0], 1, loader)
+        let given = "1/1 1.png is not answering: the volume is slow or gone"
+        #expect(await waitUntil { layers[0].mediaStatus.withLock { $0.error } == given })
+        Self.select(layers[0], 4, loader)
+        #expect(await waitUntil { layers[0].mediaStatus.withLock { $0.error } == "1/4 4.png is waiting: earlier files are not answering" })
+        Self.select(layers[0], 1, loader)
+        try await Task.sleep(for: .milliseconds(200))  // nothing to wait for: two loader passes
+        #expect(layers[0].mediaStatus.withLock { $0.file == 3 && $0.error == given }, "the text of the selection that has not come was cleared")
+        opens.held.withLock { $0 = [] }
+        #expect(await waitUntil { Self.take(layers[0]) == MediaKey(folder: 1, file: 1) })
+    }
+
+    /// A display's own "not running" comes back when the layer leaves a selection that did not come (an answer that
+    /// arrives after a newer selection): before B380 leaving it set the error to nil.
+    @Test func leavingASelectionThatHasNotComeBringsBackThePicturesOwnError() async throws {
+        let opens = Opens()
+        opens.held.withLock { $0 = ["1.png", "2.png"] }
+        let (loader, layers) = try Self.loader(layers: 1, opens: opens, deadline: .milliseconds(300))
+        loader.maxOpenThreads = 1
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let catalog = LiveCatalog(.screens)
+        catalog.onChange = { [loader] in loader.changed(.screens) }
+        loader.screensCatalog = catalog
+        let displays = [ScreenInputTests.display(1, "uuid-a", "Built-in Retina Display"), ScreenInputTests.display(2, "uuid-b", "DELL U2720Q")]
+        catalog.update(running: LiveCatalog.screens(displays, bound: []))
+        loader.screenFactory = { _ in ScreenInputTests.input(device) }
+        loader.start()
+        defer { loader.stop() }
+        defer { opens.held.withLock { $0 = [] } }
+        layers[0].wanted.store(MediaKey(folder: 0, file: 22).packed, ordering: .relaxed)
+        loader.wake.signal()
+        #expect(await waitUntil { Self.take(layers[0]) == MediaKey(folder: 0, file: 22) })
+        Self.select(layers[0], 1, loader)
+        #expect(await waitUntil { layers[0].mediaStatus.withLock { $0.error?.contains("1.png is not answering") == true } })
+        catalog.update(running: LiveCatalog.screens(displays, bound: ["uuid-b"]))
+        Self.select(layers[0], 2, loader)  // waits: the one open thread is 1.png's
+        opens.held.withLock { _ = $0.remove("1.png") }  // 1.png answers after the newer selection: dropped
+        #expect(await waitUntil { layers[0].mediaStatus.withLock { $0.name == "Display: DELL U2720Q" && $0.error == "not running" } })
     }
 
     /// B380: the shown clip's own decode errors (B342) neither replace nor clear the text of a selection that has not
