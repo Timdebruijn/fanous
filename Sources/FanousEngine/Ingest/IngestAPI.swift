@@ -81,10 +81,29 @@ public final class IngestAPI: @unchecked Sendable {
             return .text(200, "cancelled")
         case ("POST", let p) where p.hasSuffix("/remove"):
             guard let id = UUID(uuidString: String(p.dropFirst("/api/ingest/".count).dropLast("/remove".count))) else { return .text(404, "no such job") }
+            let job = queue.jobs.first { $0.id == id }
             queue.remove(id: id)
+            if let job { removeUploadCopy(of: job) }
             return .text(200, "removed")
         default:
             return .text(404, "not found")
+        }
+    }
+
+    /// B215: a removed upload job takes its copy in `_incoming` with it (a failed or cancelled one kept it, and a done one
+    /// the engine stopped in before it was deleted). Only a copy in `_incoming` that the job was to delete: a source the
+    /// user named (`POST /api/ingest`) lies elsewhere and stays, and so does a copy another listed job still holds.
+    private func removeUploadCopy(of job: IngestJob) {
+        let source = job.source.resolvingSymlinksInPath()
+        guard job.deleteSource, source.deletingLastPathComponent().path == library.incomingDirectory.resolvingSymlinksInPath().path,
+            !queue.jobs.contains(where: { $0.id == job.id || $0.source.resolvingSymlinksInPath().path == source.path }),
+            FileManager.default.fileExists(atPath: source.path)
+        else { return }
+        do {
+            try FileManager.default.removeItem(at: source)
+            logger.info("removed the upload's copy with its ingest job", metadata: ["file": "\(source.lastPathComponent)"])
+        } catch {
+            logger.warning("cannot remove the upload's copy", metadata: ["file": "\(source.lastPathComponent)", "error": "\(error)"])
         }
     }
 

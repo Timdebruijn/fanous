@@ -100,7 +100,38 @@ import Testing
         #expect(incoming().isEmpty)
     }
 
-    /// Two parallel uploads with the same name: each gets its own file the moment it asks, so B's refusal (a hold → 409)
+    /// B215: **Remove** on a failed upload job deletes the upload's own copy in `_incoming` (before, it stayed there,
+    /// listed nowhere). A failed job whose source the user named (`POST /api/ingest`, here without keeping the original)
+    /// keeps its source on Remove: the original survives every failure.
+    @Test func removingAFailedUploadJobDeletesItsCopy() async throws {
+        let root = try tempDir("ingest-remove")
+        let library = LibraryIndex(root: root, cacheDirectory: root.appending(path: "cache"), logger: testLogger)
+        let queue = IngestQueue(persistenceURL: root.appending(path: "queue.json"), logger: testLogger)
+        queue.start()
+        defer { queue.stop() }
+        let api = IngestAPI(library: { library }, queue: queue, encoder: JSONEncoder(), logger: testLogger)
+        let own = root.appending(path: "own.webm")
+        try Data(count: 4096).write(to: own)
+        var job = try Self.post("/api/ingest")
+        job.body = Array(#"{"source": "\#(own.path)", "folder": 2, "keepOriginal": false}"#.utf8)
+        #expect(api.handle(job, uploadedFile: nil).status == 202)
+        #expect(api.handle(try Self.put("/api/upload/1/junk.webm", body: Array(repeating: 7, count: 4096)), uploadedFile: nil).status == 202)
+        let copy = library.incomingDirectory.appending(path: "junk.webm")
+        #expect(await waitUntil(.seconds(60)) { queue.jobs.count == 2 && queue.jobs.allSatisfy { if case .failed = $0.state { true } else { false } } }, "\(queue.jobs.map(\.state))")
+        for failed in queue.jobs {
+            let remove = try Self.post("/api/ingest/\(failed.id.uuidString)/remove")
+            #expect(api.handle(remove, uploadedFile: nil).status == 200)
+        }
+        #expect(queue.jobs.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: copy.path), "the failed upload's copy stayed in _incoming")
+        #expect(FileManager.default.fileExists(atPath: own.path), "Remove deleted a source the user named")
+    }
+
+    static func post(_ path: String) throws -> HTTPRequest {
+        try #require(try HTTPRequest.parse(Array("POST \(path) HTTP/1.1\r\nHost: x\r\n\r\n".utf8))).request
+    }
+
+    /// Two parallel uploads with the same name:    /// Two parallel uploads with the same name: each gets its own file the moment it asks, so B's refusal (a hold → 409)
     /// removes only B's file, never the one A claimed and is still writing (B155).
     @Test func parallelUploadsWithOneNameGetTheirOwnFiles() throws {
         let (api, _) = try Self.api()
