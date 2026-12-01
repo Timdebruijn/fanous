@@ -5325,6 +5325,14 @@ FanousSync v1
   triple-buffered packet slot at the end of its CPU work (no allocation, no
   socket on the compositor thread); a sender thread wakes on a semaphore
   and sends the newest slot. Same pattern as the parameter triple buffer.
+  The slot carries the tick's time; the sender moves each position on by
+  `rate × (send time − tick time)` and sends its own time as `sendTime`
+  (B425), so a slave aging the entry from its arrival is not behind by the
+  tick's CPU work and the thread's wake. Measured on one Mac (60 Hz, one
+  master layer, a loaded Mac): tick start to slot 0.11–0.13 ms at the median
+  (max 4–13 ms), slot to `sendto` 0.02–0.04 ms; the slave's position against
+  the master's clock at the same target went from −0.27 to −0.29 ms at the
+  median to −0.13 to −0.14 ms, what is left being the loopback delivery.
   The socket is non-blocking (B123): a full send buffer drops the packet and
   counts it (`packetsDropped` in `live.sync` and `/metrics`).
 - **Receiver:** one socket bound to `0.0.0.0:port` with `SO_REUSEPORT`
