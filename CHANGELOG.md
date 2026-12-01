@@ -15,6 +15,10 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Docs: DESIGN §4.2 describes the decoder request, the frame selection and the ring depth as the code has them (B374) (PR #572)
 - Docs: the release checklist pins the readiness probes to the macOS release the notes name (B38) (PR #573)
 - Tests: the AVAssetReader frame reads of the ingest tests run off the cooperative pool (B157) (PR #583)
+- Engine: a timecode settings change applied during or after the engine stop no longer starts an LTC or MTC input that
+  nothing stops (B360) (PR #577)
+- Engine: a HAP frame encoded larger than its track (HAP, HAP Alpha-only) is refused with the decoder error instead of
+  drawn sheared or cropped (B362) (PR #576)
 - Engine: a render thread that did not stop within 1 s and the driver started after it no longer run the compositor tick at the same time: the new driver's ticks are skipped while the old thread is inside one, a late tick of a stopped display driver no longer steps every clock back about 1 s, and `/metrics` counts both as `overlappingTicks` and `staleTargets` (B276) (PR #582)
 - Engine: each command buffer in flight has its own uniform set, so a headless or offscreen tick under GPU load no longer draws with a later tick's uniforms (B314) (PR #537)
 - Tests: the B405 test in `StaleFrameTests` marks the closures its tick thread calls `@Sendable`, which removes three compiler warnings on Swift 6.4 (PR #569)
@@ -22,6 +26,11 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Tests: an empty password or an empty salt reaches PBKDF2 without a trap and is refused at login; the B330 suspicion is cleared (PR #566)
 - Engine: a thumbnail is written to a temporary file and renamed into place, so a crash or a full disk part way leaves
   no truncated JPEG that the Media and Layers screens and CITP would serve (PR #568)
+- Engine: a display driver whose `nextDrawable()` times out now ticks the compositor without a drawable instead of skipping the tick, counts it
+  in `/metrics` `drawablesMissed` and logs the first miss of each run, every 60th miss in it and the drawables' return, so the other outputs,
+  previews and sync get a tick about once a second instead of none; the 1 s wait stays (own clock: ADR-0006) (B275) (PR #567)
+- Engine: the show-mode readiness timer is swapped under a lock, so a show-mode change on the control queue and the
+  engine stop no longer race on it (B357) (PR #574)
 - Engine: two closures in the audio mixer no longer use `$0` inside a `defer`, which Swift 6.3 on the CI runner does not
   compile (main's CI could not build since PR #528; Swift 6.4 accepts it) (PR #561)
 - Engine: a library file being written settles only 2 s after the listing it is compared with, not at a second scan right after the first; a test baseline race on the hosted VM fixed with it (B430 follow-up) (PR #562)
