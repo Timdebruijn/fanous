@@ -46,7 +46,7 @@ public final class Compositor: @unchecked Sendable {
         set { outputSetLock.withLock { $0 = newValue } }
     }
     private let outputSetLock = Mutex<OutputSet?>(nil)
-    /// Engine only: with nothing consuming the canvas (no drawable, preview, Syphon client or CITP stream) a tick
+    /// Engine only: with nothing consuming the canvas (no drawable, secondary display, preview, Syphon client or CITP stream) a tick
     /// still runs hand-off, clocks, audio and decoder requests, but encodes no GPU work. Off by default (tests read back).
     nonisolated(unsafe) public var skipsIdleWork = false
     /// True while a browser preview or CITP console wants canvas frames.
