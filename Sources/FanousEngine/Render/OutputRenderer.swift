@@ -7,6 +7,7 @@ import Foundation
 import FanousCore
 import Logging
 import Metal
+import QuartzCore
 import simd
 import Synchronization
 
@@ -107,6 +108,9 @@ public final class OutputPlan: @unchecked Sendable {
     /// Freeze is engaged but a canvas it samples has no hold (no spare and no hold to share, B315): its slices draw black,
     /// never live, and the hold is tried again every frame. Same thread as `held`.
     nonisolated(unsafe) var missed = false
+    /// Freeze is engaged but a canvas's copy, made by another thread this frame, is not on the queue yet (B315): it draws
+    /// live this frame and is held from the next. Same thread as `held`.
+    nonisolated(unsafe) var pending = false
 
     init(
         id: Int, index: Int, region: MTLRegion, intensity: Float, testPattern: TestPattern, color: SIMD4<Float>, blendMap: MTLTexture?, warpField: MTLTexture?,
@@ -153,30 +157,66 @@ public final class OutputSet: @unchecked Sendable {
 }
 
 /// Freeze's canvas copies, made off the render threads (B315): one spare per canvas, made with the canvases and again by
-/// the media loader after a freeze took it, so engaging Freeze allocates no texture on a render thread and cannot fail
-/// open. A freeze takes the spare and blits the canvas into it; freezes on the same command buffer share that copy; a
-/// freeze that finds no spare shares the canvas's newest hold, once its copy is ordered on the queue. When the last plan
-/// holding the newest copy lets go, it becomes the spare again. Memory: one canvas-sized texture per canvas besides the
-/// holds in use (rgba16Float: 16.6 MB at 1920 × 1080, 66.4 MB at 3840 × 2160).
+/// the media loader after a freeze took it, so engaging Freeze makes no texture on a render thread and cannot fail open.
+/// A freeze takes the spare and blits the canvas into it; freezes on the same command buffer share that copy; a freeze
+/// that finds no spare shares the canvas's newest hold while it is fresh (its copy still in flight, or made within
+/// `shareWindow`), waits a frame (live) while that copy's command buffer is not yet committed, and else has nothing (its
+/// slices draw black). A released newest copy becomes the spare when the slot has none, else it is parked in `retired`
+/// for the loader to drop, so its last release is not on a render thread. With the loader running, the spare is back
+/// within milliseconds of a take: each engage costs one canvas-sized texture made on the loader thread. Memory: one
+/// canvas-sized texture per canvas besides the holds in use (rgba16Float: 16.6 MB at 1920 × 1080, 66.4 MB at 3840 × 2160).
 public final class FreezePool: @unchecked Sendable {
     struct Slot: @unchecked Sendable {  // textures and command buffers move only under the lock
         let id: Int
         let width: Int
         let height: Int
         var spare: MTLTexture?
-        /// The newest hold, the Master its canvas was drawn with and the command buffer that copies it.
+        /// The newest hold, the Master its canvas was drawn with, the command buffer that copies it and when (host time).
         var newest: MTLTexture?
         var newestMaster: Float = 1
         var newestBuffer: MTLCommandBuffer?
+        var newestTime = 0.0
         /// Plans holding `newest` (counted holds only, `OutputPlan.pooled`).
         var holders = 0
+        /// Released copies the loader drops on its next pass (room for four without allocating on a render thread).
+        var retired: [MTLTexture]
+
+        init(id: Int, width: Int, height: Int, spare: MTLTexture?) {
+            (self.id, self.width, self.height, self.spare) = (id, width, height, spare)
+            retired = []
+            retired.reserveCapacity(4)
+        }
     }
-    // ponytail: a blocking lock, taken by render threads only when Freeze engages or ends, never per frame; its critical
-    // sections move references (the loader allocates outside it)
+    /// What a freeze engaging now gets for one canvas.
+    enum Taken {
+        case hold(Hold)
+        /// Another thread's copy is not on the queue yet: draw live this frame and ask again next frame.
+        case pending
+        /// Nothing to hold: the canvas draws black.
+        case none
+    }
+    struct Hold: @unchecked Sendable {
+        let texture: MTLTexture
+        let master: Float
+        /// The caller blits the canvas into `texture` on its command buffer.
+        let copy: Bool
+    }
+    /// A completed newest copy is shared this long after it was made (about the loader's interval, which brings a spare).
+    static let shareWindow = 0.5
+
+    // ponytail: a blocking lock that render threads take when Freeze engages or ends, every frame while a frozen plan has
+    // nothing to hold (`missed`, retried) and in the output preview's tap; its critical sections move references and read
+    // a command buffer's status (the loader allocates outside it)
     let slots = Mutex<[Slot]>([])  // internal: tests empty it (B315)
     private let queue: MTLCommandQueue
     /// Signalled when a spare is taken, so the loader makes the next one at once (the media loader's `wake`).
     nonisolated(unsafe) public var wake: DispatchSemaphore?
+    /// Says on the loader thread, at most every 10 s, that frozen outputs drew black for lack of a copy.
+    nonisolated(unsafe) public var logger: Logger?
+    /// Frames a frozen plan drew black because there was nothing to hold (`/metrics` `freezeMisses`).
+    public let misses = Atomic<Int>(0)
+    private var missesLogged = 0  // the loader's (`refill`)
+    private var missLoggedAt = -Double.infinity
 
     init(queue: MTLCommandQueue) { self.queue = queue }
 
@@ -191,9 +231,24 @@ public final class FreezePool: @unchecked Sendable {
         _ = slots.withLock { s in defer { s = made }; return s }  // the old slots are released after the unlock
     }
 
-    /// Media loader: a spare for every canvas without one. Allocates outside the lock.
-    public func refill() {
-        let wanted = slots.withLock { $0.filter { $0.spare == nil }.map { ($0.id, $0.width, $0.height) } }
+    /// Media loader, every pass: drops the retired copies, makes a spare for every canvas without one (outside the
+    /// lock), and logs frozen outputs that drew black.
+    public func refill(now: Double = CACurrentMediaTime()) {
+        let missed = misses.load(ordering: .relaxed)
+        if missed != missesLogged, now - missLoggedAt >= 10 {
+            logger?.warning("Freeze had no copy to hold: frozen outputs drew black", metadata: ["frames": "\(missed - missesLogged)"])
+            (missesLogged, missLoggedAt) = (missed, now)
+        }
+        guard slots.withLock({ $0.contains { $0.spare == nil || !$0.retired.isEmpty } }) else { return }
+        var dropped: [MTLTexture] = []
+        let wanted = slots.withLock { s -> [(Int, Int, Int)] in
+            for i in s.indices where !s[i].retired.isEmpty {
+                dropped += s[i].retired
+                s[i].retired.removeAll(keepingCapacity: true)
+            }
+            return s.filter { $0.spare == nil }.map { ($0.id, $0.width, $0.height) }
+        }
+        dropped.removeAll()  // released here, on the loader thread
         for (id, width, height) in wanted {
             guard let copy = Self.makeCopy(queue, width, height) else { continue }
             slots.withLock { s in
@@ -202,48 +257,48 @@ public final class FreezePool: @unchecked Sendable {
         }
     }
 
-    /// A render thread engaging Freeze on `buffer` for canvas `id` (of `width` × `height`, drawn at `master`): the copy to
-    /// hold and the Master it carries, `copy` true when the caller must blit the canvas into it on `buffer`; nil when
-    /// there is no spare and no hold to share (the plan then draws black, never live). Allocates nothing.
-    func hold(_ id: Int, width: Int, height: Int, master: Float, buffer: MTLCommandBuffer) -> Hold? {
+    /// A render thread engaging Freeze on `buffer` for canvas `id` (of `width` × `height`, drawn at `master`). Allocates
+    /// nothing.
+    func hold(_ id: Int, width: Int, height: Int, master: Float, buffer: MTLCommandBuffer, now: Double = CACurrentMediaTime()) -> Taken {
         nonisolated(unsafe) let buffer = buffer
-        let taken: Hold? = slots.withLock { s in
-            guard let i = s.firstIndex(where: { $0.id == id && $0.width == width && $0.height == height }) else { return nil }
+        let taken: Taken = slots.withLock { s in
+            guard let i = s.firstIndex(where: { $0.id == id && $0.width == width && $0.height == height }) else { return .none }
             if let newest = s[i].newest, s[i].newestBuffer === buffer {  // the same tick: one copy
                 s[i].holders += 1
-                return Hold(texture: newest, master: s[i].newestMaster, copy: false)
+                return .hold(Hold(texture: newest, master: s[i].newestMaster, copy: false))
             }
             if let spare = s[i].spare {
                 s[i].spare = nil
-                (s[i].newest, s[i].newestMaster, s[i].newestBuffer, s[i].holders) = (spare, master, buffer, 1)
-                return Hold(texture: spare, master: master, copy: true)
+                (s[i].newest, s[i].newestMaster, s[i].newestBuffer, s[i].newestTime, s[i].holders) = (spare, master, buffer, now, 1)
+                return .hold(Hold(texture: spare, master: master, copy: true))
             }
-            // another command buffer's copy, shared once that buffer has its place on the queue (committed): ours runs after it
-            if let newest = s[i].newest, (s[i].newestBuffer?.status.rawValue ?? MTLCommandBufferStatus.completed.rawValue) >= MTLCommandBufferStatus.enqueued.rawValue {
-                s[i].holders += 1
-                return Hold(texture: newest, master: s[i].newestMaster, copy: false)
+            guard let newest = s[i].newest, let copying = s[i].newestBuffer else { return .none }
+            switch copying.status {
+            case .notEnqueued:
+                return .pending  // another thread's tick has not committed its copy yet: ours could run before it
+            case .enqueued, .committed, .scheduled:
+                break  // on the queue before ours: share
+            case .completed where now - s[i].newestTime < Self.shareWindow:
+                break
+            default:
+                return .none  // an old copy (a stranded newest, or Metal refusing spares) or a failed one: black, not stale
             }
-            return nil
+            s[i].holders += 1
+            return .hold(Hold(texture: newest, master: s[i].newestMaster, copy: false))
         }
-        if taken?.copy == true { wake?.signal() }
+        if case .hold(let h) = taken, h.copy { wake?.signal() }
         return taken
     }
 
-    struct Hold: @unchecked Sendable {
-        let texture: MTLTexture
-        let master: Float
-        let copy: Bool
-    }
-
-    /// A plan that took `texture` through `hold` lets go of it: the last holder of the newest copy makes it the spare
-    /// again (when the slot has none). An older copy is only dropped by its holders.
+    /// A plan that took `texture` through `hold` lets go of it: the last holder of the newest copy makes it the spare (when
+    /// the slot has none) or parks it for the loader. An older copy is only dropped by its holders.
     func release(_ id: Int, _ texture: MTLTexture) {
         nonisolated(unsafe) let texture = texture
         slots.withLock { s in
             guard let i = s.firstIndex(where: { $0.id == id }), s[i].newest === texture else { return }
             s[i].holders -= 1
             guard s[i].holders <= 0 else { return }
-            if s[i].spare == nil, texture.width == s[i].width, texture.height == s[i].height { s[i].spare = texture }
+            if s[i].spare == nil, texture.width == s[i].width, texture.height == s[i].height { s[i].spare = texture } else { s[i].retired.append(texture) }
             (s[i].newest, s[i].newestBuffer, s[i].holders) = (nil, nil, 0)
         }
     }
@@ -540,35 +595,48 @@ enum OutputPass {
         defer { blit?.endEncoding() }
         for plan in set.plans {
             guard fixture(for: plan, in: outputs).control == .freeze else {
-                if !plan.held.isEmpty || plan.missed { release(plan, to: pool) }
+                if !plan.held.isEmpty || plan.missed || plan.pending { release(plan, to: pool) }
                 continue
             }
-            guard plan.held.isEmpty || plan.missed, master > 0 else { continue }
-            plan.missed = false
+            guard plan.held.isEmpty || plan.missed || plan.pending, master > 0 else { continue }
+            (plan.missed, plan.pending) = (false, false)
             for id in plan.canvases where plan.held[id] == nil {
                 guard let source = canvas(id) else { continue }  // not rendering: its slices are black anyway
                 guard let pool else {
                     plan.missed = true
                     continue
                 }
-                if blit == nil { blit = buffer.makeBlitCommandEncoder() }
-                guard let encoder = blit, let taken = pool.hold(id, width: source.width, height: source.height, master: master, buffer: buffer) else {
+                switch pool.hold(id, width: source.width, height: source.height, master: master, buffer: buffer) {
+                case .pending:
+                    plan.pending = true  // live this frame, held from the next: as a secondary display engages anyway
+                case .none:
                     plan.missed = true
-                    continue
+                case .hold(let taken):
+                    if taken.copy {
+                        if blit == nil { blit = buffer.makeBlitCommandEncoder() }
+                        guard let encoder = blit else {
+                            pool.release(id, taken.texture)
+                            plan.missed = true
+                            continue
+                        }
+                        encoder.copy(from: source, to: taken.texture)
+                    }
+                    plan.held[id] = taken.texture
+                    plan.pooled = true
+                    plan.heldMaster = taken.master  // ponytail: one Master per plan; a plan over two canvases held at different moments keeps the last one's
                 }
-                if taken.copy { encoder.copy(from: source, to: taken.texture) }
-                plan.held[id] = taken.texture
-                plan.pooled = true
-                plan.heldMaster = taken.master  // ponytail: one Master per plan; a plan over two canvases held at different moments keeps the last one's
             }
+            if plan.missed { pool?.misses.wrappingAdd(1, ordering: .relaxed) }
         }
     }
 
-    /// Freeze ends: the plan's pooled holds go back to the pool (the last holder of a canvas's newest copy makes it the spare).
+    /// Freeze ends: the plan's pooled holds go back to the pool (the last holder of a canvas's newest copy makes it the
+    /// spare or parks it for the loader). `removeAll(keepingCapacity:)` keeps the storage for the next engage; after an
+    /// `adopt` the storage is shared with the replaced plan and this copies it once (an allocation at Freeze end, accepted).
     private static func release(_ plan: OutputPlan, to pool: FreezePool?) {
         if plan.pooled, let pool { for (id, texture) in plan.held { pool.release(id, texture) } }
         plan.held.removeAll(keepingCapacity: true)
-        (plan.pooled, plan.missed) = (false, false)
+        (plan.pooled, plan.missed, plan.pending) = (false, false, false)
     }
 
     /// An edit recompiles the plans while Freeze is engaged (B111): once, on the thread that renders `set`, each frozen
@@ -588,7 +656,7 @@ enum OutputPass {
                     return old.held[id].map { $0.width == live.width && $0.height == live.height } ?? false
                 })
             else { continue }
-            (plan.held, plan.heldMaster, plan.pooled, plan.missed) = (old.held, old.heldMaster, old.pooled, false)  // the pool's counts move with the holds
+            (plan.held, plan.heldMaster, plan.pooled, plan.missed, plan.pending) = (old.held, old.heldMaster, old.pooled, false, false)  // the pool's counts move with the holds
         }
     }
 

@@ -224,11 +224,14 @@ public final class PreviewStreamer: @unchecked Sendable {
             if let shown = live?.plans.first(where: { $0.id == plan.id }) {
                 // on the clock-master display: the frame its projector holds, no copy. The tick holds before it taps
                 // (B110), so on the engage tick this is the copy blitted earlier on the same command buffer
-                (plan.held, plan.heldMaster, plan.pooled, plan.missed) = (shown.held, shown.heldMaster, false, shown.missed)
+                (plan.held, plan.heldMaster, plan.pooled, plan.missed, plan.pending) = (shown.held, shown.heldMaster, false, shown.missed, shown.pending)
                 set.previous.withLock { $0 = nil }  // the live plan carries the hold across a recompile (B111)
             } else {
                 // a secondary display holds on its own thread, an unbound output nowhere: a copy of its own, from the
                 // first preview frame after Freeze engaged
+                // holds copied from the live plan while this output was on the clock-master display are not this plan's
+                // to give back: drop them and hold its own (B315)
+                if !plan.pooled, !plan.held.isEmpty { (plan.held, plan.missed, plan.pending) = ([:], false, false) }
                 let snapshot = parameters.current()
                 OutputPass.holdFrozen(
                     set, canvas: { $0 == canvasID ? canvas : canvases?($0) }, outputs: snapshot.outputs,

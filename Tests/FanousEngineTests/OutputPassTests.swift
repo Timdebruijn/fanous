@@ -858,6 +858,8 @@ struct OutputPassTests {
         #expect(rig.tick(.freeze, master: 1, layer: 0) == 200, "the canvas went dark")
         let secondary = OutputSet(plans: [try rig.compile(OutputConfig(id: 1))])
         #expect(try rig.present(secondary) == 200, "no spare: the newest hold, not the dark live canvas")
+        let projector = try #require(rig.compositor.outputSet?.plans.first?.held[1])
+        #expect(secondary.plans[0].held[1] === projector, "the projector's copy, shared")
         // nothing to hold: no spare and no hold to share
         let fresh = try Rig(OutputConfig(id: 1), value: 200)
         fresh.compositor.freezePool.slots.withLock { for i in $0.indices { $0[i].spare = nil } }
@@ -866,6 +868,44 @@ struct OutputPassTests {
         fresh.compositor.freezePool.refill()  // the loader's pass
         #expect(fresh.tick(.freeze, master: 1, layer: 1) == 200, "a spare came: it holds")
         #expect(fresh.tick(.freeze, master: 1, layer: 0) == 200, "held while the canvas goes dark")
+    }
+
+    /// B315 review: another thread took the spare this frame and has not committed its copy yet (a Freeze all over the
+    /// clock-master and a secondary display). The secondary must not share a copy that may run after its own draw, nor go
+    /// black: it stays live for that frame and holds the copy from the next. Before, it drew one black frame.
+    @Test func aFreezeWhoseCopyIsNotOnTheQueueYetStaysLiveOneFrame() throws {
+        let rig = try Rig(nil, value: 200)
+        _ = rig.tick(.normal, master: 1, layer: 0.5)  // the canvas the other thread copies: 100
+        let pool = rig.compositor.freezePool
+        let other = try #require(rig.context.queue.makeCommandBuffer())
+        guard case .hold(let taken) = pool.hold(1, width: Self.width, height: Self.height, master: 1, buffer: other) else {
+            Issue.record("the spare")
+            return
+        }
+        let blit = try #require(other.makeBlitCommandEncoder())
+        blit.copy(from: rig.compositor.latestCanvas, to: taken.texture)
+        blit.endEncoding()
+        _ = rig.tick(.normal, master: 1, layer: 1)  // the canvas moves on to 200
+        rig.write(.freeze, master: 1, layer: 1)
+        let secondary = OutputSet(plans: [try rig.compile(OutputConfig(id: 1))])
+        #expect(try rig.present(secondary) == 200, "the other copy is not on the queue: live this frame, not black")
+        #expect(secondary.plans[0].pending && secondary.plans[0].held.isEmpty)
+        other.commit()
+        other.waitUntilCompleted()
+        #expect(Self.near(try rig.present(secondary), 100), "committed: the other thread's copy from the next frame")
+        #expect(secondary.plans[0].held[1] === taken.texture)
+    }
+
+    /// B315 review: a copy shared without a spare must be fresh: one made long ago (Metal refusing spares, or a stranded
+    /// newest) is not shared, the output draws black and the miss is counted.
+    @Test func anOldCopyIsNotSharedAndTheMissIsCounted() throws {
+        let rig = try Rig(OutputConfig(id: 1), value: 200)
+        #expect(rig.tick(.freeze, master: 1, layer: 1) == 200, "the projector holds, taking the spare")
+        rig.compositor.freezePool.slots.withLock { $0[0].newestTime -= 1800 }  // that copy was made half an hour ago
+        let secondary = OutputSet(plans: [try rig.compile(OutputConfig(id: 1))])
+        let misses = rig.compositor.freezePool.misses.load(ordering: .relaxed)
+        #expect(try rig.present(secondary) <= 1, "no spare and no fresh copy: black, not a half-hour-old picture")
+        #expect(secondary.plans[0].missed && rig.compositor.freezePool.misses.load(ordering: .relaxed) == misses + 1)
     }
 
     /// A content slice's canvas factor: 1 live (the canvas carries the Master), the Master since for a held canvas.

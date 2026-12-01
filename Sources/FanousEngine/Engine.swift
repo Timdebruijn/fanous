@@ -723,6 +723,8 @@ public final class Engine: @unchecked Sendable {
                 // ticks that blocked on the GPU with the ring of 8 committed buffers full, since start (B105)
                 if let render = self.render {
                     m["completionWaits"] = .number(Double(render.compositor.completionWaits.load(ordering: .relaxed)))
+                    // frames a frozen output drew black for lack of a copy to hold, since start (B315)
+                    m["freezeMisses"] = .number(Double(render.compositor.freezePool.misses.load(ordering: .relaxed)))
                     m["gpuErrors"] = .number(Double(render.compositor.gpuErrors.load(ordering: .relaxed)))  // the compositor's tick buffers that ended in error, booked a few ticks late (B99)
                 }
                 if let audio = self.render?.mixer?.statistics {

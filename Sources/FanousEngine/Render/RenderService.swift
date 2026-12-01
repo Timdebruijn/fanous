@@ -109,6 +109,7 @@ public final class RenderService {
         compositor.loaderWake = loader.wake
         loader.freezePool = compositor.freezePool
         compositor.freezePool.wake = loader.wake
+        compositor.freezePool.logger = logger
         let device = context.device
         // generators are made at the canvas size of the moment (it changes with canvas.set, B31)
         loader.generatorFactory = { [compositor] file in
