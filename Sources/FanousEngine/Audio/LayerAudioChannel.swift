@@ -72,6 +72,9 @@ public final class LayerAudioChannel: @unchecked Sendable {
     public static let resyncThresholdFrames = 4800
 
     private static let rate = Double(sampleRate)
+    /// 5 ms: a heard time this far from where the last pull's buffer ended is a step (IO cycles missed under load, a
+    /// rebuilt output device), not jitter; the pull lands on the clock (B445 review).
+    static let heardStepNanos: Int64 = 5_000_000
 
     private let storage: UnsafeMutablePointer<Float>  // capacity frames, interleaved L R
     private let head = Atomic<Int>(0)
@@ -125,6 +128,7 @@ public final class LayerAudioChannel: @unchecked Sendable {
     private var appliedGeneration = 0
     private var alignedGeneration = 0  // the segment whose first pull landed on the clock (B393)
     private var alignNext = true  // the channel was inactive: the next pull lands on the clock (B393)
+    private var nextHeard: UInt64 = 0  // where the last pull's buffer ends in heard time; 0: none yet
     private var correcting = 0  // -1: playing faster (dropping frames, as a resample since B321), 1: slower (repeating), until the audio is on the clock or the drift changes sign, not only until inside the window (B394)
     private var previousGainL: Float = 0
     private var previousGainR: Float = 0
@@ -420,7 +424,8 @@ public final class LayerAudioChannel: @unchecked Sendable {
     /// Follows the layer clock (`wantedPTS`): beyond ±20 ms it starts consuming more frames than it plays (audio
     /// behind) or fewer (audio ahead), at most 0.5 % of the callback more or fewer, rounded up (`maxCorrectionFrames`), resampled over the whole callback so the
     /// waveform has no jump (B321), and keeps doing so until the audio is on the clock or the drift has changed sign,
-    /// not only until it is inside the window (B394); an underrun starts the same correction for the frames it missed.
+    /// not only until it is inside the window (B394). A step nothing of which is heard lands on the clock at the next
+    /// pull instead: after an underrun, when the heard time does not follow on from the last pull, after `realign()`.
     /// Beyond ±100 ms it stays silent until the producer has
     /// resynced. The first pull of a segment (a start, a retrigger, a seek), and the first after the channel was
     /// inactive (a resume), land on the clock: when the audio is behind it by up to 100 ms they drop straight to it,
@@ -456,6 +461,10 @@ public final class LayerAudioChannel: @unchecked Sendable {
             return
         }
         pullCount.add(1, ordering: .relaxed)
+        if host != .max {  // the mixer's heard time (tests without one skip this)
+            if nextHeard != 0, abs(Int64(bitPattern: host &- nextHeard)) > Self.heardStepNanos { alignNext = true }
+            nextHeard = host &+ UInt64(frames) * 1_000_000_000 / UInt64(Self.sampleRate)
+        }
 
         let volume = max(0, Float(bitPattern: volumeBits.load(ordering: .relaxed)))
         let pan = Self.panGains(Float(bitPattern: panBits.load(ordering: .relaxed)))
@@ -570,7 +579,7 @@ public final class LayerAudioChannel: @unchecked Sendable {
         head.store(h + skip + consumed, ordering: .releasing)
         if written < frames && !reachedEnd.load(ordering: .relaxed) {
             underrunCount.add(1, ordering: .relaxed)
-            correcting = -1  // the frames that were not there are a lag now: nudged out, however short (B394)
+            alignNext = true  // the frames that were not there were never heard: land on the clock at the next pull (B394 nudged them out)
         }
     }
 

@@ -690,8 +690,10 @@ extension LayerAudioChannel {
     }
 
     /// B394: a landing that empties the ring (it held the lag plus less than one callback) underruns for the rest of
-    /// that callback, and the frames that were not there are a lag inside the window from then on: nudged out.
-    @Test func theLagLeftByAnUnderrunIsNudgedOut() {
+    /// that callback, and the frames that were not there are a lag inside the window from then on. Nothing of them was
+    /// heard, so the next pull lands on the clock (B445 review): B394 nudged them out, 2 ms a pull, and at B445's 3
+    /// frames a pull that would have taken 94 pulls.
+    @Test func theLagLeftByAnUnderrunIsDroppedAtTheNextPull() {
         let source = RampSource()
         let channel = LayerAudioChannel()
         channel.setState(wantedPTS: 0, active: true, volume: 1, pan: -1)
@@ -713,20 +715,93 @@ extension LayerAudioChannel {
             return source.read(buffer, n)
         }, seek: { source.seek($0) })
         #expect(between?.buffered == 0 && between?.underruns == 2)  // the drained pull counted the first
-        for k in 1..<96 {
-            let wanted = 2.0 + Double(100 + k * 480) / 48_000
-            channel.setState(wantedPTS: wanted, active: true, volume: 1, pan: -1)
-            channel.fill(source, wanted: wanted)
-            let before = channel.bufferedFrames
-            Self.pull(channel, frames: 480, wanted: wanted)
-            let consumed = before - channel.bufferedFrames
-            #expect(consumed - 480 <= 3, "pull \(k) consumed \(consumed)")
-        }
-        #expect(channel.statistics.corrections == 94)  // 280 frames: 93 of 3, then 1
+        var wanted = 2.0 + Double(100 + 480) / 48_000
+        channel.setState(wantedPTS: wanted, active: true, volume: 1, pan: -1)
+        channel.fill(source, wanted: wanted)
+        var before = channel.bufferedFrames
+        let landed = Self.pull(channel, frames: 480, wanted: wanted)
+        #expect(before - channel.bufferedFrames == 480 + 280, "the 280 frames missed are skipped, not heard")
+        #expect(landed.left[0] == Float(96_000 + 580))  // the clock's frame
         channel.resetPeakDrift()
-        Self.pull(channel, frames: 480, wanted: 2.0 + Double(100 + 96 * 480) / 48_000)
+        wanted += 480.0 / 48_000
+        before = channel.bufferedFrames
+        Self.pull(channel, frames: 480, wanted: wanted)
+        #expect(before - channel.bufferedFrames == 480)
         #expect(channel.statistics.maxDriftMillis < 0.1)
-        #expect(channel.statistics.corrections == 94)
+        #expect(channel.statistics.corrections == 0)
+    }
+
+    /// B445 review: a step in the heard time while a layer plays (IO cycles missed under load, a rebuilt device) is
+    /// never heard, so the next pull lands on the clock. With only the 3-frame correction a 40 ms step took 6.2 s and
+    /// 90 ms 14.2 s (0.19 s and 0.44 s at the old 96 frames).
+    @Test(arguments: [40, 90, -40]) func aStepInTheHeardTimeLandsAtTheNextPull(stepMillis: Int) {
+        let source = RampSource()
+        let channel = LayerAudioChannel()
+        let t: UInt64 = 10_000_000_000
+        var host = t
+        func pull() -> [Float] {
+            let wanted = 1 + Double(host - t) / 1e9  // the layer clock runs with the heard time
+            channel.setState(wantedPTS: wanted, active: true, volume: 1, pan: 0)
+            channel.fill(source, wanted: wanted)
+            var left = [Float](repeating: 0, count: 480), right = [Float](repeating: 0, count: 480)
+            left.withUnsafeMutableBufferPointer { l in
+                right.withUnsafeMutableBufferPointer { r in channel.pull(into: l.baseAddress!, right: r.baseAddress!, frames: 480, wantedPTS: wanted, atHostNanos: host) }
+            }
+            host += 10_000_000
+            return left
+        }
+        for _ in 0..<20 { _ = pull() }
+        host = UInt64(Int64(host) + Int64(stepMillis) * 1_000_000)
+        if stepMillis > 0 {
+            let first = pull()
+            #expect(first[0] == Float(48_000 + 20 * 480 + stepMillis * 48), "on the clock at once: \(first[0])")
+        } else {  // heard earlier: what the clock reads then was played already, so the pulls wait silent for it
+            var silent = 0
+            while pull().allSatisfy({ $0 == 0 }) && silent < 50 { silent += 1 }
+            #expect(silent == -stepMillis / 10, "\(silent) silent pulls")
+        }
+        channel.resetPeakDrift()
+        for _ in 0..<5 { _ = pull() }
+        #expect(channel.statistics.maxDriftMillis < 0.1 && channel.statistics.corrections == 0 && channel.statistics.underruns == 0)
+    }
+
+    /// B445 review: `realign()` (an offset change, a device rebuild) lands the next pull on the clock, also for a step
+    /// inside the ±20 ms window, which would otherwise stay.
+    @Test func realignLandsTheNextPullOnTheClock() {
+        let source = RampSource()
+        let channel = LayerAudioChannel()
+        channel.setState(wantedPTS: 1, active: true, volume: 1, pan: 0)
+        channel.fill(source, wanted: 1)
+        Self.pull(channel, frames: 480, wanted: 1)
+        Self.pull(channel, frames: 480, wanted: 1.010)
+        var out = Self.pull(channel, frames: 480, wanted: 1.020 + 0.015)  // the heard time moved 15 ms: inside the window
+        #expect(out.left[0] == 48_960)  // not corrected
+        channel.realign()
+        out = Self.pull(channel, frames: 480, wanted: 1.030 + 0.015)
+        #expect(out.left[0] == Float(48_000 + 1440 + 720))  // landed
+        #expect(channel.statistics.corrections == 0)
+    }
+
+    /// B445 review: a layer at 100.49 % (inside the ±0.5 % that plays sound) is followed by the 3-frame correction:
+    /// no silent pull, no reseek, the drift held near the 20 ms window. Pins the rounding up of the step (2 frames,
+    /// 0.39 %, would fall behind).
+    @Test func aClockAt100Point49PercentIsFollowed() {
+        let source = RampSource()
+        let channel = LayerAudioChannel()
+        let frames = 512
+        let rate = 1.0049
+        var silent = 0
+        for k in 0..<6000 {  // 64 s
+            let wanted = 1 + rate * Double(k * frames) / 48_000
+            channel.setState(wantedPTS: wanted, active: true, volume: 1, pan: 0)
+            channel.fill(source, wanted: wanted)
+            let out = Self.pull(channel, frames: frames, wanted: wanted)
+            if k > 0, out.left.allSatisfy({ $0 == 0 }) { silent += 1 }
+        }
+        let s = channel.statistics
+        #expect(silent == 0 && s.underruns == 0)
+        #expect(s.maxDriftMillis < 21, "drift held near the window: \(s.maxDriftMillis) ms")
+        #expect(s.corrections > 1000, "\(s.corrections) correcting pulls")
     }
 
     /// B394: a segment that starts ahead of the clock (a clock that jumped back less than the window before the
