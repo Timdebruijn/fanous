@@ -52,6 +52,10 @@ public final class IngestAPI: @unchecked Sendable {
         return jobs.contains { $0.source.resolvingSymlinksInPath().path == path }
     }
 
+    /// How the engine takes a file in `_incoming` away: to the Trash (the volume's own), so a file that was not the engine's
+    /// can be put back. A test replaces it, so it never touches the real Trash.
+    var discard: @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+
     public func handle(_ request: HTTPRequest, uploadedFile: URL?) -> HTTPResponse {
         let path = request.path
         if path.hasPrefix("/api/upload/") {
@@ -69,7 +73,7 @@ public final class IngestAPI: @unchecked Sendable {
                     return .text(500, "cannot store upload: \(error)")
                 }
             }
-            let response = enqueue(source: file, folder: folder, file: nil, name: name, codec: nil, fps: nil, keepOriginal: false, uploadCopyCreated: Self.created(file))
+            let response = enqueue(source: file, folder: folder, file: nil, name: name, codec: nil, fps: nil, keepOriginal: false, uploadCopy: Self.identity(file))
             if response.status != 202 { try? FileManager.default.removeItem(at: file) }  // a refused upload (hold, folder full) leaves nothing
             return response
         }
@@ -96,26 +100,32 @@ public final class IngestAPI: @unchecked Sendable {
         }
     }
 
-    /// A file's creation date in seconds since 1970, read afresh (a URL caches its resource values); nil when unknown.
-    static func created(_ file: URL) -> Double? {
-        ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.creationDate] as? Date)?.timeIntervalSince1970
+    /// A file's identity: its creation date in seconds since 1970 and its file number, read afresh (a URL caches its
+    /// resource values). Nil when either is unknown, or the date is before 2001 (a volume that keeps none reads 0).
+    static func identity(_ file: URL) -> (created: Double, number: Int)? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
+            let created = (attributes[.creationDate] as? Date)?.timeIntervalSince1970, created >= Date.timeIntervalBetween1970AndReferenceDate,
+            let number = (attributes[.systemFileNumber] as? NSNumber)?.intValue
+        else { return nil }
+        return (created, number)
     }
 
-    /// B215: a removed upload job takes its copy in `_incoming` with it (a failed or cancelled one kept it, and so did a
-    /// done one the engine stopped in before it was deleted). Only the copy this job's upload claimed: the job recorded
-    /// that file's creation date, and a later upload of the same name (a new file, without a job while its body streams)
-    /// or a file put there by hand has another. No recorded or readable date, or a listed job holding the file: it stays.
-    /// Under the enqueue lock, so no job takes the file between the check and the delete.
+    /// B215: a removed upload job takes its copy in `_incoming` with it, to the Trash (a failed or cancelled one kept the
+    /// copy, and so did a done one the engine stopped in before it was deleted). Only the copy this job's upload claimed:
+    /// the job recorded that file's creation date and file number, and a later upload of the same name (a new file,
+    /// without a job while its body streams) or a file put there by hand differs in at least one, also on a volume that
+    /// keeps creation dates in whole seconds. Nothing recorded or readable, or a listed job holding the file: it stays.
+    /// Under the enqueue lock, so no job takes the file between the check and the move.
     private func removeUploadCopy(of job: IngestJob) {
-        guard let recorded = job.uploadCopyCreated else { return }
+        guard let created = job.uploadCopyCreated, let number = job.uploadCopyFileNumber else { return }
         hold.withLock { _ in
             let file = job.source
-            guard Self.created(file) == recorded, !Self.held(file, by: queue.jobs) else { return }
+            guard let now = Self.identity(file), now.created == created, now.number == number, !Self.held(file, by: queue.jobs) else { return }
             do {
-                try FileManager.default.removeItem(at: file)
-                logger.info("removed the upload's copy with its ingest job", metadata: ["file": "\(file.lastPathComponent)"])
+                try discard(file)
+                logger.info("moved the upload's copy to the Trash with its ingest job", metadata: ["file": "\(file.lastPathComponent)"])
             } catch {
-                logger.warning("cannot remove the upload's copy", metadata: ["file": "\(file.lastPathComponent)", "error": "\(error)"])
+                logger.warning("kept the upload's copy: it cannot go to the Trash; delete it by hand if it is not needed", metadata: ["file": "\(file.lastPathComponent)", "error": "\(error)"])
             }
         }
     }
@@ -129,15 +139,15 @@ public final class IngestAPI: @unchecked Sendable {
     public func holdEnqueue(_ reason: String) { hold.withLock { $0 = ($0.count + 1, reason) } }
     public func releaseEnqueue() { hold.withLock { $0.count = max(0, $0.count - 1) } }
 
-    func enqueue(source: URL, folder: Int, file: Int?, name: String?, codec: String?, fps: Int32?, keepOriginal: Bool, uploadCopyCreated: Double? = nil) -> HTTPResponse {
+    func enqueue(source: URL, folder: Int, file: Int?, name: String?, codec: String?, fps: Int32?, keepOriginal: Bool, uploadCopy: (created: Double, number: Int)? = nil) -> HTTPResponse {
         // under the hold lock: a root change that takes the hold never sees a job appear after its check
         hold.withLock { hold in
             if hold.count > 0 { return .text(409, hold.reason) }
-            return enqueueNow(source: source, folder: folder, file: file, name: name, codec: codec, fps: fps, keepOriginal: keepOriginal, uploadCopyCreated: uploadCopyCreated)
+            return enqueueNow(source: source, folder: folder, file: file, name: name, codec: codec, fps: fps, keepOriginal: keepOriginal, uploadCopy: uploadCopy)
         }
     }
 
-    private func enqueueNow(source: URL, folder: Int, file: Int?, name: String?, codec: String?, fps: Int32?, keepOriginal: Bool, uploadCopyCreated: Double?) -> HTTPResponse {
+    private func enqueueNow(source: URL, folder: Int, file: Int?, name: String?, codec: String?, fps: Int32?, keepOriginal: Bool, uploadCopy: (created: Double, number: Int)?) -> HTTPResponse {
         let library = self.library  // one index for the whole job, also if the root changes meanwhile
         guard (1...255).contains(folder) else { return .text(400, "folder must be 1–255") }
         guard (1...240).contains(fps ?? 25) else { return .text(400, "fps must be 1–240") }  // 0 reached MovieWriter and trapped the engine
@@ -167,7 +177,8 @@ public final class IngestAPI: @unchecked Sendable {
         let destination = folderURL.appending(path: LibraryIndex.destinationName(number: number, originalName: originalName, pathExtension: destinationExtension))
         let originals = keepOriginal ? folderURL.appending(path: "_originals") : nil
         var job = IngestJob(source: source, destination: destination, kind: kind, originalsDirectory: originals, deleteSource: !keepOriginal)
-        job.uploadCopyCreated = uploadCopyCreated
+        job.uploadCopyCreated = uploadCopy?.created
+        job.uploadCopyFileNumber = uploadCopy?.number
         job = queue.enqueue(job)
         logger.info("ingest queued", metadata: ["source": "\(source.lastPathComponent)", "destination": "\(destination.lastPathComponent)", "id": "\(job.id)"])
         return .json(202, Array((try? encoder.encode(job)) ?? Data()))
