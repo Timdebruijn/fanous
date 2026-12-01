@@ -118,6 +118,8 @@ public final class LayerAudioChannel: @unchecked Sendable {
     private let busy = Atomic<Bool>(false)
     /// The producer that wrote the current segment, published with the segment's pair: not the owner's → not heard.
     private let segmentOwner = Atomic<Int>(0)
+    /// `realign()` was called: the consumer's next pull lands on the clock.
+    private let realignFlag = Atomic<Bool>(false)
 
     // Consumer thread only.
     private var appliedGeneration = 0
@@ -199,6 +201,10 @@ public final class LayerAudioChannel: @unchecked Sendable {
         startPending.store(true, ordering: .relaxed)
         return token
     }
+
+    /// The heard time moved by itself (an `audio.offsetMs` change, a rebuilt output device): nothing of the step is
+    /// heard, so the next pull lands on the clock (skips or waits) instead of correcting slowly towards it.
+    public func realign() { realignFlag.store(true, ordering: .relaxed) }
 
     private func jump() {
         staleSegment.store(segmentGeneration.load(ordering: .relaxed), ordering: .relaxed)
@@ -432,6 +438,7 @@ public final class LayerAudioChannel: @unchecked Sendable {
     public func pull(
         into left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frames: Int, wantedPTS: Double, atHostNanos host: UInt64 = .max
     ) {
+        if realignFlag.exchange(false, ordering: .relaxed) { alignNext = true }  // `realign()`
         // before the retrigger's stamp, on this producer's own segment: a handed-over one is never heard, so its drain
         // does not wait (the new producer seeks at once, at the in point)
         let holding = host < jumpStampNanos.load(ordering: .relaxed)
