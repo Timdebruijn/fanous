@@ -51,6 +51,9 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Engine: a CITP session holds at most 256 KiB of unsent data plus the answer to one request: above it layer status and stream frames are dropped and the console's next requests wait until it reads (B303) (PR #515)
 - Tests (B369): the sACN replug test checks the dropped memberships in the same queue block as the drop, before the path monitor can re-join them (PR #510)
 - Tests (B401): the display-halt test waits for the "not running" status, which the loader writes just after it halts the input (PR #512)
+- Engine: with a positive `audio.offsetMs` a cut, the end of a dissolve or a pause plays the old sound on until the
+  delayed picture changes, instead of a silent gap of about the offset less 11 ms (B472) (PR #514)
+
 - Web: svelte 5.59.1 → 5.59.2, runtime fixes (stale derived after a disconnect, effect flushing) (PR #506)
 
 - Docs: the guide audited against main after the stability round: five fixture modes and the Timecode fixture's OSC

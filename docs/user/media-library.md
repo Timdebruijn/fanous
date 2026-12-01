@@ -279,7 +279,7 @@ too. A display or LED processor that delays the picture is covered by
 `audio.offsetMs` in `settings.json` (−200 to +200 ms, positive plays the
 sound later, read at engine start); set it after a clap check, and see the
 [known limitations](reference/known-limitations.md#media-and-inputs) for
-what a positive offset does to a cut. Per layer, the Audio
+what a positive offset does to a retrigger. Per layer, the Audio
 volume channel (48, 0 by default, so a clip is silent until the console or a
 cue raises it) and Audio pan (49) apply, and a dissolve crossfades the sound
 with the picture; the layer's intensity does not change the volume. A file

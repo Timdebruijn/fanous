@@ -3599,8 +3599,10 @@ groundwork and small engine pieces first):
 - Each layer's decoder fills its PCM ring (48 kHz float, 250 ms) from the
   movie's audio track, positioned by the layer clock. Audio plays only when
   `speed == 100 %` and direction is forward; otherwise the ring is muted
-  (`[OPEN-15]` varispeed/pitch later). Freeze/scrub mute instantly, dissolve
-  crossfades audio with the video.
+  (`[OPEN-15]` varispeed/pitch later). Freeze/scrub mute when the picture
+  stops: at once with no A/V offset; with a positive `audio.offsetMs` the
+  sound plays on until the callback's clock reaches the stopping tick's
+  target (B472). A dissolve crossfades audio with the video.
 - Sync: the layer clock is master. The compositor hands the audio the
   clock's position with the tick's target, the tick's nominal presentation
   time (B320: stamped with the time of the tick, the audio ran one tick's
@@ -3630,8 +3632,20 @@ groundwork and small engine pieces first):
   until its clock reaches the retrigger's target, where the picture
   changes, and only then drains, so the new clip starts at the callback's
   clock about one decoder fill later and loses its first few milliseconds
-  (an accepted trade against a silent gap of the offset); a cut to another
-  file still goes silent for about the offset less 11 ms (B472). Stamps more
+  (an accepted trade against a silent gap of the offset). A stop does the
+  same (a cut, the end of a dissolve, a pause): the channel plays the segment
+  it was playing on, straight, until its clock reaches the target of the tick
+  that stopped it, also when the channel went to the next file in that tick
+  (a cut during a dissolve), whose drain waits for it; the next file starts
+  at its in point at that target (B472). Only a segment that has landed is
+  held: a file cut away before the callback's clock reached its own start
+  (within about the offset less 11 ms of it) is never heard, a silent gap
+  until the next file's stamp (30 ms for cuts 40 ms apart at 100 ms, where
+  main had 120 ms). A hold that ends on a playing channel lands, so a pause
+  shorter than the hold is heard as a gap of its length; a second stop inside
+  the same hold (pause, resume, pause within about the offset) extends it,
+  and the first pause's gap is heard after the second instead of at its own
+  time (the total silence is right). Stamps more
   than a second ahead of now count as one second ahead. Until the first callback after
   launch or a device change the decoder has no (or the old) lead, so on an
   output whose lead is above 100 ms plus the tick's lead (positive leads

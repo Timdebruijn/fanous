@@ -450,6 +450,176 @@ extension LayerAudioChannel {
         #expect(last[0] > 0.5 * 48_000 && last[0] < 1 * 48_000, "the new clip by the end: \(last[0])")
     }
 
+    /// B472: a cut from file A to file B with an A/V offset (the output latency 28 ms, so the callback reads the clock
+    /// `offset − 28` ms behind the picture). The picture shows A until the swap's stamp, so A's channel plays on,
+    /// straight, until the callback's clock reaches it, and B starts at its in point there: on another channel (a plain
+    /// cut) or on the one A just let go of (a cut during a dissolve, where the outgoing holds the other; one silent
+    /// pull while that channel drains). 10 ms pulls, a producer fill before each. On the old code A went silent at
+    /// the swap: 0, 1, 4, 8 and 18 silent pulls at 0, 30, 60, 100 and 200 ms (1 at 0 ms on the same channel).
+    @Test(arguments: [0, 30, 60, 100, 200], [false, true]) func aCutWithAnOffsetPlaysTheOldFileUntilTheSwapsStamp(offsetMillis: Int, sameChannel: Bool) {
+        let channels = [LayerAudioChannel(), LayerAudioChannel()]
+        let lead = Int64(28 - offsetMillis) * 1_000_000
+        let t: UInt64 = 10_000_000_000
+        let a = channels[0], b = sameChannel ? a : channels[1]
+        let tokenA = a.handOver()
+        var tokenB = 0
+        let first = RampSource(), next = RampSource()  // left frame n, right −n
+        var silent = 0
+        var fromA = 0, fromB = 0, overlap = 0
+        for k in 0..<70 {
+            let now = t + UInt64(k) * 10_000_000
+            let stamp = now + 16_700_000  // the tick's target
+            if k < 30 {
+                a.setState(wantedPTS: 2 + Double(k) * 0.01, active: true, volume: 1, pan: sameChannel ? 0 : -1, atHostNanos: stamp)
+            } else {
+                if k == 30 {
+                    a.end(atHostNanos: stamp)  // the swap: A retired (`releaseAudio`), then B handed the channel
+                    tokenB = b.handOver()
+                }
+                b.setState(wantedPTS: 0.5 + Double(k - 30) * 0.01, active: true, volume: 1, pan: sameChannel ? 0 : 1, atHostNanos: stamp)
+            }
+            a.fill(now: now, producer: tokenA, read: { first.read($0, $1) }, seek: { first.seek($0) })
+            if k >= 30 { b.fill(now: now, producer: tokenB, read: { next.read($0, $1) }, seek: { next.seek($0) }) }
+            let (left, right) = Self.render(channels, now: now, lead: lead)
+            guard k >= 30 else { continue }
+            // A's frames are 2 s and later (≥ 96 000), B's from 0.5 s; on two channels A is on the left, B on the right
+            let a = left.contains { $0 >= 96_000 }, b = sameChannel ? left.contains { $0 > 0 && $0 < 96_000 } : right.contains { $0 != 0 }
+            if !a && !b { silent += 1 }
+            if a { fromA += 1 }
+            if b { fromB += 1 }
+            if a && b { overlap += 1 }
+        }
+        // the hold: the callback reaches the stamp (cut + 16.7 ms) after offset − 28 + 16.7 ms
+        let held = max(0, Int(((Double(offsetMillis) - 11.3) / 10).rounded(.up)))
+        #expect(silent <= 1, "silent pulls after the cut: \(silent)")
+        #expect(fromA == held, "A heard in \(fromA) pulls after the cut, \(held) wanted")
+        #expect(overlap <= 1, "A and B together in \(overlap) pulls: the one in which the callback reaches the stamp")
+        #expect(fromB >= 40 - held - 1, "B heard in \(fromB) of 40 pulls")
+    }
+
+    /// B472 review: two cuts 40 ms apart at offset 100 ms (A → B on two channels, then B → C on A's). B's segment is
+    /// still waiting for its landing (the callback reaches B's stamp only 88.7 ms after the first cut) when B stops, so
+    /// nothing of it was heard and its hold must not play it: before the fix the hold played B from its in point at
+    /// once, early and over A. Now B stays silent (a segment that never landed is not held), A plays until the first
+    /// stamp, C starts at its own.
+    @Test func aCutDuringTheNextFilesLandingDoesNotPlayItEarly() {
+        let a = LayerAudioChannel(), b = LayerAudioChannel()
+        let lead: Int64 = -72_000_000
+        let t: UInt64 = 10_000_000_000
+        let tokenA = a.handOver()
+        var tokenB = 0, tokenC = 0
+        let sa = RampSource(), sb = RampSource(), sc = RampSource()
+        var heardA: [Int] = [], heardB: [Int] = [], heardC: [Int] = []
+        for k in 0..<70 {
+            let now = t + UInt64(k) * 10_000_000
+            let stamp = now + 16_700_000
+            if k < 30 { a.setState(wantedPTS: 2 + Double(k) * 0.01, active: true, volume: 1, pan: -1, atHostNanos: stamp) }
+            if k == 30 { a.end(atHostNanos: stamp); tokenB = b.handOver() }
+            if (30..<34).contains(k) { b.setState(wantedPTS: 0.5 + Double(k - 30) * 0.01, active: true, volume: 1, pan: 1, atHostNanos: stamp) }
+            if k == 34 { b.end(atHostNanos: stamp); tokenC = a.handOver() }
+            if k >= 34 { a.setState(wantedPTS: 5 + Double(k - 34) * 0.01, active: true, volume: 1, pan: -1, atHostNanos: stamp) }
+            a.fill(now: now, producer: k < 34 ? tokenA : tokenC, read: { (k < 34 ? sa : sc).read($0, $1) }, seek: { (k < 34 ? sa : sc).seek($0) })
+            if k >= 30 { b.fill(now: now, producer: tokenB, read: { sb.read($0, $1) }, seek: { sb.seek($0) }) }
+            let (left, right) = Self.render([a, b], now: now, lead: lead)
+            if left.contains(where: { $0 > 0 && $0 < 4 * 48_000 }) { heardA.append(k) }  // A's frames: 2 s to 4 s, left
+            if right.contains(where: { $0 != 0 }) { heardB.append(k) }  // B: right only
+            if left.contains(where: { $0 >= 5 * 48_000 }) { heardC.append(k) }  // C's frames: from 5 s, left
+        }
+        #expect(heardB.isEmpty, "B was never heard before it stopped, so it is not held: \(heardB)")
+        #expect(heardA.last == 38, "A until the first cut's stamp: \(heardA.suffix(3))")
+        #expect(heardC.first == 42 || heardC.first == 43, "C from its own stamp: \(heardC.prefix(3))")
+    }
+
+    /// B472 review: a hold that runs the ring dry on a stopped channel (no producer fills it then) is no underrun.
+    @Test func aHoldThatRunsDryOnAStoppedChannelIsNoUnderrun() {
+        let channel = LayerAudioChannel()
+        let source = RampSource()
+        let t = LayerAudioChannel.hostNanos()  // `end` clamps its stamp to a second from the real host time
+        channel.setState(wantedPTS: 2, active: true, volume: 1, pan: 0, atHostNanos: t)
+        channel.fill(now: t, read: { source.read($0, $1) }, seek: { source.seek($0) })
+        _ = Self.render([channel], now: t, lead: 0)
+        channel.end(atHostNanos: t + 900_000_000)  // held 0.9 s: longer than the 250 ms ring
+        for k in 1..<60 { _ = Self.render([channel], now: t + UInt64(k) * 10_000_000, lead: 0) }
+        #expect(channel.bufferedFrames == 0 && channel.statistics.underruns == 0, "\(channel.statistics.underruns) underruns while stopped")
+    }
+
+    /// B472 review: a pause of 30 ms, shorter than the hold (offset 100 ms), is heard as a 30 ms gap at its time. Before
+    /// the fix the hold played straight through it and the sound came back 30 ms ahead of the picture (15 corrections).
+    @Test func aPauseShorterThanTheHoldIsHeardAsAGap() {
+        let channel = LayerAudioChannel()
+        let source = RampSource()
+        let lead: Int64 = -72_000_000
+        let t: UInt64 = 10_000_000_000
+        var silent: [Int] = []
+        for k in 0..<120 {
+            let now = t + UInt64(k) * 10_000_000
+            let stamp = now + 16_700_000
+            let paused = (30..<33).contains(k)
+            let position = k < 30 ? 2 + Double(k) * 0.01 : paused ? 2.30 : 2.30 + Double(k - 33) * 0.01
+            channel.setState(wantedPTS: position, active: !paused, volume: 1, pan: 0, atHostNanos: stamp)
+            channel.fill(now: now, read: { source.read($0, $1) }, seek: { source.seek($0) })
+            let left = Self.render([channel], now: now, lead: lead).left
+            if k >= 30, left.allSatisfy({ $0 == 0 }) { silent.append(k) }
+            if k == 60 { channel.resetPeakDrift() }
+        }
+        #expect(silent == [39, 40, 41], "the pause is heard when the callback reaches it: \(silent)")
+        #expect(channel.statistics.corrections == 0)
+        #expect(channel.statistics.maxDriftMillis < 1, "on the clock after it: \(channel.statistics.maxDriftMillis) ms")
+    }
+
+    /// B472: a dissolve is unchanged: both channels sound during the fade at their weights, and the outgoing, retired
+    /// at the fade's end, plays on at its last volume until that tick's stamp (offset 100 ms, lead −72 ms).
+    @Test func aDissolveSoundsBothFilesAtTheirWeights() {
+        let channels = [LayerAudioChannel(), LayerAudioChannel()]
+        let lead: Int64 = -72_000_000
+        let t: UInt64 = 10_000_000_000
+        let a = channels[0], b = channels[1]
+        let tokenA = a.handOver()
+        var tokenB = 0
+        let first = RampSource(), next = RampSource()
+        var lastA: Float = 1
+        for k in 0..<90 {
+            let now = t + UInt64(k) * 10_000_000
+            let stamp = now + 16_700_000
+            let weight = Float(min(max(k - 20, 0), 40)) / 40  // B fades in over 400 ms from k = 20
+            if k == 20 { tokenB = b.handOver() }
+            if k < 60 {
+                lastA = 1 - weight
+                a.setState(wantedPTS: 2 + Double(k) * 0.01, active: true, volume: lastA, pan: -1, atHostNanos: stamp)  // left only
+            } else if k == 60 {
+                a.end(atHostNanos: stamp)  // the fade's end
+            }
+            if k >= 20 { b.setState(wantedPTS: 0.5 + Double(k - 20) * 0.01, active: true, volume: weight, pan: 1, atHostNanos: stamp) }  // right only
+            a.fill(now: now, producer: tokenA, read: { first.read($0, $1) }, seek: { first.seek($0) })
+            if k >= 20 { b.fill(now: now, producer: tokenB, read: { next.read($0, $1) }, seek: { next.seek($0) }) }
+            let (left, right) = Self.render(channels, now: now, lead: lead)
+            if k == 40 {  // mid-fade: A at 1/2 on the left, B at 1/2 on the right (the ramps are frame numbers)
+                let frameA = a.nextFramePTS * 48_000 - 1, frameB = b.nextFramePTS * 48_000 - 1
+                #expect(abs(left[479] - Float(frameA) * 0.5) < 2, "A at half: \(left[479]) for frame \(frameA)")
+                #expect(abs(right[479] + Float(frameB) * 0.5) < 2, "B at half: \(right[479]) for frame \(frameB)")
+            }
+            if k == 61 { #expect(left.contains { $0 != 0 } && left.allSatisfy { abs($0) <= lastA * 4 * 48_000 }, "A plays on at its last volume") }
+            if k >= 72 { #expect(left.allSatisfy { $0 == 0 }, "A silent once the callback is past the fade's end") }
+            if k >= 30 { #expect(right.contains { $0 != 0 }, "B sounds from the fade on (pull \(k))") }
+        }
+    }
+
+    /// One 480-frame callback of `channels` mixed, heard at `now + lead`, as `AudioMixer.render` makes it on synthetic
+    /// host times (the mixer takes the lead from the real host clock).
+    static func render(_ channels: [LayerAudioChannel], now: UInt64, lead: Int64) -> (left: [Float], right: [Float]) {
+        let heard = UInt64(Int64(now) + lead)
+        var left = [Float](repeating: 0, count: 480), right = [Float](repeating: 0, count: 480)
+        left.withUnsafeMutableBufferPointer { l in
+            right.withUnsafeMutableBufferPointer { r in
+                for channel in channels {
+                    channel.outputLeadNanos.store(lead, ordering: .relaxed)
+                    channel.pull(into: l.baseAddress!, right: r.baseAddress!, frames: 480, wantedPTS: channel.wantedPTS(atHostNanos: heard), atHostNanos: heard)
+                }
+            }
+        }
+        return (left, right)
+    }
+
     /// One 480-frame pull at the heard time `now + lead`, as the mixer makes it.
     private func pullHeard(_ channel: LayerAudioChannel, now: UInt64, lead: Int64) -> [Float] {
         let heard = UInt64(Int64(now) + lead)

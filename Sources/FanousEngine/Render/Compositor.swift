@@ -435,7 +435,7 @@ public final class Compositor: @unchecked Sendable {
             if let outgoing = layer.outgoing {
                 let elapsed = target - layer.dissolveStart
                 if layer.dissolveDuration <= 0 || elapsed >= layer.dissolveDuration {
-                    retire(outgoing, from: layer)
+                    retire(outgoing, from: layer, at: target)
                     layer.outgoing = nil
                 } else {
                     progress = Float(elapsed / layer.dissolveDuration)
@@ -678,7 +678,7 @@ public final class Compositor: @unchecked Sendable {
             // B402: retired while the loader answered, and the loader may have let go of its copy already: this box could
             // hold the last reference, and dropping it here would run the playback's deinit and its textures' release on
             // this thread. Back to the loader, which stops it once and releases it on its own thread.
-            if !(playback === layer.current || playback === layer.outgoing || playback === layer.staged) { retire(playback, from: layer) }
+            if !(playback === layer.current || playback === layer.outgoing || playback === layer.staged) { retire(playback, from: layer, at: target) }
         }
         let taken: PendingPlayback? = layer.pending.withLockIfAvailable { box in
             guard box.set else { return nil }
@@ -688,7 +688,7 @@ public final class Compositor: @unchecked Sendable {
             return copy
         } ?? nil
         if let taken {
-            if let replaced = layer.staged { retire(replaced, from: layer) }
+            if let replaced = layer.staged { retire(replaced, from: layer, at: target) }
             if let incoming = taken.playback {
                 // start where the swap tick's `prepare` will put the clock and let the decoder fill the ring before the swap:
                 // the in point (the out point in a reverse mode), a slave's master position and direction, the chased
@@ -735,12 +735,12 @@ public final class Compositor: @unchecked Sendable {
         var retiredNow: LayerAudioChannel?  // its thread may still be inside a fill: avoided when the other channel is free too
         if let current = layer.current {
             if p.dissolve > 0 {
-                if let old = layer.outgoing { retire(old, from: layer); retiredNow = old.audioChannel }
+                if let old = layer.outgoing { retire(old, from: layer, at: target); retiredNow = old.audioChannel }
                 layer.outgoing = current
                 layer.dissolveStart = target
                 layer.dissolveDuration = Double(p.dissolve)
             } else {
-                retire(current, from: layer)
+                retire(current, from: layer, at: target)
                 retiredNow = current.audioChannel
             }
         }
@@ -759,8 +759,9 @@ public final class Compositor: @unchecked Sendable {
         }
     }
 
-    private func retire(_ playback: LayerPlayback, from layer: RenderLayer) {
-        playback.releaseAudio()
+    /// `target`: the tick's, from which the picture no longer shows `playback`; its sound plays on until then (B472).
+    private func retire(_ playback: LayerPlayback, from layer: RenderLayer, at target: Double) {
+        playback.releaseAudio(atHostNanos: UInt64(max(0, target * 1e9)))
         layer.retireLater.append(playback)  // flushed to the loader at the end of the tick
     }
 

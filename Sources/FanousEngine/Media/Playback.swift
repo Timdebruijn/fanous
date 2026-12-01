@@ -309,11 +309,12 @@ public final class LayerPlayback: @unchecked Sendable {
         return true
     }
 
-    /// Lets go of the audio channel (compositor at retire, loader at stop): silence, no producer. Only the first call
-    /// touches the channel: by the loader's stop of a retired playback the channel may be the next file's (B399).
-    func releaseAudio() {
+    /// Lets go of the audio channel (compositor at retire, loader at stop): no producer, and silence from the host time
+    /// `stamp` (the compositor's target, B472; 0, the loader's: at once). Only the first call touches the channel: by
+    /// the loader's stop of a retired playback the channel may be the next file's (B399).
+    func releaseAudio(atHostNanos stamp: UInt64 = 0) {
         guard let decoder, decoder.audioEnabled.exchange(false, ordering: .acquiring), let channel = decoder.audioChannel else { return }  // pairs with the swap's release
-        channel.setState(wantedPTS: 0, active: false, volume: 0, pan: 0)
+        channel.end(atHostNanos: stamp)
     }
 
     /// Idempotent for a movie or still (the audio release exchanges a flag, the decoder's stop stores one): a playback the
