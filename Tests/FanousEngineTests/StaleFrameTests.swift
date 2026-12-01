@@ -276,7 +276,10 @@ struct StaleFrameTests {
             drawn.stage.store(4, ordering: .releasing)
         }.start()
         #expect(await waitUntil(.seconds(3)) { drawn.stage.load(ordering: .acquiring) >= 3 })
-        _ = await waitUntil(.milliseconds(300)) { false }  // the third tick's drain, and the decode thread's refill after it
+        // the third tick's drain, and the decode thread's refill after it. The windows here are fixed (300 ms): on a loaded Mac
+        // the decoder may not refill in time, and then the old code passes too (a false pass of the old code, not a flake
+        // of the new)
+        _ = await waitUntil(.milliseconds(300)) { false }
         #expect(hold.status != .completed, "the GPU was held throughout")
         // a texture still carries the frame it was drawn with: VideoToolbox reuses the surfaces of its pool (and the texture
         // cache their textures), so a picture handed back can return as the same texture with another frame in it

@@ -381,8 +381,8 @@ public final class Compositor: @unchecked Sendable {
         let tick = ticks.wrappingAdd(1, ordering: .relaxed).newValue
         tickThread.store(UInt(bitPattern: pthread_self()), ordering: .relaxed)
         for i in inFlight.indices { harvest(i) }
-        // B405: every tick before `finished` has completed on the GPU or committed nothing (one queue runs its command
-        // buffers in commit order); a movie picture drawn by such a tick may be refilled by its decoder
+        // B405: every tick before `finished` has completed on the GPU or committed nothing (the oldest entry not yet booked
+        // as finished bounds it); a movie picture drawn by such a tick may be refilled by its decoder
         var finished = tick
         for i in inFlight.indices where inFlight[i].buffer != nil { finished = min(finished, inFlight[i].tick) }
         let cpuStart = CACurrentMediaTime()
