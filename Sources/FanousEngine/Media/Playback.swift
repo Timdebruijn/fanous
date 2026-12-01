@@ -822,6 +822,7 @@ public final class MediaLoader: @unchecked Sendable {
     }
 
     /// Loader thread (B277): the layer's status keeps describing its picture and gains why `key` did not come.
+    /// `web/src/lib/layers.ts` (`selectionError`) reads this text's `M/N ` prefix and its two forms.
     private func notCome(_ layer: Int, _ key: MediaKey, _ text: String) {
         notCome[layer] = "\(key) \(text)"
         layers[layer].mediaStatus.withLock { $0.error = notCome[layer] }

@@ -229,21 +229,29 @@ function fpsText(fps: number): string {
   return String(Number(fps.toFixed(3)));
 }
 
-/** B277: the error of a selection that did not come ("3/7 clip.mov is not answering: …", "3/7 clip.mov: <why>"), which
- * the engine adds to the status of the picture the layer keeps showing; null for any other error. */
-export function selectionError(layer: LayerStatus | undefined): string | null {
-  return layer?.error && /^\d+\/\d+ /.test(layer.error) ? layer.error : null;
+/** B277: a selection that did not come, from the error the engine adds to the status of the picture the layer keeps
+ * showing (`Playback.notCome`): "3/7 clip.mov is not answering: …" or "3/7 clip.mov: <why>". Null for any other error. */
+export function selectionError(layer: LayerStatus | undefined): { file: string; answering: boolean } | null {
+  const error = layer?.error ?? '';
+  const late = /^\d+\/\d+ (.+) is not answering: /.exec(error);
+  if (late) return { file: late[1]!, answering: true };
+  const failed = /^\d+\/\d+ (.+?): ./.exec(error);
+  return failed ? { file: failed[1]!, answering: false } : null;
 }
 
 /**
  * The media description in the layer list: `title` = "12 / 4 · intro_loop.mov", `detail` = "HAP Q · 1080p60";
  * `text` joins both. A decoder error or a missing file replaces the description; a selection that did not come does
- * not (the row describes the picture the layer keeps, `layerState` says what did not come).
+ * not: the row describes the picture the layer keeps and names the file after it ("… · next: clip.mov").
  */
 export function mediaLine(layer: LayerStatus | undefined): { text: string; title: string; detail: string; tone: Tone } {
   const line = (title: string, detail: string, tone: Tone) => ({ text: detail ? `${title} · ${detail}` : title, title, detail, tone });
   if (!layer) return line('no live data', '', 'faint');
-  if (selectionError(layer)) return mediaLine({ ...layer, error: null });
+  const late = selectionError(layer);
+  if (late) {
+    const shown = mediaLine({ ...layer, error: null });
+    return line(shown.title, shown.detail ? `${shown.detail} · next: ${late.file}` : `next: ${late.file}`, shown.tone);
+  }
   // a Syphon server that went keeps its name: "Syphon: App/Server · not running"
   if (layer.kind === 'live' && layer.error && layer.name) return line(layer.name, layer.error, 'error');
   if (layer.kind === 'missing' || layer.error) return line(`${layer.folder} / ${layer.file}`, layer.error || 'File missing', 'error');
@@ -263,9 +271,10 @@ export function mediaLine(layer: LayerStatus | undefined): { text: string; title
 /** Status dot plus the same state as a short word, so the colour never carries it alone. */
 export function layerState(layer: LayerStatus | undefined): { dot: DotTone; label: string; chip: string } {
   const late = selectionError(layer);
-  if (late) return { dot: 'yellow', label: `Selection ${late}; the layer keeps its picture`, chip: late.includes(' is not answering:') ? 'Not answering' : 'Open failed' };
+  // a missing number stays red: the selection after it did not come either
+  if (layer?.kind === 'missing') return { dot: 'red', label: late ? `Media file is missing; selection ${layer.error}` : 'Media file is missing', chip: 'Missing file' };
+  if (late) return { dot: 'yellow', label: `Selection ${layer!.error}; the layer keeps its picture`, chip: late.answering ? 'Not answering' : 'Open failed' };
   if (!layer || layer.kind === 'none') return { dot: 'off', label: 'No media', chip: 'No media' };
-  if (layer.kind === 'missing') return { dot: 'red', label: 'Media file is missing', chip: 'Missing file' };
   // Syphon: "not running" or "could not connect"
   if (layer.kind === 'live' && layer.error) return { dot: 'red', label: `Live input ${layer.error}`, chip: layer.error[0].toUpperCase() + layer.error.slice(1) };
   if (layer.error) return { dot: 'red', label: 'Decoder error', chip: 'Decoder error' };

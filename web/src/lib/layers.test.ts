@@ -101,15 +101,25 @@ describe('mediaLine and layerState', () => {
   // B370: the engine keeps the shown picture's status and adds why the next selection did not come (B277)
   it('keeps the playing clip and says the selection did not come', () => {
     const late = layer({ error: '3/7 next.mov is not answering: the volume is slow or gone' });
-    expect(mediaLine(late)).toEqual(mediaLine(layer()));
+    expect(mediaLine(late)).toEqual({ title: '2 / 5 · intro.mov', detail: 'HEVC · 1080p25 · next: next.mov', text: '2 / 5 · intro.mov · HEVC · 1080p25 · next: next.mov', tone: 'normal' });
     expect(layerState(late)).toEqual({ dot: 'yellow', chip: 'Not answering', label: 'Selection 3/7 next.mov is not answering: the volume is slow or gone; the layer keeps its picture' });
     const failed = layer({ kind: 'still', name: 'logo.png', error: '3/7 next.mov: no video track' });
-    expect(mediaLine(failed)).toMatchObject({ text: '2 / 5 · logo.png · Still · 1920×1080', tone: 'normal' });
+    expect(mediaLine(failed)).toMatchObject({ text: '2 / 5 · logo.png · Still · 1920×1080 · next: next.mov', tone: 'normal' });
     expect(layerState(failed)).toMatchObject({ dot: 'yellow', chip: 'Open failed' });
     const live = layer({ folder: 0, file: 21, kind: 'live', name: 'Display: Studio', error: '3/7 next.mov is not answering: the volume is slow or gone' });
-    expect(mediaLine(live)).toMatchObject({ text: 'Display: Studio · Live · 1920×1080', tone: 'normal' });
+    expect(mediaLine(live)).toMatchObject({ text: 'Display: Studio · Live · 1920×1080 · next: next.mov', tone: 'normal' });
     expect(layerState(live).chip).toBe('Not answering');
-    expect(layerState(layer({ kind: 'none', folder: 0, file: 0, error: '3/7 next.mov: no video track' }))).toMatchObject({ dot: 'yellow', chip: 'Open failed' });
+    const blank = layer({ kind: 'none', folder: 0, file: 0, error: '3/7 next.mov: no video track' });
+    expect(layerState(blank)).toMatchObject({ dot: 'yellow', chip: 'Open failed' });
+    expect(mediaLine(blank)).toMatchObject({ text: 'no media · next: next.mov', tone: 'faint' });
+    // a missing number keeps its red state; the selection after it goes in the label and the media line
+    const missing = layer({ kind: 'missing', error: '3/7 next.mov is not answering: the volume is slow or gone' });
+    expect(layerState(missing)).toEqual({ dot: 'red', chip: 'Missing file', label: 'Media file is missing; selection 3/7 next.mov is not answering: the volume is slow or gone' });
+    expect(mediaLine(missing)).toMatchObject({ text: '2 / 5 · File missing · next: next.mov', tone: 'error' });
+    // only the whole shape counts: a file name with a colon, a text that merely starts with numbers
+    expect(layerState(layer({ error: '3/7 a: b.mov is not answering: the volume is slow or gone' })).chip).toBe('Not answering');
+    expect(mediaLine(layer({ error: '3/7 a: b.mov is not answering: the volume is slow or gone' })).detail).toBe('HEVC · 1080p25 · next: a: b.mov');
+    expect(layerState(layer({ error: '1920/1080 frame size refused' })).chip).toBe('Decoder error');
     // an error of the shown clip itself stays a decoder error
     expect(layerState(layer({ error: 'HapDecode failed' })).chip).toBe('Decoder error');
   });
