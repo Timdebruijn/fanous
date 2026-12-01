@@ -336,6 +336,41 @@ import Testing
         #expect(try rig.pixel("layer:2", 0.05, 0.05) == Self.black, "layer 1 is absent: black around layer 2")
     }
 
+    /// B309: a tick never waits on a preview lock a subscribe or unsubscribe holds (the hub's active streamers, a
+    /// streamer's subscribers, the thumbnails' subscribers): `wantsFrames` and `tap` read the list the tick took last and
+    /// the subscriber counts. Before, each was a blocking `withLock` on every tick while a preview was watched.
+    @Test func aTickNeverWaitsOnThePreviewLocks() throws {
+        let rig = try LayerRig()
+        let thumbnails = try ThumbnailStreamer(context: rig.context, compositor: rig.compositor)
+        rig.hub.thumbnails = thumbnails
+        thumbnails.subscribe(connection: rig.connections.connection(), stream: 9)
+        #expect(rig.attach("layer:1"))
+        rig.tick(2)
+        let (hub, streamer) = (rig.hub, try #require(rig.made.withLock { $0["layer:1"] }))
+        let locked = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        Thread {
+            hub.active.withLock { _ in
+                streamer.subscribers.withLock { _ in
+                    thumbnails.subscribers.withLock { _ in
+                        locked.signal()
+                        _ = release.wait(timeout: .now() + 2)
+                    }
+                }
+            }
+        }.start()
+        locked.wait()
+        let framesIn = streamer.framesIn.load(ordering: .relaxed)  // `hub.framesIn` takes the held lock
+        let start = ContinuousClock.now
+        let wanted = hub.wantsFrames
+        rig.compositor.tick(target: 200, drawable: nil)
+        rig.compositor.tick(target: 200 + 1.0 / 60, drawable: nil)
+        let waited = ContinuousClock.now - start
+        release.signal()
+        print("two ticks with the preview locks held: \(waited)")
+        #expect(waited < .milliseconds(500), "the ticks waited \(waited) on a held lock")
+        #expect(wanted && streamer.framesIn.load(ordering: .relaxed) > framesIn, "the layer streamer still tapped")
+    }
+
     /// The preview draws Normal: a Multiply layer is black on the canvas over red × green, but shows its own picture.
     /// Intensity 0 is black, as on the canvas.
     @Test func layerPreviewForcesNormalBlendAndIntensityZeroIsBlack() throws {

@@ -27,8 +27,10 @@ public final class PreviewHub: @unchecked Sendable {
     /// no such target (refused).
     private let shape: @Sendable (String) -> (width: Int, height: Int)?
     private let streamers = Mutex<[Key: PreviewStreamer]>([:])
-    /// The streamers `tap` walks; replaced (never mutated) when the set changes, so a tick takes one lock and a retain.
-    private let active: Mutex<[PreviewStreamer]>
+    /// The streamers `tap` walks; replaced (never mutated) when the set changes. Internal: a test holds it (B309).
+    let active: Mutex<[PreviewStreamer]>
+    /// Compositor thread: `active` as the tick took it, without waiting; on a busy lock the list taken last (B309).
+    private var tickActive: [PreviewStreamer] = []
     /// Points a new output or layer streamer at its target; false for an unknown target. Set by the engine (output
     /// compile needs its project).
     nonisolated(unsafe) public var configure: (@Sendable (String, PreviewStreamer) -> Bool)?
@@ -302,11 +304,16 @@ public final class PreviewHub: @unchecked Sendable {
 
     /// Anyone who needs canvas frames this tick: a subscriber of any target or a CITP console, or thumbnails on their
     /// pass ticks (4 a second).
-    public var wantsFrames: Bool { active.withLock { $0 }.contains { $0.wantsFrames } || thumbnails?.wantsPass == true }
+    public var wantsFrames: Bool { activeThisTick().contains { $0.wantsFrames } || thumbnails?.wantsPass == true }
+
+    private func activeThisTick() -> [PreviewStreamer] {
+        active.withLockIfAvailable { tickActive = $0 }
+        return tickActive
+    }
 
     /// `Compositor.previewTap`; `live` is the output set the tick draws, as it read it (B107, B110).
     public func tap(canvas texture: MTLTexture, commandBuffer: MTLCommandBuffer, target: Double, live: OutputSet? = nil) {
-        for streamer in active.withLock({ $0 }) {
+        for streamer in activeThisTick() {
             guard let canvas = streamer.canvasID == 1 ? texture : canvasTexture?(streamer.canvasID) else { continue }
             streamer.tap(canvas: canvas, commandBuffer: commandBuffer, target: target, canvases: canvasTexture, live: live)
         }

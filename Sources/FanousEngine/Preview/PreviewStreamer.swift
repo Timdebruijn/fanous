@@ -53,7 +53,11 @@ public final class PreviewStreamer: @unchecked Sendable {
     private let context: MetalContext
     private let logger: Logger
     let queue = DispatchQueue(label: "org.fanous.preview", qos: .utility)  // tests block it (B302)
-    private let subscribers = Mutex<[Subscriber]>([])
+    let subscribers = Mutex<[Subscriber]>([])  // internal: a test holds it (B309)
+    /// Subscribers and H.264 subscribers, stored by the writers under `subscribers`' lock, so the compositor thread reads
+    /// them without it (B309).
+    private let subscriberCount = Atomic<Int>(0)
+    private let h264Count = Atomic<Int>(0)
     private var pool: CVPixelBufferPool?
     private var textureCache: CVMetalTextureCache?
     /// Preview queue: the H.264 session, made on the first H.264 consumer and released with the last (B66).
@@ -163,16 +167,25 @@ public final class PreviewStreamer: @unchecked Sendable {
 
     // MARK: Subscribers
 
-    public var hasSubscribers: Bool { subscribers.withLock { !$0.isEmpty } }
+    public var hasSubscribers: Bool { subscriberCount.load(ordering: .acquiring) > 0 }
     var subscriberList: [Subscriber] { subscribers.withLock { $0 } }
-    private var wantsH264: Bool { alwaysEncode || subscribers.withLock { $0.contains { !$0.jpeg } } }
+    private var wantsH264: Bool { alwaysEncode || h264Count.load(ordering: .acquiring) > 0 }
+
+    /// Under `subscribers`' lock, after a change.
+    private func count(_ subscribers: [Subscriber]) {
+        subscriberCount.store(subscribers.count, ordering: .releasing)
+        h264Count.store(subscribers.reduce(0) { $0 + ($1.jpeg ? 0 : 1) }, ordering: .releasing)
+    }
     /// Anyone who needs canvas frames: a WebSocket subscriber or a CITP console that streams.
     public var wantsFrames: Bool { alwaysEncode || hasSubscribers || externalJPEGWanted?() == true }
 
     /// Adds a subscriber; H.264 clients get the `stream` description (avcC) right away when one exists, else with the
     /// first frame of the session their subscription starts making.
     public func subscribe(_ subscriber: Subscriber) {
-        subscribers.withLock { $0.append(subscriber) }
+        subscribers.withLock {
+            $0.append(subscriber)
+            count($0)
+        }
         if !subscriber.jpeg {
             queue.async { [self] in
                 sessionFailed = false  // a new viewer tries again
@@ -184,7 +197,10 @@ public final class PreviewStreamer: @unchecked Sendable {
 
     /// Drops `stream` of `connection`, or every stream of it when `stream` is nil.
     public func remove(connection: StateServer.Connection, stream: UInt32? = nil) {
-        subscribers.withLock { $0.removeAll { $0.connection === connection && (stream == nil || $0.stream == stream) } }
+        subscribers.withLock {
+            $0.removeAll { $0.connection === connection && (stream == nil || $0.stream == stream) }
+            count($0)
+        }
         queue.async { [self] in releaseSessionIfUnwanted() }
     }
 

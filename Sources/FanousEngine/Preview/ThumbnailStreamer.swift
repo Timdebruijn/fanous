@@ -39,7 +39,9 @@ public final class ThumbnailStreamer: @unchecked Sendable {
     private let context: MetalContext
     private weak var compositor: Compositor?
     private let queue = DispatchQueue(label: "org.fanous.preview.thumbnails", qos: .utility)
-    private let subscribers = Mutex<[Subscriber]>([])
+    let subscribers = Mutex<[Subscriber]>([])  // internal: a test holds it (B309)
+    /// Stored by the writers under `subscribers`' lock, so the compositor thread reads it without it (B309).
+    private let subscriberCount = Atomic<Int>(0)
     /// Per layer (0-based) for CITP: the latest JPEG, black at the layer's cell size while it shows nothing.
     private let latest = Mutex<[Thumb]>([])
     /// Set by the CITP server: true while a console streams a layer.
@@ -82,7 +84,7 @@ public final class ThumbnailStreamer: @unchecked Sendable {
 
     // MARK: Subscribers
 
-    public var hasSubscribers: Bool { subscribers.withLock { !$0.isEmpty } }
+    public var hasSubscribers: Bool { subscriberCount.load(ordering: .acquiring) > 0 }
     public var wantsFrames: Bool { alwaysEncode || hasSubscribers || externalWanted?() == true }
     /// Compositor thread: thumbnails are wanted and this tick is a pass tick (the compositor needs pixels only then).
     var wantsPass: Bool { wantsFrames && isPassTick && !encoding.load(ordering: .relaxed) }
@@ -101,13 +103,17 @@ public final class ThumbnailStreamer: @unchecked Sendable {
         subscribers.withLock {
             announce()
             $0.append(subscriber)
+            subscriberCount.store($0.count, ordering: .releasing)
         }
         queue.async { [self] in stale.insert(subscriber.key) }
     }
 
     /// Drops `stream` of `connection`, or every stream of it when `stream` is nil.
     func remove(connection: StateServer.Connection, stream: UInt32? = nil) {
-        subscribers.withLock { $0.removeAll { $0.connection === connection && (stream == nil || $0.stream == stream) } }
+        subscribers.withLock {
+            $0.removeAll { $0.connection === connection && (stream == nil || $0.stream == stream) }
+            subscriberCount.store($0.count, ordering: .releasing)
+        }
     }
 
     /// CITP streaming frame of layer `index` (0-based): its latest JPEG (black while it shows nothing), nil before the
