@@ -78,6 +78,7 @@ link here. Back to the [index](../README.md).
 | The black lift and the black offset scale with the output's intensity (the Output fixture and the Intensity field), while the projectors' own black does not: a dimmed output shows its seams again. Tune them at 100 % and dim with the Master or the layers. | — |
 | Colour gain, black lift and black offset assume a gamma-2.2 projector; there is no per-output gamma for them. | — |
 | A permanent dissolve on layers that also run Blur and Edge needs more memory than the compositor's documented budget: 16 such layers at 1080p60 showed texture misses. | B148 |
+| While the engine is down (a restart, a crash) the output displays show the Mac's desktop: the engine's windows are gone and nothing covers the displays until it binds them again. Make that desktop black ([Show-day checklist](../show-day-checklist.md#mac-settings-once-per-show-machine)). | B327 |
 
 ## Show mode and the machine
 
