@@ -4,6 +4,7 @@
 
 /// Enumerated parameter values. Raw values are the band order in the channel map.
 
+/// The raw value is on the wire (the sync packet's range, B426) and in project files: never reorder, append only.
 public enum PlayMode: Int, CaseIterable, Codable, Sendable {
     case loopForward, loopReverse, onceHold, onceHoldReverse, onceBlack, onceBlackReverse, bounce, freeze, timecode, scrub
 }

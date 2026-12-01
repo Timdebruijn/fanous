@@ -248,11 +248,18 @@ for a movie in a codec Fanous cannot decode, such as H.264) and caches both unde
 then, and a layer pointing at the file shows "no file" until the probe is
 done. The same thumbnails go to a console over CITP and stand in on the
 Layers screen for a layer that shows nothing. A file that changes, moves or
-is renamed is probed again. A file the engine stopped on while reading it, while a layer opened it or
+is renamed is probed again, and a layer whose open of it failed opens it again once it is read. A file that is still being
+written (a copy in Finder, an export) is read once neither its size nor its date has
+changed for 2 seconds; until then its tile reads "probing…". A file the engine stopped on while reading it, while a layer opened it or
 while it was decoded as an image mask (a crash, or a power cut) is read once
-more at the next start; after the second time it is listed as unreadable and not read again until it changes,
+more at the next start; after the second time in two starts in a row it is listed as unreadable and not read again until it changes,
 so a file that crashes the engine while it is read cannot keep it from starting (a still used as an image mask that
-is listed so is treated as a missing mask). After an update that rewords the reasons, every file that is not playable
+is listed so is treated as a missing mask). For a layer this covers the open and the movie's first frames (the
+first eight, for five seconds at most), and a frame that takes over a second to decode until it is done (a Force Quit
+or a power cut then; a normal quit is not counted), counted apart from the open: a stop in the open and one in such a
+frame are not two of a kind, and a playback of the file that decoded its first frames and has stopped without such a
+frame starts that count again; a crash at a
+later frame of a file whose first frames decode is not counted. After an update that rewords the reasons, every file that is not playable
 (needs transcode, unreadable) is probed again once and shows "probing…" until then; playable files and files listed
 as stopping the engine twice are not touched. The cache is saved every 200 files or 2 seconds while files are read,
 when the reading is done and when the engine stops, and not in show mode (it is saved when show mode ends), so after a
@@ -264,15 +271,19 @@ then.
 
 ## Audio
 
-A movie's audio plays on the Mac's default output device in one stereo mix
-with every other layer: no device choice, no routing. The sound is timed to
+A movie's audio plays in one stereo mix with every other layer, on the Mac's
+default output device or the one chosen on the Outputs screen's
+[Audio tab](screens/outputs.md#audio-tab); there is no routing per layer. A
+chosen device that is not connected plays nothing, never the Mac's speakers
+instead: the tab says "Not connected: no sound plays" and the readiness item
+**Audio device connected** fails. The sound is timed to
 when it is heard: the latency the output device reports is taken off (the
 log's "audio output opened" line names it), so AirPlay and Bluetooth play
-too. A display or LED processor that delays the picture is covered by
-`audio.offsetMs` in `settings.json` (−200 to +200 ms, positive plays the
-sound later, read at engine start); set it after a clap check, and see the
+too. A display or LED processor that delays the picture is covered by the
+Audio tab's Offset (`audio.offsetMs` in `settings.json`, −200 to +200 ms,
+positive plays the sound later); set it after a clap check, and see the
 [known limitations](reference/known-limitations.md#media-and-inputs) for
-what a positive offset does to a cut. Per layer, the Audio
+what a positive offset does to a retrigger. Per layer, the Audio
 volume channel (48, 0 by default, so a clip is silent until the console or a
 cue raises it) and Audio pan (49) apply, and a dissolve crossfades the sound
 with the picture; the layer's intensity does not change the volume. A file
@@ -283,6 +294,15 @@ at the device. A layer has sound only while it plays forward at 100 % (layer
 speed × Master speed, within half a percent); Freeze, Scrub, Timecode and the
 reverse half of Bounce are silent, so sound never follows chased timecode
 ([Console setup](console-setup.md#channels-that-bite)).
+
+The engine plays interleaved LPCM audio (what Import and Transcode write)
+with a sample rate of 1 Hz to 768 kHz. A movie with any other
+audio track (AAC in a `.mov` put in the library folder directly, a sample
+rate outside that range) plays its picture without sound: the layer's row
+shows a yellow **Warning** and "plays without sound: " with the reason, and
+the log says "audio track not played". The Media screen still lists the file
+as playable, with its track's sample rate on the tile. Import the file again
+or export it with uncompressed audio.
 
 ## The library on a second Mac
 

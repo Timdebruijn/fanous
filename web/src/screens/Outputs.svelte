@@ -12,7 +12,7 @@
   }
 
   // handle: the selected point (JSON pointer); group: what moves with it in remote mode (lib/remote.ts)
-  const ui = $state({ selected: 0, canvas: 1, tab: 'outputs' as 'canvases' | 'outputs' | 'warp', mapper: 'cornerPin' as MapperMode, slice: 0, handle: null as string | null, group: 'point' as Group, maskAdd: false, draft: null as MapPoint[] | null, tool: null as MaskTool | null, remote: storedRemote() });
+  const ui = $state({ selected: 0, canvas: 1, tab: 'outputs' as 'canvases' | 'outputs' | 'warp' | 'audio', mapper: 'cornerPin' as MapperMode, slice: 0, handle: null as string | null, group: 'point' as Group, maskAdd: false, draft: null as MapPoint[] | null, tool: null as MaskTool | null, remote: storedRemote() });
   function setRemote(on: boolean) {
     ui.remote = on;
     ui.group = 'point';
@@ -23,6 +23,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import NudgePad from '../components/NudgePad.svelte';
+  import OutputAudio from '../components/OutputAudio.svelte';
   import OutputColour from '../components/OutputColour.svelte';
   import OutputMapper from '../components/OutputMapper.svelte';
   import PresetStrip from '../components/PresetStrip.svelte';
@@ -405,7 +406,7 @@
 <div class="toolbar">
   <h1>Outputs &amp; Mapping</h1>
   <div class="segmented" role="group" aria-label="Section">
-    {#each [['canvases', 'Canvases'], ['outputs', 'Outputs'], ['warp', 'Warp & Slices']] as const as [tab, text] (tab)}
+    {#each [['canvases', 'Canvases'], ['outputs', 'Outputs'], ['warp', 'Warp & Slices'], ['audio', 'Audio']] as const as [tab, text] (tab)}
       <button type="button" class="btn" aria-pressed={ui.tab === tab} onclick={() => (ui.tab = tab)}>{text}</button>
     {/each}
   </div>
@@ -439,6 +440,9 @@
   </div>
 {/if}
 
+{#if ui.tab === 'audio'}
+<div class="audio"><OutputAudio /></div>
+{:else}
 <div class="screen">
   {#if ui.tab === 'outputs'}
     <section class="walls" aria-label="Projector walls">
@@ -786,8 +790,10 @@
     {/if}
   </section>
 </div>
+{/if}
 
 <style>
+  .audio { padding: 16px; max-width: 900px; }
   .screen { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
   .list { flex: 1 1 280px; max-width: 340px; display: flex; flex-direction: column; gap: 8px; }
   .walls { flex: 1 1 100%; display: flex; flex-direction: column; gap: 12px; }

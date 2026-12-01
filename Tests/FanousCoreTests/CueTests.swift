@@ -275,4 +275,43 @@ import Testing
         _ = engine.tick(at: 3)
         #expect(engine.changed == [file], "a fire changes its values even when they are the ones held")
     }
+
+    /// B446: a fade starts from what shows (`shown`, read once for the fire's values), not from the cue list's own last
+    /// value; a snap asks nothing; without a shown value (no such fixture) the list's own value as before.
+    @Test func aFadeStartsFromWhatShows() {
+        func intensity(_ raw: UInt16) -> CueValue { CueValue(fixture: .layer(1), parameter: .layer(.intensity), raw: raw) }
+        var engine = CueEngine(list: CueList(cues: [
+            Cue(number: 1, fadeTime: 0, values: [intensity(65535)]),
+            Cue(number: 2, fadeTime: 3, values: [intensity(0)]),
+            Cue(number: 3, fadeTime: 3, values: [intensity(65535)]),
+        ]))
+        var asked: [[CueValue]] = []
+        engine.go(at: 0) { asked.append($0); return [12345] }
+        #expect(asked.isEmpty, "a snap read what shows")
+        _ = engine.tick(at: 0)
+        engine.go(at: 1) { asked.append($0); return [32768] }  // a fader took it to 50 %
+        #expect(asked == [[intensity(0)]])
+        #expect(engine.tick(at: 1).first?.raw == 32768, "the fade's first step is what showed")
+        #expect(engine.tick(at: 2.5).first?.raw == 16384)
+        engine.goto(number: 1, at: 10)
+        _ = engine.tick(at: 10)
+        engine.goto(number: 2, at: 11) { _ in [nil] }
+        #expect(engine.tick(at: 11).first?.raw == 65535, "nothing shown: from the list's own value")
+        var choices = CueEngine(list: CueList(cues: [Cue(number: 1, fadeTime: 3, values: [CueValue(fixture: .layer(1), parameter: .layer(.file), raw: 2)])]))
+        choices.go(at: 0) { asked.append($0); return [nil] }
+        #expect(asked.count == 1, "a cue that only switches choices read what shows")
+    }
+
+    /// B446: a fade fired in the same step as a snap of the same value (a Follow of 0, two timecode triggers in one frame)
+    /// starts from the snap, not from what showed before the step: cue 1 snaps to 100 % with Follow 0, cue 2 fades to 0.
+    @Test func aFadeAfterASnapInTheSameStepStartsFromTheSnap() {
+        func intensity(_ raw: UInt16) -> CueValue { CueValue(fixture: .layer(1), parameter: .layer(.intensity), raw: raw) }
+        var engine = CueEngine(list: CueList(cues: [
+            Cue(number: 1, fadeTime: 0, values: [intensity(65535)], followTime: 0),
+            Cue(number: 2, fadeTime: 2, values: [intensity(0)]),
+        ]))
+        engine.go(at: 0) { _ in [0] }
+        #expect(engine.tick(at: 0) { _ in [0] }.first?.raw == 65535, "the follow's fade started from what showed before the snap")
+        #expect(engine.current?.number == 2)
+    }
 }

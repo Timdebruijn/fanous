@@ -212,7 +212,7 @@ import Testing
         let old = try #require(osc.udp.listener)
         store.queue.sync { osc.udp.stateChanged(.failed(.posix(.ENETDOWN)), of: old) }
         #expect(await waitUntil { store.queue.sync { osc.flows.flows.isEmpty } }, "flows of the failed listener left")
-        #expect(await waitUntil { osc.failure == nil && osc.udp.listener !== old && osc.boundUDPPort == port })
+        #expect(await waitUntil { osc.failure == nil && osc.udp.listener !== old && osc.boundUDPPort == port }, "\(osc.failure ?? "no failure")")
 
         let (pong, from) = try await offPool { () -> (OSCPacket?, UInt16) in
             for _ in 0..<50 {

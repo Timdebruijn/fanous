@@ -25,7 +25,7 @@ public enum SACN {
     public static func parse(_ b: [UInt8]) throws -> Packet {
         guard b.count >= 48 else { throw ParseError.tooShort }
         guard b[0] == 0, b[1] == 0x10, b[2] == 0, b[3] == 0 else { throw ParseError.badPreamble }
-        guard Array(b[4..<16]) == acnIdentifier else { throw ParseError.badIdentifier }
+        guard b[4..<16].elementsEqual(acnIdentifier) else { throw ParseError.badIdentifier }
         let rootLength = try pduLength(b, at: 16)
         guard 16 + rootLength <= b.count else { throw ParseError.badLength }
         let end = 16 + rootLength

@@ -158,6 +158,59 @@ public final class LayerPlayback: @unchecked Sendable {
     var clock = LayerClock()
     /// The clock followed a sync master last tick (DESIGN.md §23.3).
     var following = false
+    /// Scrub, timecode, freeze and a slave whose master sends rate 0: the direction the position moves, the decoder's and
+    /// the selection's (B373); see `followMotion`. Otherwise the play direction.
+    private(set) var motion = 1
+    /// The furthest position reached in `motion`'s direction since it last turned.
+    private var motionTurn = 0.0
+    /// The clock played at its own rate last tick (or this is the first tick): the next move is where play left the clock
+    /// (a cut to the In point on a switch to Scrub), not motion.
+    private var fromPlay = true
+    /// A seek just took its own sign (Scrub, Freeze): the first move after it sets the direction outright, so a jump back
+    /// followed by a slow scrub forward does not wait for the turn.
+    private var signFromNextMove = false
+    /// How far the position must come back from the furthest point it reached before `motion` turns (B373 review): ±1 frame
+    /// of noise on a slow move (a fader's jitter, a chase stepping back over a frame boundary) keeps the decoder going its
+    /// way, a scrub back one frame a tick turns it on its third tick. Measured on the stale-frame rig: at 2 frames that noise
+    /// still turned it again and again (20 stale ticks where main has 1).
+    static let motionTurnFrames = 2.5
+
+    /// The clock plays in `direction` (its own rate): `motion` starts from there when the position is moved from outside.
+    func moves(_ direction: Int) {
+        motion = direction
+        motionTurn = clock.position
+        fromPlay = true
+        signFromNextMove = false
+    }
+
+    /// `motion` after the clock moved from `before` to its position this tick; it turns once the position is `turn` frames
+    /// back from the furthest point it reached. No motion: a retrigger, the first tick after the clock played at its own
+    /// rate, and a seek (a move further than `reach`): the next moves are measured from where they landed. A seek takes its
+    /// own sign when `seekTakesSign` (Scrub, Freeze: a flick forward after a scrub back goes forward), and so does the first
+    /// move after it; else the direction stays (Timecode, whose wraps within in and out are seeks).
+    func followMotion(from before: Double, reach: Double, turn: Double = motionTurnFrames, seekTakesSign: Bool, retriggered: Bool) -> Int {
+        let position = clock.position, moved = position - before
+        defer { fromPlay = false }
+        if fromPlay || retriggered {
+            motionTurn = position
+        } else if !(abs(moved) <= reach) {
+            if seekTakesSign, moved != 0 {
+                motion = moved < 0 ? -1 : 1
+                signFromNextMove = true
+            }
+            motionTurn = position
+        } else if signFromNextMove, moved != 0 {
+            motion = moved < 0 ? -1 : 1
+            motionTurn = position
+            signFromNextMove = false
+        } else if (position - motionTurn) * Double(motion) >= 0 {
+            motionTurn = position
+        } else if abs(position - motionTurn) >= turn {
+            motion = -motion
+            motionTurn = position
+        }
+        return motion
+    }
     var hold = InvisibilityHold()
     var currentShown = -1
     var previousShown = -1
@@ -170,7 +223,7 @@ public final class LayerPlayback: @unchecked Sendable {
     /// still reads the held picture. Outside a drain the pop loop keeps the shown slot (`currentShown`), so there
     /// `holdFrame` is the slot itself. After a seek lands, `held` keeps the old picture (one ProRes frame, about 8 MB
     /// at 1080p 4:2:2) until the next drain or the playback's end.
-    private let held: DecodedFrame
+    let held: DecodedFrame
     /// The mixer channel this playback's decoder fills (movies with an audio track only).
     public var audioChannel: LayerAudioChannel? { decoder?.audioChannel }
 
@@ -225,8 +278,10 @@ public final class LayerPlayback: @unchecked Sendable {
         return !(ring?.isEmpty ?? true)
     }
 
-    /// The frame to draw for media frame `index` (compositor thread).
-    func frame(at index: Int, direction: Int) -> DecodedFrame? {
+    /// The frame to draw for media frame `index` (compositor thread). `tick`: the compositor tick that draws it;
+    /// `finished`: every tick before this one has completed on the GPU (B405). The defaults (a caller that draws nothing
+    /// concurrently) free pictures as soon as the selection lets go of them.
+    func frame(at index: Int, direction: Int, tick: Int = 0, finished: Int = .max) -> DecodedFrame? {
         if let still { return still }
         if let live {
             let latest = live.latestFrame  // once: the fields below are one frame's
@@ -236,19 +291,20 @@ public final class LayerPlayback: @unchecked Sendable {
             liveFrame.bottomUp = latest?.bottomUp ?? false
             return latest == nil ? nil : liveFrame
         }
-        return select(index: index, direction: direction)
+        return select(index: index, direction: direction, tick: tick, finished: finished)
     }
 
-    /// Picks the ring frame for `index`, releasing frames that are no longer
-    /// needed. The previously shown frame is kept one tick for the GPU.
-    private func select(index: Int, direction: Int) -> DecodedFrame? {
+    /// Picks the ring frame for `index`, releasing frames that are no longer needed: a picture goes back to the decode
+    /// thread only once the command buffer of the last tick that drew it has completed (B405), and the pop loop keeps last
+    /// tick's shown frame and the one shown before it.
+    private func select(index: Int, direction: Int, tick: Int, finished: Int) -> DecodedFrame? {
         guard let ring else { return nil }
         var freed = false
         defer { if freed { decoder?.nudge() } }  // a slot is free again: the decode thread may be asleep on a full ring
         let n = frameCount
         func behind(_ f: Int) -> Int { direction > 0 ? (index - f + n) % n : (f - index + n) % n }
         while ring.count > 1, let head = ring.peek(0), let next = ring.peek(1) {
-            if head.frameIndex == previousShown || head.frameIndex == currentShown { break }
+            if head.frameIndex == previousShown || head.frameIndex == currentShown || head.drawnAt >= finished { break }
             // the next frame is as close or closer, or the head is behind the clock: after a bounce's turn the old leg's last
             // frames sit in front of the new leg's (B293). A frame ahead reads as `count - k` behind, so the second test is
             // sure only for clips longer than `2 * capacity + 2` frames; a shorter clip may pop a head that was ahead, which
@@ -261,7 +317,10 @@ public final class LayerPlayback: @unchecked Sendable {
                 break
             }
         }
-        guard ring.count > 0 else { return holdFrame }
+        guard ring.count > 0 else {
+            holdFrame?.drawnAt = tick
+            return holdFrame
+        }
         var best: DecodedFrame?  // the whole ring: with frames decoded ahead the clock's frame can be anywhere in it (B372)
         for i in 0..<ring.count {
             guard let f = ring.peek(i) else { break }
@@ -273,9 +332,14 @@ public final class LayerPlayback: @unchecked Sendable {
         // frame) and let the thread restart at the request now instead of `capacity + 2` frames later
         guard let best, behind(best.frameIndex) < ring.capacity + 2, behind(best.frameIndex) == 0 || ring.count < ring.capacity else {
             if holdFrame == nil, let best { (holdFrame, holdFrameIndex) = (best, best.frameIndex) }  // never shown (held invisible): better a stale picture than none until the seek lands
-            if let holdFrame, holdFrame !== held { held.exchange(with: holdFrame); self.holdFrame = held }  // the slot is freed below (B386)
-            freed = true
-            ring.drain()
+            // B405: the drain hands the ring's pictures but the held one, and `held`'s old one, to the decode thread; while a
+            // command buffer may still read one of them the layer holds and the ring stays as it is, until the GPU is done
+            if drainable(keeping: holdFrame, ring: ring, finished: finished) {
+                if let holdFrame, holdFrame !== held { held.exchange(with: holdFrame); self.holdFrame = held }  // the slot is freed below (B386)
+                freed = true
+                ring.drain()
+            }
+            holdFrame?.drawnAt = tick
             return holdFrame
         }
         if best.frameIndex != currentShown {
@@ -284,14 +348,26 @@ public final class LayerPlayback: @unchecked Sendable {
         }
         holdFrame = best
         holdFrameIndex = best.frameIndex
+        best.drawnAt = tick
         return best
     }
 
-    /// Lets go of the audio channel (compositor at retire, loader at stop): silence, no producer. Only the first call
-    /// touches the channel: by the loader's stop of a retired playback the channel may be the next file's (B399).
-    func releaseAudio() {
+    /// No command buffer may still read a picture that a drain keeping `kept` would hand to the decode thread (B405): the
+    /// ring's other frames, and `held`'s old picture when `kept` is a slot that exchanges with it.
+    private func drainable(keeping kept: DecodedFrame?, ring: FrameRing, finished: Int) -> Bool {
+        if kept !== held, held.drawnAt >= finished { return false }
+        for i in 0..<ring.count {
+            if let f = ring.peek(i), f !== kept, f.drawnAt >= finished { return false }
+        }
+        return true
+    }
+
+    /// Lets go of the audio channel (compositor at retire, loader at stop): no producer, and silence from the host time
+    /// `stamp` (the compositor's target, B472; 0, the loader's: at once). Only the first call touches the channel: by
+    /// the loader's stop of a retired playback the channel may be the next file's (B399).
+    func releaseAudio(atHostNanos stamp: UInt64 = 0) {
         guard let decoder, decoder.audioEnabled.exchange(false, ordering: .acquiring), let channel = decoder.audioChannel else { return }  // pairs with the swap's release
-        channel.setState(wantedPTS: 0, active: false, volume: 0, pan: 0)
+        channel.end(atHostNanos: stamp)
     }
 
     /// Idempotent for a movie or still (the audio release exchanges a flag, the decoder's stop stores one): a playback the
@@ -332,7 +408,19 @@ public struct LayerMediaStatus: Sendable, Equatable {
     public var frames = 0
     /// Non-square pixels (B147): `width` is the shown width; nil = 1, like the library's metadata (B146).
     public var pixelAspect: Double? = nil
-    public var error: String? = nil
+    /// The error the UI shows: why the layer's newest selection did not come before the picture's own error. Writing it
+    /// sets the picture's own error (an open, a decode, a live input), which never removes the not-come text (B380).
+    public var error: String? {
+        get { notCome ?? pictureError }
+        set { pictureError = newValue }
+    }
+    var pictureError: String? = nil
+    /// B277: why the layer's newest selection did not come ("M/N <file> …"), shown over the picture's own error. The
+    /// loader writes it; a hand-over (a whole new status) ends it.
+    var notCome: String? = nil
+    /// The layer plays, with less than the file holds (B471: a movie whose audio track the reader refuses plays without
+    /// sound); not a failure, so neither the error nor the readiness item "No decoder errors".
+    public var warning: String? = nil
     /// A capture layer's counters (frames, dropped, outOfBuffers, unusable), nil for other media.
     public var capture: CaptureInput.Counters? = nil
     public init() {}
@@ -442,14 +530,25 @@ public final class MediaLoader: @unchecked Sendable {
     public var mixer: AudioMixer?
     /// Library lookup for keys the scene's explicit list does not cover (DESIGN.md §7.4).
     public var resolver: (@Sendable (MediaKey) -> URL?)?
+    /// B348, B440: the library's marker for a file a layer opens (nil: not a library file, no library). The loader holds a
+    /// movie's until its decoder's first frames decoded, so a file whose open or first frames stop the engine is listed as
+    /// unreadable after the second such stop.
+    public var marking: (@Sendable (URL) -> LibraryIndex.DecodeMarker?)?
     /// Why a library number `resolver` has no file for is refused, when the engine says more than "no file" (B348: a file
     /// the engine stopped in twice while decoding it).
     public var refusal: (@Sendable (MediaKey) -> String?)?
+    /// The library's stamp of the playable file a number resolves to (its cache key: path, mtime, size), nil when it lists
+    /// none or it is not playable: a failed open is opened again when it changes (B299).
+    public var fileStamp: (@Sendable (MediaKey) -> String?)?
 
     /// A movie's or a still's file as an open thread hands it to the loader thread (B277): no decoder made yet.
     enum OpenedFile: @unchecked Sendable {
         case still(DecodedFrame)
-        case movie(MovieSource, audio: AudioTrackReader?)
+        /// `audio`: nil when the layer has no mixer channels; a failure plays the picture without sound (B471).
+        /// `marker`: the library's marker of the open (B348), held until the decoder's first frames decoded (B440).
+        case movie(MovieSource, audio: Result<AudioTrackReader, Error>?, marker: LibraryIndex.DecodeMarker? = nil)
+
+        var marker: LibraryIndex.DecodeMarker? { if case .movie(_, _, let marker) = self { marker } else { nil } }
     }
     /// Opens a library or scene file on an open thread of its own (B277), the audio track too when `audio`; tests stand
     /// in one that blocks.
@@ -467,8 +566,21 @@ public final class MediaLoader: @unchecked Sendable {
     /// more, and with that many on volumes that do not answer, further file opens wait until one does.
     var maxOpens = 4
     var maxOpenThreads = 8
-    /// Loader thread: the open each layer waits for; nil when none, or given up.
-    private var opening: [(id: Int, key: MediaKey, url: URL, deadline: ContinuousClock.Instant)?]
+    /// B440: the open's marker stays until the decoder has decoded this many frames: its first ring fill, the frames a
+    /// selection decodes back to back (a frozen or paused clip decodes exactly these and then sleeps); the ring's capacity.
+    var markedFrames: Int
+    /// B440: and at most this long (a decoder never asked for a frame, a clip stuck before it fills its ring), so a crash
+    /// elsewhere later in the run blames no playing file.
+    var markedFor: Duration = .seconds(5)
+    /// B440: a decode call running longer than this marks its file until it returns, so a hang that ends in a Force Quit, a
+    /// kill or a power cut counts. A normal quit sweeps the marker: a hung decode thread does not hold up the engine's stop.
+    var hangAfter: Duration = .seconds(1)
+    /// Loader thread (B440): the movies whose file the library marks, until their decoder has stopped and left its last call.
+    /// `tried`: a marker was asked for the long call in work (none comes after the library's stop or a root switch: asked once);
+    /// `long`: the playback had a long call.
+    private var watches: [(decoder: LayerDecoder, marker: LibraryIndex.DecodeMarker, since: ContinuousClock.Instant, held: Bool, tried: Bool, long: Bool, hang: LibraryIndex.DecodeMarker?)] = []
+    /// Loader thread: the open each layer waits for; nil when none, or given up. `stamp`: `fileStamp` when it started (B299).
+    private var opening: [(id: Int, key: MediaKey, url: URL, deadline: ContinuousClock.Instant, stamp: String?)?]
     /// Loader thread: the id of each layer's newest open (file or not). An answer is played only when its id is the
     /// newest and the layer still wants its key, so neither an older open nor one the layer has moved away from (a
     /// selection still waiting for a slot) replaces the last selection.
@@ -479,11 +591,19 @@ public final class MediaLoader: @unchecked Sendable {
     /// Loader thread: the packed key of the playback last handed to each layer (what it shows), which the live-input
     /// checks follow while a file selection is still opening, was given up or failed late.
     private var shown: [UInt32]
-    /// Loader thread: why the layer's selection did not come (given up, or failed after the give-up); shown with the
-    /// picture's own status until the next hand-over, so the capture poll does not clear it.
-    private var notCome: [String?]
+    /// Loader thread (B366): a layer's file selection waiting for a free open: since when, whether it wrote "is waiting"
+    /// yet, and the not-come text that this overwrote (a selection given up before, which the layer may go back to).
+    private struct Waiting {
+        var since: ContinuousClock.Instant
+        var written = false
+        var before: String?
+    }
+    private var waiting: [Waiting?]
     /// Loader thread: the last hand-over of the layer was no playback (B363: Clear error opens such a selection again).
     private var blank: [Bool]
+    /// Loader thread: the last hand-over of the layer was a failed open of a library file, with `fileStamp` when that open
+    /// started ("" when it had none); a library change that gives the file another stamp opens it again (B299).
+    private var failedStamp: [String?]
     typealias Answer = (layer: Int, id: Int, key: MediaKey, url: URL, result: Result<OpenedFile, Error>)
     /// What the open threads hand back. They hold this box, not the loader, so a thread stuck on a gone volume keeps no
     /// stopped loader alive; after the stop it hands nothing back.
@@ -505,6 +625,7 @@ public final class MediaLoader: @unchecked Sendable {
         self.media = Dictionary(sourced.map { ($0.key, $0) }, uniquingKeysWith: { _, last in last })
         self.device = device
         self.ringCapacity = ringCapacity
+        markedFrames = ringCapacity
         self.logger = logger
         loaded = Array(repeating: 0, count: layers.count)
         syphonOpen = Array(repeating: nil, count: layers.count)
@@ -512,12 +633,13 @@ public final class MediaLoader: @unchecked Sendable {
         opening = Array(repeating: nil, count: layers.count)
         newest = Array(repeating: 0, count: layers.count)
         shown = Array(repeating: 0, count: layers.count)
-        notCome = Array(repeating: nil, count: layers.count)
+        waiting = Array(repeating: nil, count: layers.count)
         blank = Array(repeating: true, count: layers.count)
+        failedStamp = Array(repeating: nil, count: layers.count)
         openFile = { url, audio in
             if StillSource.extensions.contains(url.pathExtension.lowercased()) { return .still(try StillSource.load(url: url, device: device)) }
             let source = try blockingAwait(priority: .userInitiated) { try await MovieSource.open(url: url, device: device, poolSize: ringCapacity + 1) }  // one spare for the held frame (B386)
-            return .movie(source, audio: audio ? try blockingAwait(priority: .userInitiated) { try await AudioTrackReader.open(url: url) } : nil)
+            return .movie(source, audio: audio ? Result { try blockingAwait(priority: .userInitiated) { try await AudioTrackReader.open(url: url) } } : nil)
         }
     }
 
@@ -554,7 +676,8 @@ public final class MediaLoader: @unchecked Sendable {
         /// (a file the new root lacks shows "missing"). Generators, scene entries and "none" are left alone.
         public static let library = Changes(rawValue: 1 << 4)
         /// The library changed (a scan, a probe that made a file playable): layers showing "missing" whose folder/file
-        /// now resolves open it. Cheap when nothing is missing; signalled on every library change.
+        /// now resolves open it, and so do layers whose open of it failed once the file has another stamp (B299). Cheap
+        /// when nothing is missing or failed; signalled on every library change.
         public static let missingLibrary = Changes(rawValue: 1 << 5)
     }
     private let pendingChanges = Atomic<UInt8>(0)
@@ -596,9 +719,8 @@ public final class MediaLoader: @unchecked Sendable {
             // gone, back under another uid, or a failed session: never shared again
             if let open, captureShared[kind]?[open.uid]?.input === open.input { captureShared[kind]?[open.uid] = nil }
             if source?.running == true || open.map({ runningElsewhere.contains($0.uid) }) == true {
-                // came back, no longer in use elsewhere, or moved to another number: opened again below, unless the
-                // layer's selection is a file that has not come (B277: it keeps the last frame)
-                if loaded[i] == shown[i] { loaded[i] = .max }
+                // came back, no longer in use elsewhere, or moved to another number: opened again
+                reopenShown(i)
             } else {
                 if kind == .screens { open?.input.halt("not running") }
                 captureOpen[i] = nil  // the input stays on the layer: the last frame
@@ -621,9 +743,18 @@ public final class MediaLoader: @unchecked Sendable {
                 for i in loaded.indices {
                     let key = MediaKey(packed: loaded[i])
                     guard !key.isNone, key.folder != 0, media[key] == nil else { continue }
-                    // a missing number is retried only where it is what the layer shows (B277: not a file that has not come)
-                    if all || (loaded[i] == shown[i] && layers[i].mediaStatus.withLock { $0.kind == "missing" } && resolver?(key) != nil) {
+                    if all {
                         loaded[i] = .max  // never a packed key: opened again below
+                        continue
+                    }
+                    // a missing number, or a failed open whose file the library now stamps otherwise (B299: replaced, re-saved,
+                    // done copying; a file that fails as it is is not opened again on every change), is retried only where it
+                    // is what the layer shows, with no open in flight (B277: not a file that has not come, not twice), and only
+                    // when the number resolves (not a file listed as unreadable, B348's stopped twice among them)
+                    guard loaded[i] == shown[i], opening[i] == nil, resolver?(key) != nil else { continue }
+                    if failedStamp[i].map({ $0 != fileStamp?(key) ?? "" }) ?? layers[i].mediaStatus.withLock({ $0.kind == "missing" }) {
+                        failedStamp[i] = nil  // once per change: a retry that fails takes the stamp of then
+                        loaded[i] = .max
                     }
                 }
             }
@@ -637,18 +768,18 @@ public final class MediaLoader: @unchecked Sendable {
                         syphonOpen[i] = nil
                         layers[i].mediaStatus.withLock { $0.error = "not running" }
                     } else {
-                        // back, or its server moved to another number (a renumber, B137): the number shows what is on it now;
-                        // not while the layer's selection is a file that has not come (B277)
-                        if loaded[i] == shown[i] { loaded[i] = .max }  // never a packed key: opened again below
+                        // back, or its server moved to another number (a renumber, B137): the number shows what is on it now
+                        reopenShown(i)
                     }
                 }
             }
             if changes.contains(.captureDevices) { liveSourcesChanged(.capture) }
             if changes.contains(.screens) { liveSourcesChanged(.screens) }
             if changes.contains(.capturePermission) {
-                for i in loaded.indices where captureOpen[i] == nil {
-                    let key = MediaKey(packed: loaded[i])
-                    if media[key]?.capture != nil || isNumbered(key, .capture) { loaded[i] = .max }  // never a packed key: opened again below
+                // the camera the layer shows, also while its file selection has not come or waits (B366)
+                for i in shown.indices where captureOpen[i] == nil {
+                    let key = MediaKey(packed: shown[i])
+                    if media[key]?.capture != nil || isNumbered(key, .capture) { reopenShown(i) }
                 }
             }
             for (i, open) in captureOpen.enumerated() {
@@ -663,7 +794,7 @@ public final class MediaLoader: @unchecked Sendable {
                     }
                 let format = input.format, counters = input.counters
                 layers[i].mediaStatus.withLock { status in
-                    if status.error != notCome[i] ?? error { status.error = notCome[i] ?? error }
+                    if status.pictureError != error { status.pictureError = error }
                     if status.fps != fps { status.fps = fps }
                     if status.codec != format.subtype { status.codec = format.subtype }
                     (status.width, status.height) = (format.width, format.height)  // a card follows its input
@@ -672,6 +803,7 @@ public final class MediaLoader: @unchecked Sendable {
             }
             takeAnswers()
             giveUpLateOpens()
+            watchDecodes()
             for (i, layer) in layers.enumerated() {
                 let retired = layer.retired.withLock { list -> [LayerPlayback] in
                     let copy = list
@@ -686,25 +818,45 @@ public final class MediaLoader: @unchecked Sendable {
                 }
                 if layer.clearErrorRequested.exchange(false, ordering: .relaxed) {
                     // B363: Clear error empties the status's error. A selection is opened again only where the layer shows
-                    // nothing for it (B299: a failed open is otherwise retried only when the selection changes; a missing
-                    // number; a live source absent at its open): a live input that went away keeps its last frame, a
+                    // nothing for it (B299: a failed open is otherwise retried only when the selection or the file changes; a
+                    // missing number; a live source absent at its open): a live input that went away keeps its last frame, a
                     // playing movie with decode errors (B342) is not cut to its start, and a selection that has not come
                     // (B277) starts no second open on the same volume.
                     let failed = layer.mediaStatus.withLock { status in
-                        defer { status.error = nil }
+                        defer { (status.error, status.notCome) = (nil, nil) }
                         return status.error != nil
                     }
+                    waiting[i]?.before = nil  // a cleared text does not come back with its selection
                     if failed, opening[i] == nil, loaded[i] == shown[i], blank[i] { loaded[i] = .max }  // never a packed key: opened again below
-                    notCome[i] = nil
                 }
                 let want = layer.wanted.load(ordering: .relaxed)
-                guard want != loaded[i] else { continue }
+                guard want != loaded[i] else {
+                    // back to what it has while a selection waited for a free open (B366): its "is waiting" goes; a
+                    // selection given up before (loaded, not shown) says again that it has not come
+                    if let wait = waiting[i] {
+                        waiting[i] = nil
+                        if wait.written { layer.mediaStatus.withLock { $0.notCome = loaded[i] == shown[i] ? nil : wait.before } }
+                    }
+                    continue
+                }
                 var file: URL?
                 let playback = autoreleasepool { open(MediaKey(packed: want), layer: i, file: &file) }
                 if let file {
                     // B277: the layer's open in flight answers or is given up first, and with all open slots taken the
-                    // layer keeps its picture and asks again on the next pass
-                    guard opening[i] == nil, opening.count(where: { $0 != nil }) < maxOpens, openThreads < maxOpenThreads else { continue }
+                    // layer keeps its picture and asks again on the next pass; one that has waited a whole deadline says so
+                    // (B366: all open threads stuck on volumes that do not answer)
+                    guard opening[i] == nil, opening.count(where: { $0 != nil }) < maxOpens, openThreads < maxOpenThreads else {
+                        var wait = waiting[i] ?? Waiting(since: .now)
+                        if wait.since.duration(to: .now) >= openDeadline {
+                            if !wait.written { (wait.written, wait.before) = (true, layer.mediaStatus.withLock { $0.notCome }) }
+                            notCome(i, MediaKey(packed: want), "\(file.lastPathComponent) is waiting: earlier files are not answering")
+                        }
+                        waiting[i] = wait
+                        continue
+                    }
+                    // its open starts: "is waiting", or why an earlier selection did not come, no longer holds
+                    layer.mediaStatus.withLock { if $0.notCome != nil { $0.notCome = nil } }
+                    waiting[i] = nil
                     loaded[i] = want
                     startOpen(MediaKey(packed: want), url: file, layer: i)
                 } else {
@@ -712,6 +864,7 @@ public final class MediaLoader: @unchecked Sendable {
                     // not given up over this selection's status)
                     loaded[i] = want
                     opening[i] = nil
+                    waiting[i] = nil
                     lastID += 1
                     newest[i] = lastID
                     hand(playback, of: want, to: i)
@@ -720,8 +873,14 @@ public final class MediaLoader: @unchecked Sendable {
         }
         answers.list.withLock { list in
             answers.stopped.store(true, ordering: .relaxed)  // under the lock: no thread appends after this
+            for answer in list { (try? answer.result.get())?.marker?.end(clean: false) }
             list.removeAll()
         }
+        for watch in watches {  // a stop of our own: no blame (B440)
+            watch.marker.end(clean: false)
+            watch.hang?.end(clean: false)
+        }
+        watches.removeAll()
         for layer in layers {
             layer.pending.withLock { box in
                 box.playback?.stop()
@@ -736,7 +895,7 @@ public final class MediaLoader: @unchecked Sendable {
     private func hand(_ playback: LayerPlayback?, of key: UInt32, to layer: Int) {
         shown[layer] = key
         blank[layer] = playback == nil
-        notCome[layer] = nil
+        failedStamp[layer] = nil
         layers[layer].pending.withLock { box in
             box.playback?.stop()  // replaced before the compositor took it
             box.set = true
@@ -749,18 +908,27 @@ public final class MediaLoader: @unchecked Sendable {
         lastID += 1
         let id = lastID
         newest[layer] = id
-        opening[layer] = (id, key, url, .now + openDeadline)
+        opening[layer] = (id, key, url, .now + openDeadline, fileStamp?(key))
         openThreads += 1
         let audio = mixer.map { layer * 2 + 1 < $0.channels.count } ?? false
-        let openFile = openFile, answers = answers, wake = wake
+        let openFile = openFile, answers = answers, wake = wake, marking = marking
         let thread = Thread {
             let signpost = Signposts.id(Thread.current)
             Signposts.begin("open", id: signpost)
-            let result = Result { try autoreleasepool { try openFile(url, audio) } }
-            Signposts.end("open", id: signpost)
-            answers.list.withLock { list in
-                if !answers.stopped.load(ordering: .relaxed) { list.append((layer, id, key, url, result)) }
+            let marker = marking?(url)
+            var result = Result { try autoreleasepool { try openFile(url, audio) } }
+            if case .success(.movie(let source, let reader, nil)) = result, let marker {
+                result = .success(.movie(source, audio: reader, marker: marker))  // ended by the loader (B440)
+            } else {
+                marker?.end()  // failed, or a still: decoded in the open
             }
+            Signposts.end("open", id: signpost)
+            let taken = answers.list.withLock { list in
+                guard !answers.stopped.load(ordering: .relaxed) else { return false }
+                list.append((layer, id, key, url, result))
+                return true
+            }
+            if !taken { (try? result.get())?.marker?.end(clean: false) }  // the loader stopped: no decoder comes (B440)
             wake.signal()
         }
         thread.name = "org.fanous.media.open"
@@ -783,16 +951,15 @@ public final class MediaLoader: @unchecked Sendable {
             let i = answer.layer
             openThreads -= 1
             let givenUp = opening[i]?.id != answer.id
+            let stamp = givenUp ? nil : opening[i]?.stamp
             if !givenUp { opening[i] = nil }
             guard answer.id == newest[i], layers[i].wanted.load(ordering: .relaxed) == answer.key.packed else {
                 if answer.id == newest[i] {
                     loaded[i] = .max  // never a packed key: what the layer wants now is opened below
-                    if notCome[i] != nil {  // its error is about a selection the layer has left
-                        notCome[i] = nil
-                        layers[i].mediaStatus.withLock { $0.error = nil }
-                    }
+                    layers[i].mediaStatus.withLock { $0.notCome = nil }  // about a selection the layer has left
                 }
                 logger.info("media open answered after a newer selection, dropped", metadata: ["layer": "\(i + 1)", "media": "\(answer.key)"])
+                (try? answer.result.get())?.marker?.end(clean: false)  // no decoder comes for it: its frames are not through (B440)
                 continue
             }
             if givenUp, case .failure(let error) = answer.result {  // the picture and its status stay, with the error
@@ -803,6 +970,12 @@ public final class MediaLoader: @unchecked Sendable {
             let playback = autoreleasepool { finish(answer.key, layer: i, url: answer.url, answer.result) }
             (syphonOpen[i], captureOpen[i]) = (nil, nil)
             hand(playback, of: answer.key.packed, to: i)
+            // B299: the stamp of when the open started: a file replaced (and probed) while it ran has another one now, and the
+            // library change that said so was passed over while the open was in flight, so the next pass compares again
+            if playback == nil, answer.key.folder != 0, media[answer.key] == nil {
+                failedStamp[i] = stamp ?? ""
+                changed(.missingLibrary)
+            }
         }
     }
 
@@ -821,21 +994,76 @@ public final class MediaLoader: @unchecked Sendable {
         }
     }
 
+    /// Loader thread (B440): the open's marker of each movie goes once its decoder has decoded `markedFrames` frames (the
+    /// file came through: its stop count is used up), was stopped (retired, replaced) or `markedFor` passed (the count stays
+    /// for the file's next decode); then a decode call running past `hangAfter` marks the file again until it returns, with
+    /// the file's hang count (a kind of its own: an open stop and a hang stop are not two of one failure). A watch ends when
+    /// its decoder is stopped and out of its last call; a playback that decoded its first frames and had no long call uses
+    /// up the hang count then. Nothing here touches the decode thread beyond reading its two atomics.
+    private func watchDecodes() {
+        guard !watches.isEmpty else { return }
+        let now = DispatchTime.now().uptimeNanoseconds
+        let hangNanos = UInt64(hangAfter / .nanoseconds(1))
+        for i in watches.indices.reversed() {
+            let decoder = watches[i].decoder
+            if watches[i].held {
+                let through = decoder.decoded.load(ordering: .relaxed) >= markedFrames
+                if through || !decoder.isRunning || watches[i].since.duration(to: .now) >= markedFor {
+                    watches[i].marker.end(clean: through)
+                    watches[i].held = false
+                }
+            }
+            let started = decoder.decodeStarted.load(ordering: .relaxed)
+            let overrun = started != 0 && now > started && now - started >= hangNanos
+            if overrun { watches[i].long = true }
+            if overrun, !watches[i].held, !watches[i].tried {
+                watches[i].tried = true
+                watches[i].hang = watches[i].marker.again()
+                logger.warning("decode call not returning: its file is marked until it does", metadata: [
+                    "file": "\(watches[i].marker.url.lastPathComponent)", "after": "\(hangAfter)", "marked": "\(watches[i].hang != nil)",
+                ])
+            } else if !overrun, watches[i].tried {
+                watches[i].hang?.end(clean: false)  // the call returned: a hang is no proof the file decodes
+                (watches[i].hang, watches[i].tried) = (nil, false)
+            }
+            if !decoder.isRunning, started == 0 {
+                if !watches[i].long, decoder.decoded.load(ordering: .relaxed) >= markedFrames { watches[i].marker.playedWithoutLongCall() }
+                watches.remove(at: i)
+            }
+        }
+    }
+
     /// Loader thread (B277): the layer's status keeps describing its picture and gains why `key` did not come.
+    /// `web/src/lib/layers.ts` (`selectionError`) reads this text's `M/N ` prefix and its two forms.
     private func notCome(_ layer: Int, _ key: MediaKey, _ text: String) {
-        notCome[layer] = "\(key) \(text)"
-        layers[layer].mediaStatus.withLock { $0.error = notCome[layer] }
+        let text = "\(key) \(text)"
+        layers[layer].mediaStatus.withLock { if $0.notCome != text { $0.notCome = text } }
+    }
+
+    /// Loader thread (B366): the live input the layer shows came back or moved to another number. It is opened again,
+    /// also while the layer's newest selection is a file that has not come or waits for a free open: that file is left
+    /// alone (it still plays when it answers) and the status keeps saying it did not come.
+    private func reopenShown(_ layer: Int) {
+        // what the layer wants decides, not `loaded`: a file waiting for a free open has not set `loaded` yet
+        guard layers[layer].wanted.load(ordering: .relaxed) != shown[layer] else {
+            loaded[layer] = .max  // never a packed key: opened again in the loop
+            return
+        }
+        var file: URL?
+        let playback = open(MediaKey(packed: shown[layer]), layer: layer, file: &file, keepNotCome: true)  // a live input, never a file
+        hand(playback, of: shown[layer], to: layer)
     }
 
     /// Loader thread: the playback of `key` on `layer`, or nil (status says why). A movie or a still file is not opened
     /// here: `file` is set to it and the caller opens it on a thread of its own (B277), which a slow volume can hold up.
-    private func open(_ key: MediaKey, layer: Int, file: inout URL?) -> LayerPlayback? {
+    /// `keepNotCome`: the new status keeps the not-come text, written under the same lock (`reopenShown`).
+    private func open(_ key: MediaKey, layer: Int, file: inout URL?, keepNotCome: Bool = false) -> LayerPlayback? {
         var status = LayerMediaStatus()
         status.folder = key.folder
         status.file = key.file
         // a file leaves the books on what the layer shows until its playback is handed over (takeAnswers)
         let books = (syphonOpen[layer], captureOpen[layer])
-        defer { if file == nil { layers[layer].mediaStatus.withLock { $0 = status } } else { (syphonOpen[layer], captureOpen[layer]) = books } }
+        defer { if file == nil { layers[layer].mediaStatus.withLock { if keepNotCome { status.notCome = $0.notCome }; $0 = status } } else { (syphonOpen[layer], captureOpen[layer]) = books } }
         syphonOpen[layer] = nil
         captureOpen[layer] = nil
         guard !key.isNone else { return nil }
@@ -931,6 +1159,12 @@ public final class MediaLoader: @unchecked Sendable {
         }
     }
 
+    /// The decoder's `failing` for `key` on `layer` (B342): a file whose frames fail shows it like a failed open; a
+    /// dissolve's outgoing movie leaves the new one's alone, and a selection that has not come keeps its text (B380).
+    static func decodeFailing(_ layer: RenderLayer, _ key: MediaKey) -> @Sendable (String?) -> Void {
+        { error in layer.mediaStatus.withLock { if $0.folder == key.folder, $0.file == key.file, $0.pictureError != error { $0.pictureError = error } } }
+    }
+
     /// Loader thread: the playback of a file an open thread opened (or failed to) for `layer`; writes the layer's status.
     private func finish(_ key: MediaKey, layer: Int, url: URL, _ opened: Result<OpenedFile, Error>) -> LayerPlayback? {
         var status = LayerMediaStatus()
@@ -948,7 +1182,12 @@ public final class MediaLoader: @unchecked Sendable {
                 status.width = playback.width
                 status.height = playback.height
                 return playback
-            case .movie(let movie, let audio): (source, reader) = (movie, audio)
+            case .movie(let movie, let audio, _):
+                (source, reader) = (movie, try? audio?.get())
+                if case .failure(let error) = audio {  // B471: the picture plays; the layer and the log say why it is silent
+                    logger.warning("audio track not played", metadata: ["layer": "\(layer + 1)", "media": "\(key)", "error": "\(error)"])
+                    status.warning = "plays without sound: \(error.clientText)"
+                }
             }
             // B389: a ProRes movie the library had not shown yet (a scene's file, one still being probed)
             if warmsDecoders, MovieSource.proResCodecs.contains(source.info.codec) { DecoderWarmUp.startOnce(logger: logger) }
@@ -959,11 +1198,9 @@ public final class MediaLoader: @unchecked Sendable {
                 decoder.audioChannels = Array(mixer.channels[layer * 2 ..< layer * 2 + 2])  // the compositor picks one at the swap (B399)
                 mixer.ensureRunning()
             }
-            // B342: a file whose frames fail shows it like a failed open; a dissolve's outgoing movie leaves the new one's alone
-            decoder.failing = { [renderLayer = layers[layer]] error in
-                renderLayer.mediaStatus.withLock { if $0.folder == key.folder, $0.file == key.file, $0.error != error { $0.error = error } }
-            }
+            decoder.failing = Self.decodeFailing(layers[layer], key)
             decoder.start(name: "org.fanous.decode.\(layer + 1)")  // decodes from the compositor's first request (B294)
+            if let marker = try? opened.get().marker { watches.append((decoder, marker, .now, true, false, false, nil)) }
             logger.info("layer \(layer + 1) media \(key)", metadata: ["file": "\(url.lastPathComponent)", "codec": "\(source.info.codecName)", "size": "\(source.info.width)x\(source.info.height)@\(source.info.frameRate)"])
             if source.softwareDecoder { logger.warning("software ProRes decoder: the hardware one refused this frame size (B5)", metadata: ["layer": "\(layer + 1)", "file": "\(url.lastPathComponent)", "size": "\(source.info.width)x\(source.info.height)"]) }
             status.kind = "movie"

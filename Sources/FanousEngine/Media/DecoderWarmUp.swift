@@ -82,7 +82,7 @@ public enum DecoderWarmUp {
         }
         let session: VTDecompressionSession
         do {
-            session = try MovieSource.makeSession(description, codec: kCMVideoCodecType_AppleProRes422).0
+            session = try MovieSource.makeSession(description, codec: kCMVideoCodecType_AppleProRes422, callback: false).0  // decoded with a handler below
         } catch {
             report.skipped = "no ProRes decoder: \(error)"
             return report

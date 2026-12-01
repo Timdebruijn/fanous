@@ -35,7 +35,7 @@ public struct SACNUniverseMerger: Sendable {
             name = packet.sourceName
             priority = packet.priority
             lastSeen = time
-            slots = packet.slots + [UInt8](repeating: 0, count: 512 - packet.slots.count)
+            UniverseTable.fill(&slots, with: packet.slots)
             return true
         }
     }
@@ -82,7 +82,10 @@ public struct SACNUniverseMerger: Sendable {
     }
 
     public mutating func expire(at time: TimeInterval) {
-        sources = sources.filter { time - $0.value.lastSeen <= Self.timeout }
+        // a new dictionary only when a source timed out (B307: one per universe per tick before)
+        if sources.values.contains(where: { time - $0.lastSeen > Self.timeout }) {
+            sources = sources.filter { time - $0.value.lastSeen <= Self.timeout }
+        }
     }
 
     public var winner: Source? {
@@ -101,13 +104,50 @@ public struct SACNUniverseMerger: Sendable {
     public func slots(_ mode: UniverseSettings.PriorityMode) -> [UInt8]? {
         let top = mode == .htp ? self.top : []
         guard top.count > 1 else { return slots }
-        return top.dropFirst().reduce(top[0].slots) { merged, source in zip(merged, source.slots).map { max($0, $1) } }
+        return top.dropFirst().reduce(top[0].slots) { merged, source in zip(merged, source.slots).map { Swift.max($0, $1) } }
     }
 
-    /// "Console A (p100)", or "Console A + Console B (p100)" for an HTP merge.
+    /// `slots(mode)` maxed into `out` in place, slot by slot (B307: no array per packet): `highest` the winner's, `htp`
+    /// every source at the highest priority. Into zeros it gives `slots(mode)`; into Art-Net's slots, their HTP merge.
+    func max(into out: inout [UInt8], _ mode: UniverseSettings.PriorityMode) {
+        guard let winner else { return }
+        out.withUnsafeMutableBufferPointer { out in
+            func merge(_ slots: [UInt8]) {
+                var i = 0
+                while i < Swift.min(out.count, slots.count) {
+                    out[i] = Swift.max(out[i], slots[i])
+                    i += 1
+                }
+            }
+            if mode == .htp {
+                for source in sources.values where source.priority == winner.priority { merge(source.slots) }
+            } else {
+                merge(winner.slots)
+            }
+        }
+    }
+
+    /// What `sourceName(mode)` is made of, without making it: the winner's priority and its name, or (`htp`) each source
+    /// at that priority with its CID, as one sum of hashes (B307: the text is made again only when this changes; the CID
+    /// is in it because the text orders the names by CID).
+    func nameKey(_ mode: UniverseSettings.PriorityMode) -> (priority: UInt8, names: Int)? {
+        guard let winner else { return nil }
+        guard mode == .htp else { return (winner.priority, winner.name.hashValue) }
+        var names = 0
+        for source in sources.values where source.priority == winner.priority {
+            var hasher = Hasher()
+            hasher.combine(source.cid)
+            hasher.combine(source.name)
+            names &+= hasher.finalize()
+        }
+        return (winner.priority, names)
+    }
+
+    /// "Console A (p100)", or "Console A + Console B (p100)" for an HTP merge, the names in CID order (B307: fixed, not
+    /// the order of the last packets, so the text changes only with the sources).
     public func sourceName(_ mode: UniverseSettings.PriorityMode) -> String {
         guard let winner else { return "" }
-        let names = mode == .htp ? top.map(\.name) : [winner.name]
+        let names = mode == .htp ? top.sorted { $0.cid.lexicographicallyPrecedes($1.cid) }.map(\.name) : [winner.name]
         return "\(names.joined(separator: " + ")) (p\(winner.priority))"
     }
 }
@@ -143,13 +183,7 @@ public struct ArtNetUniverseState: Sendable, Equatable {
         mutating func take(_ packet: ArtDmx, at time: TimeInterval) -> Bool {
             guard packet.sequence == 0 || gate.accept(packet.sequence) else { return false }
             lastSeen = time
-            frame.withUnsafeMutableBufferPointer { frame in
-                packet.data.withUnsafeBufferPointer { data in
-                    let n = min(data.count, 512)
-                    if n > 0 { frame.baseAddress!.update(from: data.baseAddress!, count: n) }
-                    if n < 512 { (frame.baseAddress! + n).update(repeating: 0, count: 512 - n) }
-                }
-            }
+            UniverseTable.fill(&frame, with: packet.data)
             return true
         }
 
@@ -280,11 +314,26 @@ public struct UniverseTable: Sendable {
         var packets = 0
         var lastSeen: TimeInterval = 0
         var slots: [UInt8]?
-        /// The universe shows the Art-Net owner's frame, read from `artnet` (not copied into `slots`: a second reference
-        /// would make the next in-place write copy the frame).
-        var artnetSlots = false
         var source = ""
+        /// What `source` was made from (B307: the text is made again only when one of these changes, not per packet).
+        var sourceKey: SourceKey?
     }
+    private enum From: Equatable { case none, artnet, sacn, merged }
+    private struct SourceKey: Equatable {
+        var from: From
+        var artnet: String
+        var sacn: (priority: UInt8, names: Int)?
+        var mode: UniverseSettings.PriorityMode
+        static func == (a: SourceKey, b: SourceKey) -> Bool {
+            a.from == b.from && a.artnet == b.artnet && a.mode == b.mode && a.sacn?.priority == b.sacn?.priority && a.sacn?.names == b.sacn?.names
+        }
+    }
+    /// The universes the last `feed` fed, kept so a packet does not allocate a new array (B307).
+    private var fed: [UniverseID] = []
+    /// `expire`'s list of the universes held, kept between ticks (B307).
+    private var ids: [UniverseID] = []
+    /// Changed through `values[index]` on the DMX path: an optional-chained change (`entries[id]?.packets += 1`) costs
+    /// allocations each time, an index or `default:` none (measured, B307).
     private var entries: [UniverseID: Entry] = [:]
     public private(set) var settings: [UniverseID: UniverseSettings] = [:]
     /// Wire universe → the universes with settings it feeds.
@@ -347,11 +396,6 @@ public struct UniverseTable: Sendable {
     /// Per universe with an interface: the subnets of that interface (empty when it is not present).
     public mutating func setFilters(_ filters: [UniverseID: [IPv4Subnet]]) { self.filters = filters }
 
-    private func targets(of wire: UniverseID) -> [UniverseID] {
-        let routed = routes[wire] ?? []
-        return settings[wire] == nil ? [wire] + routed : routed
-    }
-
     private func accepts(_ id: UniverseID, from sender: String) -> Bool {
         guard let subnets = filters[id] else { return true }
         return subnets.contains { $0.contains(sender) }
@@ -360,10 +404,11 @@ public struct UniverseTable: Sendable {
     /// The universes the packet fed (empty: wrong interface, out of sequence, or nobody listens).
     public mutating func apply(artnet packet: ArtDmx, from source: String, at time: TimeInterval) -> [UniverseID] {
         let fed = feed(packet.universeID, from: source, at: time) { $0.artnet.apply(packet, from: source, at: time, timeout: $1) }
-        for id in targets(of: packet.universeID) {
-            guard let kind = entries[id]?.artnet.notice else { continue }
-            entries[id]?.artnet.notice = nil
-            notices.append(Notice(universe: id, kind: kind, source: entries[id]?.artnet.lastSource ?? ""))
+        // a second sender joined, a cancel moved control: by index, see `entries` (B307); appends only on such an event
+        for id in fed {
+            guard let i = entries.index(forKey: id), let kind = entries.values[i].artnet.notice else { continue }
+            entries.values[i].artnet.notice = nil
+            notices.append(Notice(universe: id, kind: kind, source: entries.values[i].artnet.lastSource))
         }
         return fed
     }
@@ -387,41 +432,79 @@ public struct UniverseTable: Sendable {
 
     /// ArtAddress AcCancelMerge from `host`: every universe with two Art-Net senders lets its next ArtDmx decide.
     public mutating func cancelMerge(from host: String, at time: TimeInterval) {
-        for id in entries.keys { entries[id]?.artnet.cancelMerge(from: host, at: time) }
+        ids.removeAll(keepingCapacity: true)
+        ids.append(contentsOf: entries.keys)
+        for id in ids {
+            guard let i = entries.index(forKey: id) else { continue }
+            entries.values[i].artnet.cancelMerge(from: host, at: time)
+        }
     }
 
     public mutating func apply(sacn packet: SACNData, from sender: String = "", at time: TimeInterval) -> [UniverseID] {
         feed(packet.universeID, from: sender, at: time) { entry, _ in entry.sacn.apply(packet, at: time) }
     }
 
-    /// `accept` gets the universe's loss timeout.
+    /// Feeds the wire universe itself (unless it has settings) and every universe routed from it. `accept` gets the
+    /// universe's loss timeout (the Art-Net takeover, B306).
     private mutating func feed(
         _ wire: UniverseID, from sender: String, at time: TimeInterval, _ accept: (inout Entry, TimeInterval) -> Bool
     ) -> [UniverseID] {
-        var fed: [UniverseID] = []
-        for id in targets(of: wire) where accepts(id, from: sender) {
-            guard entries.index(forKey: id) != nil || entries.count < Self.maxEntries || isKept(id) else {
-                refused.universes += 1
-                continue
-            }
-            let timeout = settings(for: id).lossTimeout
-            if accept(&entries[id, default: Entry()], timeout) { fed.append(id) }
-        }
+        fed.removeAll(keepingCapacity: true)
+        if settings[wire] == nil { feed(wire, from: sender, accept) }
+        if let routed = routes[wire] { for id in routed { feed(id, from: sender, accept) } }
         for id in fed { count(id, at: time) }
         return fed
     }
 
+    private mutating func feed(_ id: UniverseID, from sender: String, _ accept: (inout Entry, TimeInterval) -> Bool) {
+        guard accepts(id, from: sender) else { return }
+        guard entries.index(forKey: id) != nil || entries.count < Self.maxEntries || isKept(id) else {
+            refused.universes += 1
+            return
+        }
+        let timeout = settings[id]?.lossTimeout ?? UniverseSettings.defaultLossTimeout
+        if accept(&entries[id, default: Entry()], timeout) { fed.append(id) }
+    }
+
+    static func fill(_ slots: inout [UInt8]?, with data: [UInt8]) {
+        if slots == nil { slots = [] }
+        fill(&slots!, with: data)
+    }
+
+    /// `data` into `slots`, zero-padded to 512, in place once `slots` holds 512 (B307: two arrays per packet before).
+    static func fill(_ slots: inout [UInt8], with data: [UInt8]) {
+        if slots.count != 512 { slots = [UInt8](repeating: 0, count: 512) }
+        slots.withUnsafeMutableBufferPointer { out in
+            let n = min(data.count, 512)
+            var i = 0
+            while i < n {
+                out[i] = data[i]
+                i += 1
+            }
+            while i < 512 {
+                out[i] = 0
+                i += 1
+            }
+        }
+    }
+
     private mutating func count(_ id: UniverseID, at time: TimeInterval) {
-        entries[id]?.packets += 1
-        entries[id]?.lastSeen = time
+        guard let i = entries.index(forKey: id) else { return }
+        entries.values[i].packets += 1
+        entries.values[i].lastSeen = time
         refresh(id, at: time)
     }
 
     /// Recomputes a universe's slots and source from what its transports hold. Both transports: the higher priority
     /// wins (Art-Net counts as 100 while it is not silent), equal priorities by the priority mode.
     private mutating func refresh(_ id: UniverseID, at time: TimeInterval) {
-        guard var entry = entries[id] else { return }
+        guard let index = entries.index(forKey: id) else { return }
         let s = settings(for: id)
+        // in place: an entry taken out and stored back would copy its slots on the next write
+        Self.refresh(&entries.values[index], s, at: time)
+    }
+
+    private static func refresh(_ entry: inout Entry, _ s: UniverseSettings, at time: TimeInterval) {
         let artnet = s.listens(to: .artnet) && entry.artnet.slots != nil
         let winner = s.listens(to: .sacn) ? entry.sacn.winner : nil
         var useSACN = winner != nil
@@ -434,21 +517,35 @@ public struct UniverseTable: Sendable {
                 useSACN = winner.priority > UniverseSettings.artnetPriority
             }
         }
-        if merge, let a = entry.artnet.slots, let b = entry.sacn.slots(s.priorityMode) {
-            entry.slots = zip(a, b).map { max($0, $1) }
-            entry.source = "\(entry.artnet.lastSource) + \(entry.sacn.sourceName(s.priorityMode))"
+        // the merges are made in place, slot by slot, so a packet allocates nothing in HTP either (B307)
+        let from: From
+        if merge, let a = entry.artnet.slots {
+            fill(&entry.slots, with: a)
+            entry.sacn.max(into: &entry.slots!, s.priorityMode)
+            from = .merged
         } else if useSACN {
-            entry.slots = entry.sacn.slots(s.priorityMode)
-            entry.source = entry.sacn.sourceName(s.priorityMode)
-        } else if artnet {
-            entry.slots = nil
-            entry.source = entry.artnet.lastSource
+            fill(&entry.slots, with: [])
+            entry.sacn.max(into: &entry.slots!, s.priorityMode)
+            from = .sacn
+        } else if artnet, let slots = entry.artnet.slots {
+            fill(&entry.slots, with: slots)
+            from = .artnet
         } else {
             entry.slots = nil
-            entry.source = ""
+            from = .none
         }
-        entry.artnetSlots = artnet && !merge && !useSACN
-        entries[id] = entry
+        // "Console A (p100)", the Art-Net sender, or both joined by " + " when merged: made only when its parts change
+        let key = SourceKey(
+            from: from, artnet: from == .artnet || from == .merged ? entry.artnet.lastSource : "",
+            sacn: from == .sacn || from == .merged ? entry.sacn.nameKey(s.priorityMode) : nil, mode: s.priorityMode)
+        guard key != entry.sourceKey else { return }
+        entry.sourceKey = key
+        switch from {
+        case .none: entry.source = ""
+        case .artnet: entry.source = entry.artnet.lastSource
+        case .sacn: entry.source = entry.sacn.sourceName(s.priorityMode)
+        case .merged: entry.source = "\(entry.artnet.lastSource) + \(entry.sacn.sourceName(s.priorityMode))"
+        }
     }
 
     /// sACN sources silent for 2.5 s are dropped (the E1.31 source timeout, so a backup console takes over on time);
@@ -456,26 +553,28 @@ public struct UniverseTable: Sendable {
     /// A full table also forgets the universes nobody uses that have been silent for their loss timeout (B271).
     public mutating func expire(at time: TimeInterval) {
         let full = entries.count >= Self.maxEntries
-        for id in entries.keys {
-            refused.sources += entries[id]?.sacn.refused ?? 0
-            refused.replaced += entries[id]?.sacn.replaced ?? 0
-            refused.senders += entries[id]?.artnet.ignored ?? 0
-            entries[id]?.sacn.refused = 0
-            entries[id]?.sacn.replaced = 0
-            entries[id]?.artnet.ignored = 0
-            if full, !isKept(id), let seen = entries[id]?.lastSeen, time - seen > settings(for: id).lossTimeout {
-                entries[id] = nil
+        // over a copy of the ids, kept between ticks: a loop over `entries.keys` holds the storage, so the first change
+        // below copied the whole table every tick; and by index, see `entries` (B307)
+        ids.removeAll(keepingCapacity: true)
+        ids.append(contentsOf: entries.keys)
+        for id in ids {
+            guard let i = entries.index(forKey: id) else { continue }
+            refused.sources += entries.values[i].sacn.refused
+            refused.replaced += entries.values[i].sacn.replaced
+            refused.senders += entries.values[i].artnet.ignored
+            entries.values[i].sacn.refused = 0
+            entries.values[i].sacn.replaced = 0
+            entries.values[i].artnet.ignored = 0
+            if full, !isKept(id), time - entries.values[i].lastSeen > settings(for: id).lossTimeout {
+                entries.remove(at: i)
                 continue
             }
-            entries[id]?.sacn.expire(at: time)
+            entries.values[i].sacn.expire(at: time)
             refresh(id, at: time)
         }
     }
 
-    public func slots(for id: UniverseID) -> [UInt8]? {
-        guard let entry = entries[id] else { return nil }
-        return entry.artnetSlots ? entry.artnet.slots : entry.slots
-    }
+    public func slots(for id: UniverseID) -> [UInt8]? { entries[id]?.slots }
 
     public func status(for id: UniverseID, at time: TimeInterval) -> UniverseStatus {
         let entry = entries[id]

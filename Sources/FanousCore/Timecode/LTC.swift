@@ -44,15 +44,20 @@ public struct LTCDecoder: Sendable {
 
     public mutating func process(_ samples: [Float]) -> [LTCFrame] {
         var frames: [LTCFrame] = []
+        samples.withUnsafeBufferPointer { process($0) { frames.append($0) } }
+        return frames
+    }
+
+    /// The same without an array: `body` gets each frame as it is decoded (the real-time callback, B308).
+    public mutating func process(_ samples: UnsafeBufferPointer<Float>, _ body: (LTCFrame) -> Void) {
         for sample in samples {
             let crossed = polarityHigh ? sample < -threshold : sample > threshold
             if crossed {
                 polarityHigh.toggle()
-                if let frame = transition(at: sampleIndex) { frames.append(frame) }
+                if let frame = transition(at: sampleIndex) { body(frame) }
             }
             sampleIndex += 1
         }
-        return frames
     }
 
     private mutating func transition(at index: Int64) -> LTCFrame? {

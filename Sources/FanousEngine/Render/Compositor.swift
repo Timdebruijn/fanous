@@ -181,6 +181,8 @@ public final class Compositor: @unchecked Sendable {
         var buffer: MTLCommandBuffer?
         var slot = 0
         var target = 0.0
+        /// The tick that committed it (`ticks`): its movie pictures go back to their decoders only once it completed (B405).
+        var tick = 0
     }
     private var inFlight = [InFlight](repeating: InFlight(), count: 8)
     private var nextInFlight = 0
@@ -376,9 +378,13 @@ public final class Compositor: @unchecked Sendable {
         let signpost = Signposts.id(self)  // a thumbnail's compositor ticks on the library thread meanwhile
         Signposts.begin("tick", id: signpost)
         defer { Signposts.end("tick", id: signpost) }
-        ticks.wrappingAdd(1, ordering: .relaxed)
+        let tick = ticks.wrappingAdd(1, ordering: .relaxed).newValue
         tickThread.store(UInt(bitPattern: pthread_self()), ordering: .relaxed)
         for i in inFlight.indices { harvest(i) }
+        // B405: every tick before `finished` has completed on the GPU or committed nothing (the oldest entry not yet booked
+        // as finished bounds it); a movie picture drawn by such a tick may be refilled by its decoder
+        var finished = tick
+        for i in inFlight.indices where inFlight[i].buffer != nil { finished = min(finished, inFlight[i].tick) }
         let cpuStart = CACurrentMediaTime()
         var record = FrameRecord()
         record.target = target
@@ -404,7 +410,8 @@ public final class Compositor: @unchecked Sendable {
         let wantsPixels = needsPixels(drawable: drawable)
         var frame = TickContext(
             dt: snapshot.masterControl == .freezeAll ? 0 : dt, target: target, masterIntensity: snapshot.masterControl == .blackout ? 0 : snapshot.master,
-            masterSpeed: snapshot.masterSpeed, time: Float(target.truncatingRemainder(dividingBy: Self.timeWrap)), now: cpuStart, elapsed: hostElapsed)
+            masterSpeed: snapshot.masterSpeed, time: Float(target.truncatingRemainder(dividingBy: Self.timeWrap)), now: cpuStart, elapsed: hostElapsed,
+            tick: tick, finished: finished)
         drawItems.removeAll(keepingCapacity: true)
 
         layerCanvasBox.withLockIfAvailable { tickLayerCanvas = $0 }  // busy: last tick's assignment once more
@@ -428,7 +435,7 @@ public final class Compositor: @unchecked Sendable {
             if let outgoing = layer.outgoing {
                 let elapsed = target - layer.dissolveStart
                 if layer.dissolveDuration <= 0 || elapsed >= layer.dissolveDuration {
-                    retire(outgoing, from: layer)
+                    retire(outgoing, from: layer, at: target)
                     layer.outgoing = nil
                 } else {
                     progress = Float(elapsed / layer.dissolveDuration)
@@ -446,9 +453,12 @@ public final class Compositor: @unchecked Sendable {
             let staleBefore = frame.stale
             if let outgoing = layer.outgoing {
                 // normal: the old picture stays underneath while the new fades in; other modes (and a fade to
-                // no media at all) crossfade the weights
+                // no media at all) crossfade the weights. The sound crossfades in every mode: under a picture that
+                // stays at full weight it played at full volume and cut off at the dissolve's end
                 let underneath = p.blendMode == .normal && layer.current != nil
-                prepare(outgoing, p, weight: underneath ? 1 : 1 - progress, retrigger: false, resync: false, slot: layer.index * 2 + 1, canvas: canvas, in: &frame)
+                prepare(
+                    outgoing, p, weight: underneath ? 1 : 1 - progress, audioWeight: 1 - progress, retrigger: false, resync: false, slot: layer.index * 2 + 1,
+                    canvas: canvas, in: &frame)
             }
             if let current = layer.current {
                 prepare(current, p, weight: progress, retrigger: retrigger, resync: control == .resyncAudio, slot: layer.index * 2, canvas: canvas, in: &frame)
@@ -470,10 +480,10 @@ public final class Compositor: @unchecked Sendable {
         if let sync, !syncClocks.isEmpty {
             // the sender thread sends the slot; local slaves read the table from the next tick on
             let tick = UInt32(truncatingIfNeeded: ticks.load(ordering: .relaxed))
-            let sendTime = CACurrentMediaTime()
+            let now = frame.now  // the tick's host time, as for the local table below; the positions are for its target, and the sender adds the time since (B425)
             sync.sender.slots.write { slot in
                 slot.packet.tick = tick
-                slot.packet.sendTime = sendTime
+                slot.packet.sendTime = now
                 slot.packet.layers.removeAll(keepingCapacity: true)
                 slot.packet.layers.append(contentsOf: syncClocks)
             }
@@ -592,7 +602,7 @@ public final class Compositor: @unchecked Sendable {
             Signposts.end("gpu wait")
             harvest(nextInFlight)
         }
-        inFlight[nextInFlight] = InFlight(buffer: commandBuffer, slot: slot, target: target)
+        inFlight[nextInFlight] = InFlight(buffer: commandBuffer, slot: slot, target: target, tick: tick)
         nextInFlight = (nextInFlight + 1) % inFlight.count
         if !reuse {
             completedCanvas.store(Self.packCompleted(index: canvasIndex, master: frame.masterIntensity), ordering: .releasing)
@@ -625,6 +635,9 @@ public final class Compositor: @unchecked Sendable {
         /// Host seconds since the previous tick's `now` (0 at the first): with `dt`, a slave's clock jump is judged in host
         /// time and in target time (B395).
         let elapsed: Double
+        /// This tick (`ticks`) and the first tick whose command buffer may still run on the GPU (B405).
+        let tick: Int
+        let finished: Int
         var misses: UInt16 = 0
         /// Movie pictures queued with a frame other than the clock's (B371); see `prepare`.
         var stale: UInt16 = 0
@@ -668,7 +681,7 @@ public final class Compositor: @unchecked Sendable {
             // B402: retired while the loader answered, and the loader may have let go of its copy already: this box could
             // hold the last reference, and dropping it here would run the playback's deinit and its textures' release on
             // this thread. Back to the loader, which stops it once and releases it on its own thread.
-            if !(playback === layer.current || playback === layer.outgoing || playback === layer.staged) { retire(playback, from: layer) }
+            if !(playback === layer.current || playback === layer.outgoing || playback === layer.staged) { retire(playback, from: layer, at: target) }
         }
         let taken: PendingPlayback? = layer.pending.withLockIfAvailable { box in
             guard box.set else { return nil }
@@ -678,7 +691,7 @@ public final class Compositor: @unchecked Sendable {
             return copy
         } ?? nil
         if let taken {
-            if let replaced = layer.staged { retire(replaced, from: layer) }
+            if let replaced = layer.staged { retire(replaced, from: layer, at: target) }
             if let incoming = taken.playback {
                 // start where the swap tick's `prepare` will put the clock and let the decoder fill the ring before the swap:
                 // the in point (the out point in a reverse mode), a slave's master position and direction, the chased
@@ -725,12 +738,12 @@ public final class Compositor: @unchecked Sendable {
         var retiredNow: LayerAudioChannel?  // its thread may still be inside a fill: avoided when the other channel is free too
         if let current = layer.current {
             if p.dissolve > 0 {
-                if let old = layer.outgoing { retire(old, from: layer); retiredNow = old.audioChannel }
+                if let old = layer.outgoing { retire(old, from: layer, at: target); retiredNow = old.audioChannel }
                 layer.outgoing = current
                 layer.dissolveStart = target
                 layer.dissolveDuration = Double(p.dissolve)
             } else {
-                retire(current, from: layer)
+                retire(current, from: layer, at: target)
                 retiredNow = current.audioChannel
             }
         }
@@ -749,8 +762,9 @@ public final class Compositor: @unchecked Sendable {
         }
     }
 
-    private func retire(_ playback: LayerPlayback, from layer: RenderLayer) {
-        playback.releaseAudio()
+    /// `target`: the tick's, from which the picture no longer shows `playback`; its sound plays on until then (B472).
+    private func retire(_ playback: LayerPlayback, from layer: RenderLayer, at target: Double) {
+        playback.releaseAudio(atHostNanos: UInt64(max(0, target * 1e9)))
         layer.retireLater.append(playback)  // flushed to the loader at the end of the tick
     }
 
@@ -766,14 +780,21 @@ public final class Compositor: @unchecked Sendable {
     }
 
     /// Advances the clock, drives audio and the decoder, picks the frame; queues the picture when it is visible.
-    private func prepare(_ playback: LayerPlayback, _ p: LayerParameters, weight: Float, retrigger: Bool, resync: Bool, slot: Int, canvas: Int, in ctx: inout TickContext) {
+    /// `audioWeight`: the sound's share when it differs from the picture's `weight` (a dissolve's outgoing under the
+    /// Normal blend: the picture stays whole underneath, the sound fades out).
+    private func prepare(
+        _ playback: LayerPlayback, _ p: LayerParameters, weight: Float, audioWeight: Float? = nil, retrigger: Bool, resync: Bool, slot: Int, canvas: Int,
+        in ctx: inout TickContext
+    ) {
         let last = playback.frameCount - 1
         let inFrame = Int((p.inPoint * Float(last)).rounded())
         let outFrame = Int((p.outPoint * Float(last)).rounded())
+        let before = playback.clock.position  // B373: where the position moves from this tick
         // a slave file follows its group's master and ignores its own play mode, speed, in/out, chase and retrigger;
         // only the current file: a dissolve's outgoing picture keeps its own clock
         var master: SyncTable.Entry?
         var slaveJumped = false  // the clock was set more than 20 ms from where it ran (a master retrigger, a lock-on): its audio reseeks (B395)
+        var slaveHeld = false  // the clock stands clamped at the file's end under a longer master: its audio is silent (B400)
         if case .slave(let group) = p.sync, slot % 2 == 0, playback.frameCount > 1, playback.live == nil {
             master = syncTable.entries[group - 1]
             syncStatus.state = .noMaster  // no entry ever: its own clock, as if Sync were off
@@ -787,6 +808,7 @@ public final class Compositor: @unchecked Sendable {
                     state = follow.state
                     syncStatus.offsetMs = follow.offsetMs
                     slaveJumped = follow.jumped
+                    slaveHeld = follow.held
                 }
                 syncStatus.state = syncTable.conflict(group: group, now: ctx.now) == nil ? state : .conflict
                 syncStatus.master = master
@@ -809,18 +831,45 @@ public final class Compositor: @unchecked Sendable {
         if let master {
             speed = Double(abs(master.clock.rate / master.clock.fps)) * 100
             frameIndex = playback.clock.finished && p.playMode.endsBlack ? nil : playback.clock.frame(lo: 0, hi: last)
-            direction = playback.clock.direction < 0 ? -1 : 1
+            // B373: a master that sends rate 0 (scrub, timecode, freeze, a stopped clip) moves its position from outside, as
+            // a scrub does here: the direction is the one it moves in, the turn measured in the master's frames (a file at
+            // twice its rate sees its jitter twice as large). Otherwise the master's own
+            if master.clock.rate == 0 {
+                // a master chasing timecode wraps within its range: a wrap is a seek for the slave too (B426's range block)
+                var reach = Double(playback.ring?.capacity ?? 0)
+                if let range = master.clock.range, PlayMode(rawValue: Int(range.playMode)) == .timecode {
+                    reach = min(reach, (Double(range.outFrame) - Double(range.inFrame) + 1) * playback.frameRate / Double(master.clock.fps) / 2)
+                }
+                direction = playback.followMotion(
+                    from: before, reach: reach,
+                    // ponytail: a master's retrigger within reach reads as a move (the entry has no retrigger flag; one would be a
+                    // wire change): a retrigger back in Scrub or Freeze can turn the slave until its next moves
+                    turn: LayerPlayback.motionTurnFrames * max(1, playback.frameRate / Double(master.clock.fps)), seekTakesSign: false, retriggered: false)
+            } else {
+                direction = playback.clock.direction < 0 ? -1 : 1
+                playback.moves(direction)
+            }
         } else {
             speed = Double(p.speed * ctx.masterSpeed) * 100
             frameIndex = playback.clock.advance(
                 dt: ctx.dt, fps: playback.frameRate, speed: speed, mode: p.playMode, inFrame: inFrame, outFrame: outFrame, frameCount: playback.frameCount)
-            direction = (p.playMode.isReverse ? -1 : 1) * (playback.clock.direction < 0 ? -1 : 1)
+            if p.playMode == .scrub || p.playMode == .timecode || p.playMode == .freeze {
+                // B373: a position the console or the timecode moves plays in the direction it moves. Always forward, a scrub
+                // or chase going back found every decoded frame ahead of it: the ring drained each tick and the layer held
+                // one picture until the motion stopped (on a short clip it could show one from the other end). A chase's
+                // wrap within in and out is a seek, not a move back
+                let reach = min(Double(playback.ring?.capacity ?? 0), p.playMode == .timecode ? Double(abs(outFrame - inFrame) + 1) / 2 : .infinity)
+                direction = playback.followMotion(from: before, reach: reach, seekTakesSign: p.playMode != .timecode, retriggered: retrigger)
+            } else {
+                direction = (p.playMode.isReverse ? -1 : 1) * (playback.clock.direction < 0 ? -1 : 1)
+                playback.moves(direction)  // a switch to scrub, chase or freeze starts in the direction play had
+            }
         }
         if let channel = playback.audioChannel {
             // audio only at 100 % forward (ADR-0019); freeze/scrub/timecode and once-finished are silent
             let playing = frameIndex != nil && !playback.clock.finished && ctx.dt > 0
                 && (master != nil || !(p.playMode == .freeze || p.playMode == .scrub || p.playMode == .timecode))
-            let active = playing && direction > 0 && abs(speed - 100) < 0.5
+            let active = playing && direction > 0 && abs(speed - 100) < 0.5 && !slaveHeld
             // a forward loop plays [in, out + 1) frames; the audio reads across its wrap (not when the audio is shorter than that)
             var loop: (start: Double, end: Double)?
             if master == nil, p.playMode == .loopForward, outFrame > inFrame, let reader = playback.decoder?.audioReader,
@@ -832,7 +881,7 @@ public final class Compositor: @unchecked Sendable {
             // the clock (B363)
             channel.setState(
                 wantedPTS: playback.clock.position / max(1, playback.frameRate), active: active,
-                volume: p.audioVolume * weight, pan: p.audioPan, loop: loop,
+                volume: p.audioVolume * (audioWeight ?? weight), pan: p.audioPan, loop: loop,
                 jumped: (retrigger && master == nil) || slaveJumped || resync, atHostNanos: UInt64(max(0, ctx.target * 1e9)))
         }
         guard let frameIndex else { return }  // once-then-black has finished
@@ -845,7 +894,7 @@ public final class Compositor: @unchecked Sendable {
         let ranged = master == nil && (p.playMode == .loopForward || p.playMode == .loopReverse || p.playMode == .bounce) && outFrame > inFrame
         playback.decoder?.request(frame: frameIndex, direction: direction, loop: ranged ? inFrame...outFrame : nil, bounce: p.playMode == .bounce)
         guard visible else { return }
-        guard let frame = playback.frame(at: frameIndex, direction: direction), frame.texture0 != nil else {
+        guard let frame = playback.frame(at: frameIndex, direction: direction, tick: ctx.tick, finished: ctx.finished), frame.texture0 != nil else {
             ctx.misses += 1
             return
         }
@@ -950,10 +999,12 @@ public final class Compositor: @unchecked Sendable {
         let inFrame = Int((p.inPoint * last).rounded()), outFrame = Int((p.outPoint * last).rounded())  // as `prepare`; in ≥ out: the clock stands
         let moving = ctx.dt > 0 && outFrame > inFrame && !clock.finished && !(p.playMode == .freeze || p.playMode == .scrub || p.playMode == .timecode)
             && !SlaveClock.showsEndFrame(clock, mode: p.playMode, lo: inFrame, hi: outFrame)
+        let (lo, hi) = LayerClock.range(inFrame, outFrame, playback.frameCount)  // the frames the clock stays within (B426)
         let entry = SyncPacket.Layer(
             group: UInt8(group), layer: UInt8(layer + 1), mediaKey: UInt16(truncatingIfNeeded: playback.key.packed), fps: Float(playback.frameRate),
             position: clock.position, direction: Int8(direction), finished: clock.finished,
-            rate: moving ? Float(Double(p.speed * ctx.masterSpeed) * playback.frameRate * direction) : 0)
+            rate: moving ? Float(Double(p.speed * ctx.masterSpeed) * playback.frameRate * direction) : 0,
+            range: SyncPacket.Range(inFrame: UInt32(lo), outFrame: UInt32(hi), playMode: UInt8(p.playMode.rawValue)))
         syncClocks.append(entry)
         syncTable.offer(entry, from: sync.receiver.machine, at: ctx.now)
     }
@@ -1052,9 +1103,9 @@ public final class Compositor: @unchecked Sendable {
     ///
     /// Frame lifetime: the items are this tick's `prepare` selection (`drawItems` on a reuse tick, which equals the
     /// drawn list; `drawnItems` right after a canvas pass, swapped in from `drawItems`), never an older list. A ring
-    /// frame selected this tick is `currentShown`, which the ring does not pop while shown nor for one change after
-    /// (`previousShown`, `LayerPlayback.select`), and stills and live textures are held by their playback, so they outlive this command buffer exactly as they do for
-    /// the canvas pass encoded on it.
+    /// frame selected this tick goes back to its decoder only once this tick's command buffer has completed
+    /// (`LayerPlayback.select`, B405), and stills and live textures are held by their playback, so they outlive this
+    /// command buffer exactly as they do for the canvas pass encoded on it.
     func drawLayer(_ index: Int, into pass: MTLRenderPassDescriptor, uniforms: MTLBuffer, ring: Int, commandBuffer: MTLCommandBuffer) -> Bool {
         // drawn as on its own canvas (multiple canvases): that canvas's aspect and geometry
         guard let target = pass.colorAttachments[0].texture, let t = self.target(forLayer: index) else { return false }

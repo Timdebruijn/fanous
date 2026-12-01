@@ -65,6 +65,24 @@ public struct FixtureResolver: Sendable {
         return changed
     }
 
+    /// `updateDMX` straight from a universe's slots, the fixture at `address` (B307: no array of raw values per packet);
+    /// nil when it does not fit, where `ChannelMap.rawValues` gives nil.
+    public mutating func updateDMX(slots: [UInt8], address: Int, at time: TimeInterval) -> Bool? {
+        guard ChannelMap.fits(mode, at: address, in: slots.count) else { return nil }
+        var changed = !hasDMX
+        hasDMX = true
+        dmxReceived = true
+        for i in specs.indices {
+            let raw = ChannelMap.raw(specs[i], slots: slots, address: address)
+            if raw != dmxRaw[i] {
+                dmxRaw[i] = raw
+                dmxChangedAt[i] = time
+                changed = true
+            }
+        }
+        return changed
+    }
+
     /// Signal loss: values are held (Catalyst behaviour); only the flag changes.
     public mutating func markDMXLost() { hasDMX = false }
 
@@ -101,6 +119,9 @@ public struct FixtureResolver: Sendable {
     }
 
     public func resolved(_ id: ParameterID) -> ResolvedValue { resolved(index: ChannelMap.index(of: id)) }
+
+    /// The value an internal source (cue, UI, OSC, MIDI) holds for `id`, whatever the policy; nil when none does.
+    public func internalValue(_ id: ParameterID) -> UInt16? { internalRaw[ChannelMap.index(of: id)] }
 
     /// Whether an internal source holds `id`, whatever the policy.
     public func hasInternal(_ id: ParameterID) -> Bool { internalRaw[ChannelMap.index(of: id)] != nil }

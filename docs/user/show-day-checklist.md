@@ -69,6 +69,25 @@ on the night, [Troubleshooting](troubleshooting.md).
 - [ ] Engine menu first line reads "Engine <version> running · service
       installed".
 
+The next five keep the output displays dark while the engine is down: during
+Engine › Restart Engine, and after a crash until macOS starts it again
+(about a second; ten seconds after a crash in its first ten seconds). An
+output display then shows what macOS has under the engine's window: the
+wallpaper, desktop icons and widgets, the menu bar, the Dock and the pointer.
+
+- [ ] Wallpaper black: System Settings › Wallpaper › Colors, the black
+      swatch; check that every output display shows it.
+- [ ] Nothing on the desktop: System Settings › Desktop & Dock: Show Items
+      and Show Widgets, "On Desktop" off for both.
+- [ ] Menu bar hidden: System Settings › Menu Bar › "Automatically hide and
+      show the menu bar": Always. With "Displays have separate Spaces" on
+      (Desktop & Dock), every display has a menu bar, the outputs too.
+- [ ] Dock hidden: System Settings › Desktop & Dock › "Automatically hide
+      and show the Dock" on. A hidden Dock comes up on a display whose edge
+      the pointer touches, so it stays away only with the next item.
+- [ ] The pointer parked on the operator's display, never at the edge of an
+      output display.
+
 ## Before doors
 
 - [ ] Console sending: every patched universe pill green.

@@ -6,7 +6,7 @@
   import { timecodeOn } from '../lib/show';
   import { describeJobState } from '../lib/media';
   import { universeName } from '../lib/patch-screen';
-  import { blockingNote, readinessSummary, resumedText } from '../lib/system';
+  import { blockingNote, readinessSummary, resumedText, staleCaption } from '../lib/system';
   import { lastVersionText } from '../lib/versions';
   import { app, can, cmd, shell, toggleLock } from '../lib/state.svelte';
   import { isRootSwitch } from '../lib/errors';
@@ -93,7 +93,7 @@
   </div>
   <div class="item col" class:red={dropped > 0 && app.project.showLock}>
     <span class="mono value">{dropped}</span>
-    <span class="caption">dropped<span class="long">&nbsp;· 1 s</span></span>
+    <span class="caption">dropped<span class="long">&nbsp;· 1 s</span>{staleCaption(metrics.staleFrames)}</span>
   </div>
   <div class="item dmx">
     {#each universes as u (u.id)}

@@ -356,7 +356,10 @@ import Testing
     /// Past the cap an address's next CITP connections are closed at accept, with one log line for all of them.
     @Test func theCITPCapRefusesTheNextConnectionAndLogsOnce() async throws {
         let lines = HTTPSServerLogTests.Lines()
-        let (server, port) = try await Self.citp(perAddress: 2, logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
+        // stall limit 60 s: not this test's subject. With the suite's 0.3 s a console within the cap, starved for that long on
+        // a loaded Mac, was closed as stalled before it read its answer (B403; the server's log showed it, 2026-12-01)
+        let (server, port) = try await Self.citp(
+            perAddress: 2, stallLimit: 60, logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
         defer { server.stop() }
         let consoles = (0..<2).map { _ in CITPServerTests.Client(port: port) }
         defer { consoles.forEach { $0.connection.cancel() } }
@@ -370,7 +373,7 @@ import Testing
             "\(logged)")
         #expect(server.status.withLock { $0.clients.count } == 2)
         consoles[0].send(Self.clientInformation)
-        #expect(await waitUntil(Self.wait) { consoles[0].received.withLock { !$0.isEmpty } }, "a console within the cap is served")
+        #expect(await waitUntil(Self.wait) { consoles[0].received.withLock { !$0.isEmpty } }, "a console within the cap is served: \(lines.all.withLock { $0 })")
     }
 
     /// A console that sends half a message and stops is closed.
@@ -451,5 +454,83 @@ import Testing
         #expect(sent == request.count)
         #expect(await waitUntil(Self.wait) { server.status.withLock { $0.streams } == 1 })
         #expect(await waitUntil(Self.wait) { server.status.withLock { $0.clients.isEmpty } }, "the session that stopped reading is closed")
+    }
+
+    /// GETh for library 0, element 0 (the one thumbnail of `CITPServerTests.library`).
+    static let thumbnailRequest = CITPServerTests.msex("GETh", Array("JPEG".utf8) + [0x40, 0x01, 0xB4, 0x00, 0, 1, 1, 0, 0, 0, 1, 0, 0])
+
+    /// A BSD socket with a small receive buffer, connected to `port`, that has sent `bytes` and reads nothing yet.
+    static func console(_ port: UInt16, sending bytes: [UInt8]) async throws -> Int32 {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        let sent = try await offPool {
+            var small: Int32 = 8192
+            setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &small, socklen_t(MemoryLayout<Int32>.size))
+            guard withSockaddr(port: port, host: "127.0.0.1", { Darwin.connect(fd, $0, $1) }) == 0 else { return -1 }
+            return bytes.withUnsafeBytes { Darwin.send(fd, $0.baseAddress, $0.count, 0) }
+        }
+        #expect(sent == bytes.count, "send: errno \(errno)")
+        return fd
+    }
+
+    /// B303: a console that streams and asks for thumbnails but reads nothing holds at most `maxQueuedBytes` plus the answer
+    /// to one request (here one thumbnail) in the engine: stream frames and layer status are dropped, requests wait unread. Before, every answer and
+    /// frame queued in the connection until the stall check (30 s): 200 requests here queued 12.8 MB.
+    @Test func aCITPConsoleThatStopsReadingHoldsBoundedSends() async throws {
+        let (server, port) = try await Self.citp(
+            stallLimit: 60, frame: [UInt8](repeating: 0xAB, count: 60_000), thumbnail: { _ in [UInt8](repeating: 0xCD, count: 64_000) })
+        defer { server.stop() }
+        let requests = CITPServerTests.requestStream(0, width: 320, height: 180, fps: 10) + Array([[UInt8]](repeating: Self.thumbnailRequest, count: 200).joined())
+        let fd = try await Self.console(port, sending: Self.clientInformation + requests)
+        defer { close(fd) }
+        #expect(await waitUntil(Self.wait) { server.status.withLock { $0.dropped } > 0 }, "frames are dropped")
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(server.queuedBytes <= CITPServer.Session.maxQueuedBytes + 64_100, "at most the limit and one answer")
+        #expect(server.status.withLock { $0.clients.count } == 1, "the stall check, not the limit, closes a console")
+    }
+
+    /// B303 review: a server stopped and released while its sessions still have receives, sends and their `.cancelled`
+    /// state to come: none of those callbacks may reach the freed server (they ran through an `unowned` reference and
+    /// trapped). A console that is behind (sends pending, requests buffered) and one whose request arrives after the stop.
+    @Test func callbacksAfterTheServerIsReleasedDoNotReachIt() async throws {
+        weak var released: CITPServer?
+        var consoles: [Int32] = []
+        do {
+            let (server, port) = try await Self.citp(stallLimit: 60, thumbnail: { _ in [UInt8](repeating: 0xCD, count: 64_000) })
+            released = server
+            consoles.append(try await Self.console(port, sending: Self.clientInformation + Array([[UInt8]](repeating: Self.thumbnailRequest, count: 40).joined())))
+            consoles.append(try await Self.console(port, sending: Self.clientInformation))
+            #expect(await waitUntil(Self.wait) { server.queuedBytes > CITPServer.Session.maxQueuedBytes && server.status.withLock { $0.clients.count } == 2 })
+            server.stop()
+        }
+        // the second console sends a request and closes: the session's receive completion delivers it after the stop
+        // (measured: without this step the old code never trapped in 4 runs, with it 3 of 6, in `process()` → `handle`)
+        _ = Self.thumbnailRequest.withUnsafeBytes { Darwin.send(consoles[1], $0.baseAddress, $0.count, 0) }
+        consoles.forEach { close($0) }
+        #expect(await waitUntil(.seconds(5)) { released == nil }, "the server is freed")
+        try await Task.sleep(for: .seconds(1))  // the connections' last callbacks run now; a trap ends the test process
+    }
+
+    /// B303: requests left unread while a console was behind are answered, in order, once it reads again.
+    @Test func aCITPConsoleThatReadsAgainGetsEveryAnswer() async throws {
+        let (server, port) = try await Self.citp(stallLimit: 60, thumbnail: { _ in [UInt8](repeating: 0xCD, count: 64_000) })
+        defer { server.stop() }
+        let fd = try await Self.console(port, sending: Self.clientInformation + Array([[UInt8]](repeating: Self.thumbnailRequest, count: 40).joined()))
+        defer { close(fd) }
+        #expect(await waitUntil(Self.wait) { server.queuedBytes > CITPServer.Session.maxQueuedBytes }, "behind")
+        let answers = try await offPool { () -> Int in
+            setReceiveTimeout(fd, 5)
+            var buffer: [UInt8] = [], chunk = [UInt8](repeating: 0, count: 65_536), answers = 0
+            while answers < 40 {
+                let n = recv(fd, &chunk, chunk.count, 0)
+                guard n > 0 else { break }
+                buffer += chunk[0..<n]
+                while buffer.count >= CITPHeader.size, let header = try? CITPHeader.parse(buffer), buffer.count >= Int(header.messageSize) {
+                    if Array(buffer[22..<26]) == Array("EThn".utf8) { answers += 1 }
+                    buffer.removeFirst(Int(header.messageSize))
+                }
+            }
+            return answers
+        }
+        #expect(answers == 40)
     }
 }

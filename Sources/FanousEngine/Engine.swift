@@ -130,8 +130,6 @@ public final class Engine: @unchecked Sendable {
     /// The fixtures that exist as the DMX store last got them (DESIGN.md §6.6).
     private var lastFixtures: Set<FixtureRef> = []
     private var lastUniverseIssues: [String] = []
-    /// Why the sACN port could not be bound at start (readiness); nil while sACN runs.
-    private let sacnError = Mutex<String?>(nil)
     /// B281: why the project did not come from `project.json` at start (readiness item `project`); nil when it did.
     let projectProblem = Mutex<String?>(nil)
     /// B281: the problem the operator acknowledged as seen, for Take back.
@@ -294,15 +292,9 @@ public final class Engine: @unchecked Sendable {
         if options.network {
             let artnet = ArtNetReceiver(store: dmx, logger: logger, nodeName: Attribution.projectName)
             try artnet.start()
-            // a held sACN port never stops the engine: it runs without sACN and readiness says so
-            var sacn: SACNReceiver? = SACNReceiver(store: dmx, logger: logger)
-            do {
-                try sacn?.start(groups: UniverseSettings.wire(patch.universes, over: .sacn, settings: universeSettings))
-            } catch {
-                logger.error("sACN port in use; running without sACN", metadata: ["port": "\(SACN.port)", "error": "\(error)"])
-                sacnError.withLock { $0 = "\(error)" }
-                sacn = nil
-            }
+            // a held sACN port never stops the engine: it binds again by itself (B355) and readiness says so meanwhile
+            let sacn = SACNReceiver(store: dmx, logger: logger)
+            sacn.start(groups: UniverseSettings.wire(patch.universes, over: .sacn, settings: universeSettings))
             // OSC feedback (B36) only with the network: no feedback target is reached under --no-network
             let oscFeedback = OSCFeedbackServer(
                 fixed: MachineSettings.load(from: AppPaths.settingsFile).oscFeedback, logger: logger,  // RoleAuth logs the file's problems
@@ -324,8 +316,8 @@ public final class Engine: @unchecked Sendable {
         let library = LibraryIndex(root: libraryRoot, cacheDirectory: AppPaths.cache, logger: logger)
         let thumbnailer = Thumbnailer(context: context, directory: library.thumbnailDirectory, logger: logger)
         library.thumbnailer = { url, metadata, kind in thumbnailer.make(for: url, metadata: metadata, kind: kind) }
-        // a file that becomes playable (a probe after a scan or a root change) reaches layers still showing "missing", and a
-        // changed image mask file is compiled again
+        // a file that becomes playable (a probe after a scan or a root change) reaches layers still showing "missing" or a
+        // failed open of it (B299), and a changed image mask file is compiled again
         library.onChange = { [weak self] in
             self?.render?.loader.changed(.missingLibrary)
             self?.imageMaskFilesChanged()
@@ -378,11 +370,8 @@ public final class Engine: @unchecked Sendable {
             service.loader.refusal = { [weak self] key in
                 self?.library?.item(key).flatMap { $0.reason == LibraryIndex.stoppedTwice ? "\($0.name): \(LibraryIndex.stoppedTwice)" : nil }
             }
-            let open = service.loader.openFile
-            service.loader.openFile = { [weak self] url, audio in  // B348: a file whose open stops the engine is marked unreadable
-                guard let library = self?.library else { return try open(url, audio) }
-                return try library.decoding(url) { try open(url, audio) }
-            }
+            service.loader.marking = { [weak self] url in self?.library?.beginDecoding(url) }  // B348, B440
+            service.loader.fileStamp = { [weak self] key in self?.library?.playableStamp(key) }
             service.loader.warmsDecoders = true
             service.audioKeepRunning = { [weak self] in self?.showMode.isOn ?? false }
             service.captureAllowed = { [weak self] in !(self?.showMode.isOn ?? false) }
@@ -412,6 +401,13 @@ public final class Engine: @unchecked Sendable {
             on: store, auth: auth, showModeOn: { [weak self] in self?.showMode.isOn ?? false },
             checkLibraryRoot: { [weak self] root in if let refusal = self?.libraryRootRefusal(root) { throw refusal } },
             applySync: { [weak self] in try self?.applySync($0) },
+            // `audio.set`: the mixer plays to the new device and offset at once; without rendering there is no mixer, and
+            // the saved settings apply at the next start
+            applyAudio: { [weak self] audio, deviceNamed in
+                guard let mixer = self?.render?.mixer else { return }
+                mixer.offsetMs = audio.offsetMs  // a change lands every playing layer on the clock
+                mixer.use(device: audio.device, rebuild: deviceNamed)
+            },
             liveRunning: { [weak self] in
                 Set((self?.liveCatalogs ?? []).flatMap(\.entries).filter(\.running).map(\.file))  // the ranges do not overlap
             },
@@ -724,7 +720,7 @@ public final class Engine: @unchecked Sendable {
                     m["gpuErrors"] = .number(Double(render.compositor.gpuErrors.load(ordering: .relaxed)))  // the compositor's tick buffers that ended in error, booked a few ticks late (B99)
                 }
                 if let audio = self.render?.mixer?.statistics {
-                    m["audio"] = ["callbacks": .number(Double(audio.callbacks)), "underruns": .number(Double(audio.underruns)), "corrections": .number(Double(audio.corrections)), "maxDriftMs": .number(audio.maxDriftMillis)]
+                    m["audio"] = ["callbacks": .number(Double(audio.callbacks)), "underruns": .number(Double(audio.underruns)), "corrections": .number(Double(audio.corrections)), "landings": .number(Double(audio.landings)), "maxDriftMs": .number(audio.maxDriftMillis)]
                 }
                 if let sync = self.syncCounters() { m["sync"] = .object(sync.json) }
                 if let preview = stateServer.preview {
@@ -741,7 +737,7 @@ public final class Engine: @unchecked Sendable {
             metricsText: {
                 var text = metrics.summary(seconds: 10, now: CACurrentMediaTime()).description
                 if let audio = self.render?.mixer?.statistics {
-                    text += String(format: "\naudio: callbacks %llu  underruns %llu  corrections %llu  max drift %.1f ms", audio.callbacks, audio.underruns, audio.corrections, audio.maxDriftMillis)
+                    text += String(format: "\naudio: callbacks %llu  underruns %llu  corrections %llu  landings %llu  max drift %.1f ms", audio.callbacks, audio.underruns, audio.corrections, audio.landings, audio.maxDriftMillis)
                 }
                 if let sync = self.syncCounters() { text += "\n" + sync.text }
                 return .text(200, text)
@@ -1178,6 +1174,37 @@ public final class Engine: @unchecked Sendable {
             })
     }
 
+    /// `live.audio.outputs` (B4): every output device with its UID (what `audio.set` takes) and channel count; `default`
+    /// on the system default output.
+    static func audioOutputsLive(_ devices: [AudioMixer.OutputDevice]) -> JSONValue {
+        .array(
+            devices.map { d in
+                var entry: JSONValue = ["uid": .string(d.uid), "name": .string(d.name), "channels": .number(Double(d.channels))]
+                if d.isDefault { try? entry.set(true, at: "/default") }
+                return entry
+            })
+    }
+
+    /// The chosen output device's UID when the device list does not have it; nil for the system default, and while the
+    /// list is empty (not read yet, or a HAL error: asked again).
+    static func missingDevice(_ uid: String?, in devices: [AudioMixer.OutputDevice]) -> String? {
+        guard let uid, !devices.isEmpty, !devices.contains(where: { $0.uid == uid }) else { return nil }
+        return uid
+    }
+
+    /// `live.audio.output` (B4): the setting and its state, as `live.sync` carries its settings. `state`: `default` (the
+    /// system default output), `connected` (the chosen device is in the list) or `missing` (it is not: nothing plays);
+    /// `error`: why the output did not open the last time it tried. null without rendering (no mixer).
+    private func audioOutputLive(_ devices: [AudioMixer.OutputDevice]) -> JSONValue {
+        guard let mixer = render?.mixer else { return .null }
+        let uid = mixer.deviceUID
+        let state = uid == nil ? "default" : Self.missingDevice(uid, in: devices) == nil ? "connected" : "missing"
+        return [
+            "device": uid.map { .string($0) } ?? .null, "offsetMs": .number(mixer.offsetMs), "state": .string(state),
+            "error": mixer.lastError.map { .string($0) } ?? .null,
+        ]
+    }
+
     /// B284, on the cue queue: keeps the newest state and queues one write on the feed queue unless one is pending.
     private func handOverCueState(_ current: Cue?, _ targets: [UUID: [CueValue]]) {
         let queued = unsavedCueState.withLock { pending in
@@ -1319,7 +1346,7 @@ public final class Engine: @unchecked Sendable {
         }
         context.artnetError = artnet?.failure
         context.oscError = osc?.failure
-        context.sacnError = sacnError.withLock { $0 }
+        context.sacnError = sacn?.failure
         context.projectProblem = projectProblem.withLock { $0 }
         let statuses = outputStatus.withLock { $0 }
         context.outputsLost = statuses.filter { $0.state == .lost }.map(\.id)
@@ -1341,6 +1368,8 @@ public final class Engine: @unchecked Sendable {
         context.screenPermission = render?.captureCatalog.permissions.screen ?? true ? "granted" : "denied"
         context.ltcInUse = ltcInUse.load(ordering: .relaxed)
         context.microphonePermission = Self.permissionWord(render?.captureCatalog.permissions.microphone ?? .authorized)
+        // the cached device list (a HAL lookup can take a second, B133); unknown until the first lookup is done
+        context.audioDeviceMissing = Self.missingDevice(render?.mixer?.deviceUID, in: hostFacts.withLock { $0.audioOutputs })
         var masters: [Int: Int] = [:]
         for layer in projectLayers {
             let s = layer.syncStatus.withLock { $0 }
@@ -1866,6 +1895,7 @@ public final class Engine: @unchecked Sendable {
         var at: CFTimeInterval = 0
         var midiSources: [String] = []
         var audioInputs: [LTCInput.Device] = []
+        var audioOutputs: [AudioMixer.OutputDevice] = []
         var addresses: [String] = []
         var interfaces: [NetworkInterface] = []
     }
@@ -1882,10 +1912,11 @@ public final class Engine: @unchecked Sendable {
     private func listenForAudioDevices() {
         var statuses: [OSStatus] = []
         // the device list, and the default input (the Inputs screen marks it, B137)
-        for var address in [LTCInput.devicesAddress, LTCInput.defaultInputAddress] {
+        for var address in [LTCInput.devicesAddress, LTCInput.defaultInputAddress, AudioMixer.defaultOutputAddress] {
             statuses.append(
                 AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, nil) { [weak self] _, _ in
                     self?.audioDevicesChanged.store(true, ordering: .relaxed)
+                    self?.render?.mixer?.devicesChanged()  // a chosen output that came back while a layer plays (B4)
                     // with LTC in use the list is read off the HAL's thread (B133: it can take a second); B280's reopen follows it
                     guard self?.ltcInUse.load(ordering: .relaxed) == true else { return }
                     DispatchQueue.global(qos: .utility).async { [weak self] in self?.reopenLTCIfDeviceReturned(LTCInput.inputDevices()) }
@@ -1909,17 +1940,30 @@ public final class Engine: @unchecked Sendable {
                 }
                 if first { listenForAudioDevices() }
                 let midi = timed("midi", MTCInput.sources)
-                let audio = audioDevicesChanged.exchange(false, ordering: .relaxed) || !audioListening.load(ordering: .relaxed) ? timed("audio", LTCInput.inputDevices) : facts.audioInputs
-                if audio.isEmpty { audioDevicesChanged.store(true, ordering: .relaxed) }  // an empty answer (a HAL error, or no device yet) is asked again
+                let reread = audioDevicesChanged.exchange(false, ordering: .relaxed) || !audioListening.load(ordering: .relaxed)
+                let audio = reread ? timed("audio", LTCInput.inputDevices) : facts.audioInputs
+                let outputs = reread ? timed("audioOutputs", AudioMixer.outputDevices) : facts.audioOutputs
+                if audio.isEmpty || outputs.isEmpty { audioDevicesChanged.store(true, ordering: .relaxed) }  // an empty answer (a HAL error, or no device yet) is asked again
                 let addresses = timed("addresses") { SystemInfo.ipv4Addresses }
                 let interfaces = timed("interfaces") { SystemInfo.ipv4Interfaces }
                 let metadata: Logger.Metadata = seconds.mapValues { "\(String(format: "%.2f", $0)) s" }
                 if first { logger.info("host lookups", metadata: metadata) } else if seconds.values.reduce(0, +) > 0.5 { logger.warning("host lookups slow", metadata: metadata) }
-                hostFacts.withLock { $0 = HostFacts(at: CACurrentMediaTime(), midiSources: midi, audioInputs: audio, addresses: addresses, interfaces: interfaces) }
+                hostFacts.withLock { $0 = HostFacts(at: CACurrentMediaTime(), midiSources: midi, audioInputs: audio, audioOutputs: outputs, addresses: addresses, interfaces: interfaces) }
                 feedQueue.async { self.hostFactsRefreshing = false }
             }
         }
         return facts
+    }
+
+    /// `live.metrics`: the 1-second summary, milliseconds to two decimals. `staleFrames` (B384) is the movie pictures
+    /// queued with a frame other than their clock's in that second (B371).
+    static func liveMetrics(_ summary: MetricsSummary) -> JSONValue {
+        func ms(_ v: Double) -> JSONValue { .number((v * 100).rounded() / 100) }
+        return [
+            "frames": .number(Double(summary.frames)), "missed": .number(Double(summary.missed)), "late": .number(Double(summary.late)),
+            "textureMisses": .number(Double(summary.textureMisses)), "staleFrames": .number(Double(summary.staleFrames)), "idle": .number(Double(summary.idle)),
+            "cpuP50": ms(summary.cpuP50), "cpuP99": ms(summary.cpuP99), "gpuP50": ms(summary.gpuP50), "gpuP99": ms(summary.gpuP99), "dmxP99": ms(summary.dmxP99),
+        ]
     }
 
     private func publishLive() {
@@ -1932,7 +1976,6 @@ public final class Engine: @unchecked Sendable {
         guard store.clientCount > 0 else { return }
         let facts = currentHostFacts()
         let summary = metrics.summary(seconds: 1, now: CACurrentMediaTime())
-        func ms(_ v: Double) -> JSONValue { .number((v * 100).rounded() / 100) }
         let snapshot = library.snapshot
         let modeNotes = modeChecks.withLock { $0 }.compactMapValues(\.note)
         // per output: keystone active (not the identity) and invalid (the console's quad was refused), and Raw, from the DMX side's copy
@@ -1958,11 +2001,7 @@ public final class Engine: @unchecked Sendable {
                 "version": .string(FanousVersion.string), "chip": .string(SystemInfo.chipName),
                 "uptimeSeconds": .number(Date().timeIntervalSince(startedAt).rounded()), "rendering": .bool(render != nil),
             ],
-            "metrics": [
-                "frames": .number(Double(summary.frames)), "missed": .number(Double(summary.missed)), "late": .number(Double(summary.late)),
-                "textureMisses": .number(Double(summary.textureMisses)), "idle": .number(Double(summary.idle)), "cpuP50": ms(summary.cpuP50), "cpuP99": ms(summary.cpuP99),
-                "gpuP50": ms(summary.gpuP50), "gpuP99": ms(summary.gpuP99), "dmxP99": ms(summary.dmxP99),
-            ],
+            "metrics": Self.liveMetrics(summary),
             "dmx": (try? JSONValue(encoding: dmx.snapshot())) ?? [:],
             "ingest": (try? JSONValue(encoding: ingest.jobs)) ?? [],
             "library": [
@@ -1978,6 +2017,7 @@ public final class Engine: @unchecked Sendable {
                         "name": s.name.map { .string($0) } ?? .null, "kind": .string(s.kind), "codec": .string(s.codec),
                         "width": .number(Double(s.width)), "height": .number(Double(s.height)), "fps": .number(s.fps),
                         "frames": .number(Double(s.frames)), "frame": .number(Double(layer.currentFrame)), "error": s.error.map { .string($0) } ?? .null,
+                        "warning": s.warning.map { .string($0) } ?? .null,
                         "pixelAspect": s.pixelAspect.map { .number($0) } ?? .null,
                         "sync": syncLive(layer.syncStatus.withLock { $0 }),
                         "capture": s.capture.map { c in
@@ -2018,7 +2058,7 @@ public final class Engine: @unchecked Sendable {
             "show": showLive(),
             "system": systemLive(addresses: facts.addresses, interfaces: facts.interfaces),
             "osc": ["port": 8000, "recent": .array(dmx.recentOSC().map { ["at": .number($0.at), "command": .string($0.text)] }), "refused": refusedLive(), "midiSources": .array(facts.midiSources.map { .string($0) })],
-            "audio": ["inputs": Self.audioInputsLive(facts.audioInputs)],
+            "audio": ["inputs": Self.audioInputsLive(facts.audioInputs), "outputs": Self.audioOutputsLive(facts.audioOutputs), "output": audioOutputLive(facts.audioOutputs)],
             "midi": midiLive(),
             "citp": citpLive(),
             "versions": versions?.live ?? .null,

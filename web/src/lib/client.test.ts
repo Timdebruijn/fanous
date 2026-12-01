@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Tim de Bruijn
 // Additional terms under GPLv3 §7 apply: see LICENSE-ADDITIONAL-TERMS.md
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FanousClient } from './client';
 
 /** A connected client on a fake socket; `deliver` plays a server message. */
@@ -57,5 +57,47 @@ describe('FanousClient thumbnail subscriptions (B29)', () => {
     await expect(preview).resolves.toMatchObject({ id: 5 });
     await expect(thumbs).resolves.toBe(6);
     expect(onState).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('FanousClient resync (B304)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('reconnects when the engine drops it instead of sending a snapshot, and takes patches again after the welcome', () => {
+    vi.useFakeTimers();
+    const sockets: WebSocket[] = [];
+    const sent: string[] = [];
+    const onState = vi.fn();
+    const onPatch = vi.fn();
+    const onDocs = vi.fn();
+    const make = () => {
+      const socket = { readyState: WebSocket.OPEN, send: (text: string) => sent.push(text), close() {} } as unknown as WebSocket;
+      sockets.push(socket);
+      return socket;
+    };
+    const client = new FanousClient({ url: 'wss://test/ws', clientId: 't', role: 'programmer', socket: make }, { onDocs, onPatch, onState });
+    client.connect();
+    const deliver = (message: object) => sockets.at(-1)!.onmessage?.({ data: JSON.stringify(message) } as MessageEvent);
+    sockets[0]!.onopen?.(new Event('open'));
+    deliver({ t: 'welcome', rev: 1, role: 'programmer', caps: {}, project: {}, live: {} });
+    deliver({ t: 'patch', doc: 'live', rev: 3, ops: [] });  // a gap: the client asks for a snapshot and waits
+    expect(JSON.parse(sent.at(-1)!)).toEqual({ t: 'snapshot' });
+    deliver({ t: 'patch', doc: 'live', rev: 4, ops: [] });
+    expect(onPatch).not.toHaveBeenCalled();
+    // the engine's send queue refused the snapshot: it closes the connection (StateStore.send(to:setup:make:))
+    sockets[0]!.onclose?.({ code: 1008, reason: 'cannot keep up with project changes' } as CloseEvent);
+    expect(onState).toHaveBeenLastCalledWith('closed', 'cannot keep up with project changes');
+    vi.advanceTimersByTime(1000);
+    expect(sockets).toHaveLength(2);
+    sockets[1]!.onopen?.(new Event('open'));
+    expect(JSON.parse(sent.at(-1)!)).toMatchObject({ t: 'hello' });
+    deliver({ t: 'welcome', rev: 9, role: 'programmer', caps: {}, project: { name: 'Tour' }, live: {} });
+    expect(onDocs).toHaveBeenLastCalledWith(expect.objectContaining({ rev: 9, project: { name: 'Tour' } }));
+    expect(onState).toHaveBeenLastCalledWith('open');
+    deliver({ t: 'patch', doc: 'live', rev: 10, ops: [] });
+    expect(onPatch).toHaveBeenCalledWith('live', [], 10);
+    client.close();
   });
 });

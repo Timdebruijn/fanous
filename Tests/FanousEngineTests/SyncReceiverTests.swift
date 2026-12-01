@@ -69,12 +69,16 @@ struct SyncReceiverTests {
         let before = CACurrentMediaTime()
         sender.slots.write { slot in
             slot.packet.tick = 9
+            slot.packet.sendTime = before  // the tick's time, as the compositor writes it
             slot.packet.layers.append(Self.clock(group: 4))
         }
         sender.wake.signal()
         let entry = try #require(try await Self.entry(receiver, group: 4))
         #expect(entry.machine == Self.low)
-        #expect(entry.clock == Self.clock(group: 4))
+        var sent = Self.clock(group: 4)
+        sent.position = entry.clock.position  // moved on by the time the sender took (B425)
+        #expect(entry.clock == sent)
+        #expect(entry.clock.position >= 12.5 && entry.clock.position <= 12.5 + 25 * (entry.receivedAt - before))
         #expect(entry.receivedAt >= before && entry.receivedAt <= CACurrentMediaTime())
         // not packetsIn == 1 (B101): a keepalive follows the data packet after 1 s, or precedes it when this test is held
         // up for 1 s between start and signal (`lastSent` is 0 and `CACurrentMediaTime` is uptime). It sets no entry.

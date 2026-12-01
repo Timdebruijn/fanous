@@ -47,9 +47,9 @@ public struct LiveSnapshot: Encodable, Sendable {
 
 /// Owns the universe table and one resolver per fixture that exists, patched or not (DESIGN.md §6.6). Everything
 /// runs on `queue` (the DMX queue of ADR-0002); `snapshot()` is the only
-/// cross-thread read and copies.
-/// ponytail: `resolve` allocates one array per fixture patched on the universe, per packet
-/// (`ChannelMap.rawValues`); preallocated buffers per fixture if that shows in a profile.
+/// cross-thread read and copies. A packet costs the queue no allocation once its universes are held and its sources
+/// known, HTP merges included; a new source, name or priority makes the universe's source text again, and so do two
+/// equal-priority senders in highest mode, which swap the winner every packet (B307).
 public final class DMXStore: @unchecked Sendable {
     public let queue = DispatchQueue(label: "org.fanous.dmx", qos: .userInteractive)
     private let logger: Logger
@@ -157,10 +157,12 @@ public final class DMXStore: @unchecked Sendable {
         expireUI(at: now)
     }
 
+    /// Art-Net's dmxToPhoton starts when the queue runs the packet: Network.framework gives a listener's UDP flows no
+    /// receive time (B311).
     func receive(artnet packet: ArtDmx, from source: String, at now: TimeInterval = DMXStore.now) {
         for universe in table.apply(artnet: packet, from: source, at: now) {
             announce(universe, source: source)
-            resolve(universe: universe, at: now)
+            resolve(universe: universe, at: now, receivedAt: now)
         }
         for notice in table.takeNotices() { tell(notice, at: now) }
     }
@@ -186,10 +188,12 @@ public final class DMXStore: @unchecked Sendable {
         }
     }
 
-    func receive(sacn packet: SACNData, from sender: String = "", at now: TimeInterval = DMXStore.now) {
+    /// `receivedAt`: when the packet reached the socket (the kernel's time, B311), where dmxToPhoton starts; `now`, the
+    /// time the queue runs it, stamps everything else (loss, latest wins), as before.
+    func receive(sacn packet: SACNData, from sender: String = "", at now: TimeInterval = DMXStore.now, receivedAt: TimeInterval? = nil) {
         for universe in table.apply(sacn: packet, from: sender, at: now) {
             announce(universe, source: packet.sourceName, priority: packet.priority)
-            resolve(universe: universe, at: now)
+            resolve(universe: universe, at: now, receivedAt: receivedAt ?? now)
         }
     }
 
@@ -384,15 +388,17 @@ public final class DMXStore: @unchecked Sendable {
         lastWarned = now
     }
 
-    private func resolve(universe: UniverseID, at time: TimeInterval) {
+    private func resolve(universe: UniverseID, at time: TimeInterval, receivedAt: TimeInterval) {
         guard let slots = table.slots(for: universe) else { return }
         var changed = false
         for entry in patch.entries where entry.universe == universe {
-            guard let raw = ChannelMap.rawValues(mode: entry.fixture.mode, slots: slots, address: entry.address) else { continue }
-            if resolvers[entry.fixture]?.updateDMX(raw, at: time) == true { changed = true }
+            // by index: `resolvers[fixture]?.updateDMX` allocated on every call (B307)
+            if let i = resolvers.index(forKey: entry.fixture), resolvers.values[i].updateDMX(slots: slots, address: entry.address, at: time) == true {
+                changed = true
+            }
         }
         // an identical refresh (most packets in a steady show) rebuilds nothing; the render side keeps the last snapshot
-        if changed { publish(receivedAt: time, at: time) }
+        if changed { publish(receivedAt: receivedAt, at: time) }
     }
 
     /// ponytail: iterates the resolver dictionary on every publish (a DMX packet or OSC value that changed a value, every
@@ -518,6 +524,24 @@ public final class DMXStore: @unchecked Sendable {
     /// The value a parameter shows now (MIDI pickup); nil when the fixture does not exist.
     public func resolvedRaw(_ fixture: FixtureRef, _ parameter: ParameterID) -> UInt16? {
         queue.sync { resolvers[fixture]?.resolved(parameter).raw }
+    }
+
+    /// Where a cue's fades start (B446), in one sync: under ltp what the parameter shows (a console that moved it since
+    /// included), under the other policies the internal slot's value (the cue's own, or the UI, OSC or MIDI value that
+    /// replaced it): a console above the cue under htp is no level of the cue list's, and a fade from it would hold that
+    /// level after the console is pulled down. nil (the cue list's own value then): no such fixture, or nothing holds the
+    /// parameter (under ltp neither an internal source nor a console). A new resolver gets the cue values first
+    /// (`applyPatch`), so the slot holds the cue's value unless a UI, OSC or MIDI value replaced it.
+    public func fadeStarts(_ keys: [(FixtureRef, ParameterID)]) -> [UInt16?] {
+        queue.sync {
+            keys.map { fixture, parameter in
+                resolvers[fixture].flatMap { resolver in
+                    guard resolver.policy == .ltp else { return resolver.internalValue(parameter) }
+                    let resolved = resolver.resolved(parameter)
+                    return resolved.source == .none ? nil : resolved.raw
+                }
+            }
+        }
     }
 
     /// Compare (`output.show`): `preset` on outputs `ids` for 5 s from now, or 0 to end it.
