@@ -149,7 +149,13 @@ public final class OSCFeedbackServer: @unchecked Sendable {
     /// (B272). Then `send` opens a connection of its own (`outbound`, from a port the kernel picks) until the host:port
     /// sends again and `adopt` binds its new flow.
     func release(_ source: OSCSource) {
-        queue.async { [self] in flows[.init(host: source.host, port: source.port)] = nil }
+        let isFixed = fixed.map { $0.port == source.port && Self.sameHost($0.host, source.host) } ?? false
+        queue.async { [self] in
+            flows[.init(host: source.host, port: source.port)] = nil
+            // the fixed target's flow is kept under its own spelling too (`adopt`: "localhost" for 127.0.0.1); a dead reply
+            // left there took every notification after a listener recreate, also while the target sent (B352, measured)
+            if isFixed, let fixed { flows[.init(host: fixed.host, port: fixed.port)] = nil }
+        }
     }
 
     /// Everything at or below the prefix goes out again at the next tick, changed or not (every cue go).

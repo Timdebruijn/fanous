@@ -276,6 +276,71 @@ import Testing
         #expect(try await offPool { target.messages(for: 0.3) } == [OSCMessage("/fanous/show/mode", [.int32(1)])])
     }
 
+    /// The fixed target named "localhost" (matched to its 127.0.0.1 flow by name), which also sends from its feedback
+    /// port: after a listener recreate it gets the next change. Its flow was stored under "localhost" and only the
+    /// 127.0.0.1 one was cleared, so that dead reply took every notification (0 of 3 runs, measured).
+    @Test func aFixedTargetNamedLocalhostGetsFeedbackAfterARecreate() async throws {
+        let fd = socket(AF_INET6, SOCK_DGRAM, 0)  // dual-stack: "localhost" may resolve to ::1 or 127.0.0.1
+        defer { close(fd) }
+        var off: Int32 = 0
+        setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, socklen_t(MemoryLayout<Int32>.size))
+        var any = sockaddr_in6()
+        any.sin6_family = sa_family_t(AF_INET6)
+        any.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        _ = withUnsafePointer(to: &any) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) } }
+        var bound = sockaddr_in6()
+        var length = socklen_t(MemoryLayout<sockaddr_in6>.size)
+        _ = withUnsafeMutablePointer(to: &bound) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) } }
+        let targetPort = UInt16(bigEndian: bound.sin6_port)
+        func send(_ message: OSCMessage, to port: UInt16) {
+            var to = sockaddr_in6()
+            to.sin6_family = sa_family_t(AF_INET6)
+            to.sin6_port = port.bigEndian
+            to.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+            _ = inet_pton(AF_INET6, "::ffff:127.0.0.1", &to.sin6_addr)
+            let bytes = message.encoded()
+            _ = withUnsafePointer(to: &to) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(fd, bytes, bytes.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) } }
+        }
+        func changes(within seconds: Double) -> [OSCMessage] {
+            setReceiveTimeout(fd, 0.1)
+            var out: [OSCMessage] = []
+            var buffer = [UInt8](repeating: 0, count: 2000)
+            let end = Date().addingTimeInterval(seconds)
+            while Date() < end {
+                let n = recv(fd, &buffer, buffer.count, 0)
+                if n > 0, let packet = try? OSCPacket.parse(Array(buffer[0..<n])) { out += OSCFeedbackServerTests.Client.flatten(packet).filter { $0.address != "/fanous/pong" } }
+            }
+            return out
+        }
+        let picked = try holdUDP()
+        close(picked.fd)
+        let port = picked.port
+        let box = OSCFeedbackServerTests.StateBox()
+        box.state.withLock { $0 = ["/fanous/show/mode": [.int32(0)]] }
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        let feedback = OSCFeedbackServer(
+            fixed: OSCFeedbackTarget(host: "localhost", port: targetPort), logger: testLogger, fixtures: { [:] }, engine: { box.state.withLock { $0 } })
+        let osc = OSCReceiver(store: store, logger: testLogger, port: port, feedback: feedback)
+        osc.udp.backoff = Self.fast
+        try osc.start()
+        feedback.start()
+        defer {
+            osc.stop()
+            feedback.stop()
+        }
+        _ = try await listeningPort { osc.boundUDPPort }
+        #expect(try await offPool { changes(within: 0.5) } == [OSCMessage("/fanous/show/mode", [.int32(0)])])
+        send(OSCMessage("/fanous/ping"), to: port)  // its flow becomes its reply path, stored under "localhost"
+        #expect(await waitUntil { store.queue.sync { !osc.flows.flows.isEmpty } })
+        try await Task.sleep(for: .milliseconds(200))
+
+        let old = try #require(osc.udp.listener)
+        store.queue.sync { osc.udp.stateChanged(.failed(.posix(.ENETDOWN)), of: old) }
+        #expect(await waitUntil { osc.failure == nil && osc.udp.listener !== old && osc.boundUDPPort == port })
+        box.state.withLock { $0["/fanous/show/mode"] = [.int32(1)] }
+        #expect(try await offPool { changes(within: 0.7) }.contains(OSCMessage("/fanous/show/mode", [.int32(1)])))
+    }
+
     /// The next datagram at `client` and the port it came from.
     static func receive(_ client: OSCFeedbackServerTests.Client, timeout: Double) -> (OSCPacket?, UInt16)? {
         setReceiveTimeout(client.fd, timeout)
