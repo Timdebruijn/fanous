@@ -728,27 +728,34 @@ extension LayerAudioChannel {
         Self.pull(channel, frames: 480, wanted: wanted)
         #expect(before - channel.bufferedFrames == 480)
         #expect(channel.statistics.maxDriftMillis < 0.1)
-        #expect(channel.statistics.corrections == 0)
+        #expect(channel.statistics.corrections == 0 && channel.statistics.landings == 1, "the underrun's landing is counted, the segment's first is not")
+    }
+
+    /// One 480-frame render of `mixer` at heard time `host` (synthetic), the buffer's own host time or the fallback
+    /// (callback time); returns left. Every channel is filled first at the clock it reads there.
+    static func mixerPull(_ mixer: AudioMixer, source: RampSource, host: UInt64, hostTimed: Bool) -> [Float] {
+        let channel = mixer.channels[0]
+        channel.fill(source, wanted: channel.wantedPTS(atHostNanos: host))
+        var left = [Float](repeating: 0, count: 480), right = [Float](repeating: 0, count: 480)
+        left.withUnsafeMutableBufferPointer { l in
+            right.withUnsafeMutableBufferPointer { r in mixer.render(frames: 480, left: l.baseAddress!, right: r.baseAddress!, atHostNanos: host, hostTimed: hostTimed) }
+        }
+        return left
     }
 
     /// B445 review: a step in the heard time while a layer plays (IO cycles missed under load, a rebuilt device) is
-    /// never heard, so the next pull lands on the clock. With only the 3-frame correction a 40 ms step took 6.2 s and
-    /// 90 ms 14.2 s (0.19 s and 0.44 s at the old 96 frames).
+    /// never heard, so the mixer realigns every channel and the next pull lands on the clock. With only the 3-frame
+    /// correction a 40 ms step took 6.2 s and 90 ms 14.2 s (0.19 s and 0.44 s at the old 96 frames).
     @Test(arguments: [40, 90, -40]) func aStepInTheHeardTimeLandsAtTheNextPull(stepMillis: Int) {
         let source = RampSource()
-        let channel = LayerAudioChannel()
+        let mixer = AudioMixer(channels: 1)
+        let channel = mixer.channels[0]
         let t: UInt64 = 10_000_000_000
+        channel.setState(wantedPTS: 1, active: true, volume: 1, pan: 0, atHostNanos: t)  // the layer clock runs with host time
         var host = t
         func pull() -> [Float] {
-            let wanted = 1 + Double(host - t) / 1e9  // the layer clock runs with the heard time
-            channel.setState(wantedPTS: wanted, active: true, volume: 1, pan: 0)
-            channel.fill(source, wanted: wanted)
-            var left = [Float](repeating: 0, count: 480), right = [Float](repeating: 0, count: 480)
-            left.withUnsafeMutableBufferPointer { l in
-                right.withUnsafeMutableBufferPointer { r in channel.pull(into: l.baseAddress!, right: r.baseAddress!, frames: 480, wantedPTS: wanted, atHostNanos: host) }
-            }
-            host += 10_000_000
-            return left
+            defer { host += 10_000_000 }
+            return Self.mixerPull(mixer, source: source, host: host, hostTimed: true)
         }
         for _ in 0..<20 { _ = pull() }
         host = UInt64(Int64(host) + Int64(stepMillis) * 1_000_000)
@@ -762,7 +769,30 @@ extension LayerAudioChannel {
         }
         channel.resetPeakDrift()
         for _ in 0..<5 { _ = pull() }
-        #expect(channel.statistics.maxDriftMillis < 0.1 && channel.statistics.corrections == 0 && channel.statistics.underruns == 0)
+        let s = mixer.statistics
+        #expect(channel.statistics.maxDriftMillis < 0.1 && s.corrections == 0 && s.underruns == 0 && s.landings == 1)
+    }
+
+    /// B445 second review: callback jitter is no step. On the fallback (a stamp without a host time, heard time = the
+    /// callback's time) no step is judged at all; on the buffer's host time a jitter of ±2 ms (4 ms between two
+    /// buffers) stays under the 5 ms tolerance. Each pull then plays on from the frame after the last one: no skip, no
+    /// silent lead. The per-channel check of cd009199 landed at ±3 ms on the fallback (2 to 3 times a second).
+    @Test(arguments: [(2, false), (3, false), (2, true)]) func callbackJitterDoesNotLand(jitterMillis: Int, hostTimed: Bool) {
+        let source = RampSource()
+        let mixer = AudioMixer(channels: 1)
+        let channel = mixer.channels[0]
+        let t: UInt64 = 10_000_000_000
+        channel.setState(wantedPTS: 1, active: true, volume: 1, pan: 0, atHostNanos: t)
+        var last: Float?
+        var breaks = 0
+        for k in 0..<500 {
+            let jitter = Int64(k % 2 == 0 ? jitterMillis : -jitterMillis) * 1_000_000
+            let out = Self.mixerPull(mixer, source: source, host: UInt64(Int64(t) + Int64(k) * 10_000_000 + jitter), hostTimed: hostTimed)
+            if k > 1, let last, out[0] != last + 1 { breaks += 1 }
+            last = out[479]
+        }
+        #expect(breaks == 0, "\(breaks) discontinuities")
+        #expect(mixer.statistics.landings == 0 && mixer.statistics.corrections == 0)
     }
 
     /// B445 review: `realign()` (an offset change, a device rebuild) lands the next pull on the clock, also for a step
@@ -779,7 +809,7 @@ extension LayerAudioChannel {
         channel.realign()
         out = Self.pull(channel, frames: 480, wanted: 1.030 + 0.015)
         #expect(out.left[0] == Float(48_000 + 1440 + 720))  // landed
-        #expect(channel.statistics.corrections == 0)
+        #expect(channel.statistics.corrections == 0 && channel.statistics.landings == 1)
     }
 
     /// B445 review: a layer at 100.49 % (inside the ±0.5 % that plays sound) is followed by the 3-frame correction:
@@ -1338,23 +1368,23 @@ extension LayerAudioChannel {
         stamp.mFlags = .hostTimeValid
         let host = AudioConvertHostTimeToNanos(stamp.mHostTime)
         #expect(abs(Int64(host) - Int64(buffer)) < 100, "the round trip: \(host)")
-        #expect(mixer.heard(stamp) == host + 15_833_333)
+        #expect(mixer.heard(stamp).nanos == host + 15_833_333)
         stamp.mFlags = .sampleTimeValid
         let before = LayerAudioChannel.hostNanos()
-        let now = mixer.heard(stamp)
+        let now = mixer.heard(stamp).nanos
         #expect(now >= before + 15_833_333 && now <= LayerAudioChannel.hostNanos() + 15_833_333, "no host time: now plus the latency")
 
         // the A/V offset: positive plays the sound later, so the clock is read that much earlier; both paths
         mixer.offsetMs = 30
         stamp.mFlags = .hostTimeValid
-        #expect(mixer.heard(stamp) == host + 15_833_333 - 30_000_000)
+        #expect(mixer.heard(stamp).nanos == host + 15_833_333 - 30_000_000)
         stamp.mFlags = .sampleTimeValid
         let early = LayerAudioChannel.hostNanos()
-        let offsetNow = mixer.heard(stamp)
+        let offsetNow = mixer.heard(stamp).nanos
         #expect(offsetNow >= early + 15_833_333 - 30_000_000 && offsetNow <= LayerAudioChannel.hostNanos() + 15_833_333 - 30_000_000)
         mixer.offsetMs = -12.5
         stamp.mFlags = .hostTimeValid
-        #expect(mixer.heard(stamp) == host + 15_833_333 + 12_500_000)
+        #expect(mixer.heard(stamp).nanos == host + 15_833_333 + 12_500_000)
         mixer.offsetMs = 500
         #expect(mixer.offsetMs == 200, "clamped to ±200 ms")
         mixer.offsetMs = .nan
@@ -1364,7 +1394,7 @@ extension LayerAudioChannel {
         stamp.mFlags = .hostTimeValid
         stamp.mHostTime = 0
         let bogusBefore = LayerAudioChannel.hostNanos()
-        let bogus = mixer.heard(stamp)
+        let bogus = mixer.heard(stamp).nanos
         #expect(bogus >= bogusBefore + 15_833_333 && bogus <= LayerAudioChannel.hostNanos() + 15_833_333, "\(bogus)")
 
         // the pulls read the clock at the render's host time: on the clock there (1 s at host 1 s), 10 ms play from 1 s

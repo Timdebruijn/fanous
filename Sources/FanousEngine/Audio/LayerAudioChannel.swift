@@ -21,6 +21,10 @@ public struct AudioStatistics: Sendable, Equatable {
     /// 100 ms is a pending resync (seek, retrigger) and is not recorded here; it counts as an underrun. The lag or
     /// lead a pull that lands on the clock removes (B393) is not recorded either: nothing of it was heard.
     public var maxDriftMillis: Double = 0
+    /// Pulls that landed on the clock because of a step nothing of which was heard: after an underrun, or after
+    /// `realign()` (an offset or device change, a step in the heard time the mixer saw). Starts and resumes land too
+    /// and are not counted. A count that grows while nothing changes is needless landings (B445 review).
+    public var landings: UInt64 = 0
 
     public init() {}
 }
@@ -72,9 +76,6 @@ public final class LayerAudioChannel: @unchecked Sendable {
     public static let resyncThresholdFrames = 4800
 
     private static let rate = Double(sampleRate)
-    /// 5 ms: a heard time this far from where the last pull's buffer ended is a step (IO cycles missed under load, a
-    /// rebuilt output device), not jitter; the pull lands on the clock (B445 review).
-    static let heardStepNanos: Int64 = 5_000_000
 
     private let storage: UnsafeMutablePointer<Float>  // capacity frames, interleaved L R
     private let head = Atomic<Int>(0)
@@ -110,6 +111,7 @@ public final class LayerAudioChannel: @unchecked Sendable {
     private let underrunCount = Atomic<Int>(0)
     private let correctionCount = Atomic<Int>(0)
     private let peakDriftMicros = Atomic<Int>(0)
+    private let landingCount = Atomic<Int>(0)
     /// B393: counts the segments the producer started; the consumer's first pull of a segment lands on the clock exactly.
     private let segmentGeneration = Atomic<Int>(0)
     /// The segment that was current when the clock jumped (`jumpGeneration`): the consumer plays nothing of it, the
@@ -128,7 +130,7 @@ public final class LayerAudioChannel: @unchecked Sendable {
     private var appliedGeneration = 0
     private var alignedGeneration = 0  // the segment whose first pull landed on the clock (B393)
     private var alignNext = true  // the channel was inactive: the next pull lands on the clock (B393)
-    private var nextHeard: UInt64 = 0  // where the last pull's buffer ends in heard time; 0: none yet
+    private var stepLanding = false  // the next landing is a step's (realign, underrun): counted in `landings`
     private var correcting = 0  // -1: playing faster (dropping frames, as a resample since B321), 1: slower (repeating), until the audio is on the clock or the drift changes sign, not only until inside the window (B394)
     private var previousGainL: Float = 0
     private var previousGainR: Float = 0
@@ -243,6 +245,7 @@ public final class LayerAudioChannel: @unchecked Sendable {
         s.underruns = UInt64(underrunCount.load(ordering: .relaxed))
         s.corrections = UInt64(correctionCount.load(ordering: .relaxed))
         s.maxDriftMillis = Double(peakDriftMicros.load(ordering: .relaxed)) / 1000
+        s.landings = UInt64(landingCount.load(ordering: .relaxed))
         return s
     }
 
@@ -425,7 +428,8 @@ public final class LayerAudioChannel: @unchecked Sendable {
     /// behind) or fewer (audio ahead), at most 0.5 % of the callback more or fewer, rounded up (`maxCorrectionFrames`), resampled over the whole callback so the
     /// waveform has no jump (B321), and keeps doing so until the audio is on the clock or the drift has changed sign,
     /// not only until it is inside the window (B394). A step nothing of which is heard lands on the clock at the next
-    /// pull instead: after an underrun, when the heard time does not follow on from the last pull, after `realign()`.
+    /// pull instead: after an underrun, and after `realign()` (an offset or device change, or a step in the heard time,
+    /// which the mixer detects).
     /// Beyond ±100 ms it stays silent until the producer has
     /// resynced. The first pull of a segment (a start, a retrigger, a seek), and the first after the channel was
     /// inactive (a resume), land on the clock: when the audio is behind it by up to 100 ms they drop straight to it,
@@ -443,7 +447,7 @@ public final class LayerAudioChannel: @unchecked Sendable {
     public func pull(
         into left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frames: Int, wantedPTS: Double, atHostNanos host: UInt64 = .max
     ) {
-        if realignFlag.exchange(false, ordering: .relaxed) { alignNext = true }  // `realign()`
+        if realignFlag.load(ordering: .relaxed), realignFlag.exchange(false, ordering: .relaxed) { alignNext = true; stepLanding = true }  // `realign()`
         // before the retrigger's stamp, on this producer's own segment: a handed-over one is never heard, so its drain
         // does not wait (the new producer seeks at once, at the in point)
         let holding = host < jumpStampNanos.load(ordering: .relaxed)
@@ -457,14 +461,10 @@ public final class LayerAudioChannel: @unchecked Sendable {
         guard active, frames > 0 else {
             previousGainL = 0
             previousGainR = 0
-            if !active { alignNext = true }
+            if !active { alignNext = true; stepLanding = false }  // a resume's landing is no step's
             return
         }
         pullCount.add(1, ordering: .relaxed)
-        if host != .max {  // the mixer's heard time (tests without one skip this)
-            if nextHeard != 0, abs(Int64(bitPattern: host &- nextHeard)) > Self.heardStepNanos { alignNext = true }
-            nextHeard = host &+ UInt64(frames) * 1_000_000_000 / UInt64(Self.sampleRate)
-        }
 
         let volume = max(0, Float(bitPattern: volumeBits.load(ordering: .relaxed)))
         let pan = Self.panGains(Float(bitPattern: panBits.load(ordering: .relaxed)))
@@ -505,9 +505,11 @@ public final class LayerAudioChannel: @unchecked Sendable {
                 }
                 drift = 0
                 if skip < available && lead < frames {  // landed; a ring that held less than the lag, or a lead of a whole callback, is tried again at the next pull
+                    if stepLanding, generation == alignedGeneration { landingCount.add(1, ordering: .relaxed) }  // a new segment lands anyway
                     alignedGeneration = generation
                     alignNext = false
                     correcting = 0
+                    stepLanding = false
                 }
             }
             peakDriftMicros.max(abs(drift) * 1_000_000 / Self.sampleRate, ordering: .relaxed)
@@ -580,6 +582,7 @@ public final class LayerAudioChannel: @unchecked Sendable {
         if written < frames && !reachedEnd.load(ordering: .relaxed) {
             underrunCount.add(1, ordering: .relaxed)
             alignNext = true  // the frames that were not there were never heard: land on the clock at the next pull (B394 nudged them out)
+            stepLanding = true
         }
     }
 

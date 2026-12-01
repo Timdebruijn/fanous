@@ -724,7 +724,7 @@ public final class Engine: @unchecked Sendable {
                     m["gpuErrors"] = .number(Double(render.compositor.gpuErrors.load(ordering: .relaxed)))  // the compositor's tick buffers that ended in error, booked a few ticks late (B99)
                 }
                 if let audio = self.render?.mixer?.statistics {
-                    m["audio"] = ["callbacks": .number(Double(audio.callbacks)), "underruns": .number(Double(audio.underruns)), "corrections": .number(Double(audio.corrections)), "maxDriftMs": .number(audio.maxDriftMillis)]
+                    m["audio"] = ["callbacks": .number(Double(audio.callbacks)), "underruns": .number(Double(audio.underruns)), "corrections": .number(Double(audio.corrections)), "landings": .number(Double(audio.landings)), "maxDriftMs": .number(audio.maxDriftMillis)]
                 }
                 if let sync = self.syncCounters() { m["sync"] = .object(sync.json) }
                 if let preview = stateServer.preview {
@@ -741,7 +741,7 @@ public final class Engine: @unchecked Sendable {
             metricsText: {
                 var text = metrics.summary(seconds: 10, now: CACurrentMediaTime()).description
                 if let audio = self.render?.mixer?.statistics {
-                    text += String(format: "\naudio: callbacks %llu  underruns %llu  corrections %llu  max drift %.1f ms", audio.callbacks, audio.underruns, audio.corrections, audio.maxDriftMillis)
+                    text += String(format: "\naudio: callbacks %llu  underruns %llu  corrections %llu  landings %llu  max drift %.1f ms", audio.callbacks, audio.underruns, audio.corrections, audio.landings, audio.maxDriftMillis)
                 }
                 if let sync = self.syncCounters() { text += "\n" + sync.text }
                 return .text(200, text)

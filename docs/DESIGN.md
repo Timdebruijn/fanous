@@ -3621,9 +3621,13 @@ groundwork and small engine pieces first):
   that stopped at the window's edge left 18 to 20 ms for the rest of the
   clip). A step nothing of which is heard lands on the clock at the next
   pull instead of being corrected (B445 review): after an underrun (the
-  frames it missed), when the heard time does not follow on from the last
-  pull by more than 5 ms (IO cycles missed under load, a rebuilt device),
-  and after `realign()`; the slow correction is for real drift only. A
+  frames it missed) and after `realign()`. The mixer calls `realign()` on
+  every channel when a buffer's heard time does not follow on from the last
+  buffer's end by more than 5 ms (IO cycles missed under load, a rebuilt
+  device), judged only on stamps with a host time: the fallback, the
+  callback's time, jitters by a few milliseconds with the scheduling. The
+  slow correction is for real drift only; `/metrics` `audio.landings` counts
+  the landings of a step (not starts or resumes). A
   layer's own retrigger reaches the decoder as a
   signal from the compositor, so it reseeks whatever the size of the jump
   (also within 100 ms of a start), a new segment, rather than repeating frames

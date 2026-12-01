@@ -17,6 +17,10 @@ public final class AudioMixer: @unchecked Sendable {
     public let channels: [LayerAudioChannel]
 
     private let callbackCount = Atomic<Int>(0)
+    /// 5 ms: a heard time this far from where the last buffer ended is a step, not jitter (B445 review).
+    static let heardStepNanos: Int64 = 5_000_000
+    /// Where the last buffer ends in heard time, when its stamp had a host time; 0: none. Render thread only.
+    nonisolated(unsafe) private var heardEnd: UInt64 = 0
     private var engine: AVAudioEngine?
     /// The output device's latency after the buffer's host time (B406), in nanoseconds; set by `start`, 0 until then.
     let outputLatencyNanos = Atomic<UInt64>(0)
@@ -103,6 +107,7 @@ public final class AudioMixer: @unchecked Sendable {
             total.underruns += s.underruns
             total.corrections += s.corrections
             total.maxDriftMillis = max(total.maxDriftMillis, s.maxDriftMillis)
+            total.landings += s.landings
         }
         return total
     }
@@ -126,7 +131,8 @@ public final class AudioMixer: @unchecked Sendable {
                 guard buffers.count >= 2, let left = buffers[0].mData?.assumingMemoryBound(to: Float.self),
                     let right = buffers[1].mData?.assumingMemoryBound(to: Float.self)
                 else { return noErr }
-                self.render(frames: Int(frameCount), left: left, right: right, atHostNanos: self.heard(timestamp.pointee))
+                let heard = self.heard(timestamp.pointee)
+                self.render(frames: Int(frameCount), left: left, right: right, atHostNanos: heard.nanos, hostTimed: heard.hostTimed)
                 return noErr
             }
             let engine = AVAudioEngine()
@@ -180,7 +186,7 @@ public final class AudioMixer: @unchecked Sendable {
     ) -> Bool {
         var address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
         var size = UInt32(MemoryLayout<T>.size)
-        return AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr
+        return withUnsafeMutableBytes(of: &value) { AudioObjectGetPropertyData(object, &address, 0, nil, &size, $0.baseAddress!) } == noErr
     }
 
     /// `frames` at `sampleRate` in nanoseconds; 0 without a rate.
@@ -193,14 +199,14 @@ public final class AudioMixer: @unchecked Sendable {
     /// latency, short by the IO buffer and safety offset), less the A/V offset (a sound played later is the media of an
     /// earlier time). Real-time safe.
     /// A host time more than 5 s from now (a bogus stamp: 0 would make the lead minus the uptime) counts as none.
-    func heard(_ stamp: AudioTimeStamp) -> UInt64 {
+    func heard(_ stamp: AudioTimeStamp) -> (nanos: UInt64, hostTimed: Bool) {
         let now = LayerAudioChannel.hostNanos()
         let host = AudioConvertHostTimeToNanos(stamp.mHostTime)
         let distance = Int64(bitPattern: host &- now)
         let hostTime = stamp.mFlags.contains(.hostTimeValid) && distance > -5_000_000_000 && distance < 5_000_000_000
         stampKinds.bitwiseOr(hostTime ? 1 : 2, ordering: .relaxed)
         let heard = (hostTime ? host : now) &+ outputLatencyNanos.load(ordering: .relaxed)
-        return UInt64(bitPattern: Int64(bitPattern: heard) &- offsetNanos.load(ordering: .relaxed))
+        return (UInt64(bitPattern: Int64(bitPattern: heard) &- offsetNanos.load(ordering: .relaxed)), hostTime)
     }
 
     /// What `stampKinds` says, for the log.
@@ -224,9 +230,18 @@ public final class AudioMixer: @unchecked Sendable {
     /// ponytail: no limiter; a sum above full scale clips at the device. Add one on the master if programme material needs it.
     func render(
         frames: Int, left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>,
-        atHostNanos now: UInt64
+        atHostNanos now: UInt64, hostTimed: Bool = false
     ) {
         callbackCount.add(1, ordering: .relaxed)
+        // a heard time that does not follow on from the last buffer (IO cycles missed under load, a rebuilt device) is a
+        // step nothing of which is heard: every layer lands on the clock (B445 review). Only on the buffer's own host
+        // time: the fallback (callback time) jitters by the scheduling, a few milliseconds
+        if hostTimed {
+            if heardEnd != 0, Int64(bitPattern: now &- heardEnd).magnitude > UInt64(Self.heardStepNanos) { for channel in channels { channel.realign() } }
+            heardEnd = now &+ UInt64(frames) * 1_000_000_000 / UInt64(LayerAudioChannel.sampleRate)
+        } else {
+            heardEnd = 0
+        }
         left.update(repeating: 0, count: frames)
         right.update(repeating: 0, count: frames)
         let lead = Int64(bitPattern: now &- LayerAudioChannel.hostNanos())
