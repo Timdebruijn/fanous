@@ -2,7 +2,7 @@
 
 Every dependency of the server, the vendored C/ObjC code, the web build and
 the protocols with license conditions. Compatibility is with GPL-3.0-only.
-Versions verified 2026-10-22 (web dev tools, vendored code, fonts and swift-collections re-checked 2026-11-17); "pinned" means an exact version/commit in the
+Versions verified 2026-10-22 (web dev tools, vendored code, fonts and swift-collections re-checked 2026-11-17, web dev tools again 2026-12-01); "pinned" means an exact version/commit in the
 manifest or lockfile. Adding a row is mandatory for any new dependency (reviewed by hand;
 no CI job checks it).
 
@@ -38,7 +38,7 @@ platform; the GPL's system-library exception covers linking against them.
 |---|---|---|---|---|
 | svelte | 5.59.1 (2026-11-20) | MIT | yes | UI framework (runtime ships) |
 | @sveltejs/vite-plugin-svelte | 7.3.2 (2026-11-23) | MIT | yes | build |
-| vite | 8.3.8 (2026-11-11) | MIT | yes | build/dev server |
+| vite | 8.4.0 (2026-11-26) | MIT | yes | build/dev server |
 | vitest | 5.1.2 (2026-11-25) | MIT | yes | tests |
 | svelte-check | 4.7.8 (2026-11-01) | MIT | yes | type checking and Svelte diagnostics (`npm run check`) |
 | @playwright/test | 1.65.1 (2026-11-13) | Apache-2.0 | yes | end-to-end tests (CI) |
