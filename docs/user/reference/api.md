@@ -163,8 +163,9 @@ device's `uid`, `name`, `channels`, `default`; `output` with `device`,
 `offsetMs`, `state` `default`, `connected` or `missing`, and `error`),
 `capture`, `syphon`, `citp`,
 `sync`, `library`, `ingest`, `versions`, `system`, `engine`, `security`,
-`metrics`, `layers` and the DMX parts. It is rebuilt every 100 ms and sent
-every 50 ms, so a fixture value arrives about 10 times a second.
+`metrics`, `layers` and the DMX parts. It is rebuilt every 100 ms while a
+client is connected (a `welcome` while none is gets one built for it) and
+sent every 50 ms, so a fixture value arrives about 10 times a second.
 
 ### Revisions and reconnecting
 
