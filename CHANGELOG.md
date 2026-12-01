@@ -24,6 +24,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Tests (B387): `scripts/soak.sh` records the stale-frame count per sample and judges it against an allowance per generator change; missed, late and stale frames count from the soak's start, not the engine's (PR #517)
 - Tests (B473): `holdUDP` picks a port whose TCP number is free too, so an OSC receiver started on it gets its TCP listener (red once on CI) (PR #524)
 - CI (B361): a job on pushes to main runs the race suites (`ReferenceSwapTests`, `TripleBufferTests`) under the thread sanitizer (PR #527)
+- Engine tests: no tick returns a ring slot the decode thread may write, over 5000 ticks of seeks and turns (B296, done by #453) (PR #516)
 - Web: svelte-check 4.7.8 → 4.7.9; TypeScript 7 still outside its peer range (B247) (PR #507)
 - Web: a layer whose next selection did not open reads a yellow "Not answering" or "Open failed" and keeps describing the clip it plays, no longer a red "Decoder error" (B370) (PR #509)
 - Web + engine: System › Live metrics has a "stale frames" tile and the status bar adds "· N stale" to dropped while a movie layer showed a frame other than its play position; the live document's `metrics` gains `staleFrames` (B384) (PR #511)
