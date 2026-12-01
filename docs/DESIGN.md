@@ -364,7 +364,9 @@ display link's `targetTimestamp`:
   tick shows the first frame; a once mode ends when the clock's frame passes
   the out point. The compositor picks, from the whole ring, the frame closest
   at-or-before the clock's frame; frames older than that are released to the
-  pool (the last two shown stay one tick for the GPU). There is **no frame
+  pool (not the frames shown last tick and the one before), and none before the command
+  buffer of the last tick that drew it has completed: a seek's drain waits
+  for that too, holding the picture meanwhile (B405). There is **no frame
   blending** in v1 (nearest frame), which keeps 25/30/50/60 fps content on any
   output rate deterministic. `[OPEN-4]` optional frame blending later.
 - Media of any frame rate is supported; the clock is in media frames so

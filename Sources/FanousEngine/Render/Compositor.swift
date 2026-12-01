@@ -181,6 +181,8 @@ public final class Compositor: @unchecked Sendable {
         var buffer: MTLCommandBuffer?
         var slot = 0
         var target = 0.0
+        /// The tick that committed it (`ticks`): its movie pictures go back to their decoders only once it completed (B405).
+        var tick = 0
     }
     private var inFlight = [InFlight](repeating: InFlight(), count: 8)
     private var nextInFlight = 0
@@ -376,9 +378,13 @@ public final class Compositor: @unchecked Sendable {
         let signpost = Signposts.id(self)  // a thumbnail's compositor ticks on the library thread meanwhile
         Signposts.begin("tick", id: signpost)
         defer { Signposts.end("tick", id: signpost) }
-        ticks.wrappingAdd(1, ordering: .relaxed)
+        let tick = ticks.wrappingAdd(1, ordering: .relaxed).newValue
         tickThread.store(UInt(bitPattern: pthread_self()), ordering: .relaxed)
         for i in inFlight.indices { harvest(i) }
+        // B405: every tick before `finished` has completed on the GPU or committed nothing (one queue runs its command
+        // buffers in commit order); a movie picture drawn by such a tick may be refilled by its decoder
+        var finished = tick
+        for i in inFlight.indices where inFlight[i].buffer != nil { finished = min(finished, inFlight[i].tick) }
         let cpuStart = CACurrentMediaTime()
         var record = FrameRecord()
         record.target = target
@@ -404,7 +410,8 @@ public final class Compositor: @unchecked Sendable {
         let wantsPixels = needsPixels(drawable: drawable)
         var frame = TickContext(
             dt: snapshot.masterControl == .freezeAll ? 0 : dt, target: target, masterIntensity: snapshot.masterControl == .blackout ? 0 : snapshot.master,
-            masterSpeed: snapshot.masterSpeed, time: Float(target.truncatingRemainder(dividingBy: Self.timeWrap)), now: cpuStart, elapsed: hostElapsed)
+            masterSpeed: snapshot.masterSpeed, time: Float(target.truncatingRemainder(dividingBy: Self.timeWrap)), now: cpuStart, elapsed: hostElapsed,
+            tick: tick, finished: finished)
         drawItems.removeAll(keepingCapacity: true)
 
         layerCanvasBox.withLockIfAvailable { tickLayerCanvas = $0 }  // busy: last tick's assignment once more
@@ -592,7 +599,7 @@ public final class Compositor: @unchecked Sendable {
             Signposts.end("gpu wait")
             harvest(nextInFlight)
         }
-        inFlight[nextInFlight] = InFlight(buffer: commandBuffer, slot: slot, target: target)
+        inFlight[nextInFlight] = InFlight(buffer: commandBuffer, slot: slot, target: target, tick: tick)
         nextInFlight = (nextInFlight + 1) % inFlight.count
         if !reuse {
             completedCanvas.store(Self.packCompleted(index: canvasIndex, master: frame.masterIntensity), ordering: .releasing)
@@ -625,6 +632,9 @@ public final class Compositor: @unchecked Sendable {
         /// Host seconds since the previous tick's `now` (0 at the first): with `dt`, a slave's clock jump is judged in host
         /// time and in target time (B395).
         let elapsed: Double
+        /// This tick (`ticks`) and the first tick whose command buffer may still run on the GPU (B405).
+        let tick: Int
+        let finished: Int
         var misses: UInt16 = 0
         /// Movie pictures queued with a frame other than the clock's (B371); see `prepare`.
         var stale: UInt16 = 0
@@ -845,7 +855,7 @@ public final class Compositor: @unchecked Sendable {
         let ranged = master == nil && (p.playMode == .loopForward || p.playMode == .loopReverse || p.playMode == .bounce) && outFrame > inFrame
         playback.decoder?.request(frame: frameIndex, direction: direction, loop: ranged ? inFrame...outFrame : nil, bounce: p.playMode == .bounce)
         guard visible else { return }
-        guard let frame = playback.frame(at: frameIndex, direction: direction), frame.texture0 != nil else {
+        guard let frame = playback.frame(at: frameIndex, direction: direction, tick: ctx.tick, finished: ctx.finished), frame.texture0 != nil else {
             ctx.misses += 1
             return
         }
@@ -1052,9 +1062,9 @@ public final class Compositor: @unchecked Sendable {
     ///
     /// Frame lifetime: the items are this tick's `prepare` selection (`drawItems` on a reuse tick, which equals the
     /// drawn list; `drawnItems` right after a canvas pass, swapped in from `drawItems`), never an older list. A ring
-    /// frame selected this tick is `currentShown`, which the ring does not pop while shown nor for one change after
-    /// (`previousShown`, `LayerPlayback.select`), and stills and live textures are held by their playback, so they outlive this command buffer exactly as they do for
-    /// the canvas pass encoded on it.
+    /// frame selected this tick goes back to its decoder only once this tick's command buffer has completed
+    /// (`LayerPlayback.select`, B405), and stills and live textures are held by their playback, so they outlive this
+    /// command buffer exactly as they do for the canvas pass encoded on it.
     func drawLayer(_ index: Int, into pass: MTLRenderPassDescriptor, uniforms: MTLBuffer, ring: Int, commandBuffer: MTLCommandBuffer) -> Bool {
         // drawn as on its own canvas (multiple canvases): that canvas's aspect and geometry
         guard let target = pass.colorAttachments[0].texture, let t = self.target(forLayer: index) else { return false }
