@@ -131,6 +131,9 @@ public final class LibraryIndex: @unchecked Sendable {
     var joinTimeout: DispatchTimeInterval = .seconds(10)
     /// B328: the longest a probed entry waits for the cache write; lengthened by a test only.
     var saveInterval: TimeInterval = 2
+    /// B430: a file modified less than this long ago is still being written (a Finder copy, an export): it is probed once
+    /// its date is this old (every write moves it), so a copy is read once, whole, not at every scan while it grows.
+    var settleTime: TimeInterval = 2
     /// Cache writes and the bytes they wrote, for the tests (B328).
     let cacheWrites = Atomic<Int>(0), cacheBytes = Atomic<Int>(0)
     /// Show mode (DESIGN.md §14), set by the engine from `showMode.onChange`: cache writes and pruning wait (B328) and
@@ -158,6 +161,8 @@ public final class LibraryIndex: @unchecked Sendable {
     private var watchedPath = ""
     /// Rescans made, for the tests (B329).
     let rescans = Atomic<Int>(0)
+    /// Probes made, for the tests (B430).
+    let probes = Atomic<Int>(0)
     private let eventQueue = DispatchQueue(label: "org.fanous.library.fsevents", qos: .utility)
     private var rescanPending = false
     public var onChange: (@Sendable () -> Void)?
@@ -355,6 +360,8 @@ public final class LibraryIndex: @unchecked Sendable {
         let folderNames = list(root).sorted()
         var seenFolders: Set<Int> = []
         let inShow = paused
+        let now = Date().timeIntervalSince1970
+        var waiting: Set<String> = []  // B430: written to now, not probed yet
         let (cache, deferred) = state.withLock { ($0.cache, $0.deferred) }
         for folderName in folderNames {
             let folderURL = root.appending(path: folderName)
@@ -418,6 +425,10 @@ public final class LibraryIndex: @unchecked Sendable {
                     item.status = cached.status
                     item.reason = cached.reason
                     if !inShow, cache[Self.cacheKey(item)] == nil { probes.append(url.path) }  // playable while its thumbnail waits
+                } else if (-settleTime..<settleTime).contains(now - modified) {
+                    // "probing" until a scan finds it settled (scheduled below); a date up to that much ahead is a write since
+                    // `now` was taken, one further ahead (another machine's clock) is not waited for
+                    waiting.insert(url.path)
                 } else {
                     probes.append(url.path)
                 }
@@ -434,7 +445,7 @@ public final class LibraryIndex: @unchecked Sendable {
         let same = state.withLock { s in
             var unchanged = snapshot
             unchanged.scannedAt = s.snapshot.scannedAt
-            let same = s.snapshot.scannedAt != 0 && unchanged == s.snapshot
+            let same = s.snapshot.scannedAt != 0 && Self.growthHidden(unchanged, waiting) == Self.growthHidden(s.snapshot, waiting)
             if same { snapshot = unchanged }
             s.snapshot = snapshot
             s.byKey = byKey
@@ -445,11 +456,26 @@ public final class LibraryIndex: @unchecked Sendable {
         if !complete, rootExists, !warnedIncomplete.exchange(true, ordering: .relaxed) {
             logger.warning("a library folder or file could not be read: the cache is not pruned until a scan reads them all", metadata: ["root": "\(root.path)"])
         }
+        if !waiting.isEmpty, running.load(ordering: .relaxed) { scheduleRescan(after: settleTime) }  // B430: probed once settled
         if !same {
             logger.info("library scanned", metadata: ["root": "\(root.path)", "folders": "\(folders.count)", "files": "\(fileCount)", "invalid": "\(invalidCount)", "toProbe": "\(probes.count)"])
             changed()
         }
         probeWake.signal()  // also with nothing to probe: the drain prunes what this scan no longer lists (B328)
+    }
+
+    /// B430: `snapshot` with the size and date of the files in `waiting` that it lists as probing left out, so a file that
+    /// grows while it is written is no change (no new `scannedAt`, every client would refetch `/api/library` at each scan);
+    /// its appearing and the scan that finds it settled are.
+    static func growthHidden(_ snapshot: LibrarySnapshot, _ waiting: Set<String>) -> LibrarySnapshot {
+        guard !waiting.isEmpty else { return snapshot }
+        var copy = snapshot
+        for f in copy.folders.indices {
+            for i in copy.folders[f].items.indices where copy.folders[f].items[i].status == .probing && waiting.contains(copy.folders[f].items[i].path) {
+                (copy.folders[f].items[i].size, copy.folders[f].items[i].modified) = (0, 0)
+            }
+        }
+        return copy
     }
 
     /// Leading 1–3 digits (1–255) followed by a non-digit or the end: "012_Show" → 12.
@@ -483,6 +509,7 @@ public final class LibraryIndex: @unchecked Sendable {
     private func probe(_ url: URL) {
         guard let item = state.withLock({ s in s.snapshot.folders.lazy.flatMap(\.items).first { $0.path == url.path } }) else { return }
         let key = Self.cacheKey(item)
+        probes.wrappingAdd(1, ordering: .relaxed)
         let stops = state.withLock { s -> Int in
             guard let stoppedIn = s.stoppedIn, stoppedIn.key == key else { return 0 }
             s.stoppedIn = nil  // read once: a second probe of the file (a rescan meanwhile) starts from 0 again
@@ -560,7 +587,8 @@ public final class LibraryIndex: @unchecked Sendable {
                 s.deferred[Self.cacheKey(item)] = entry
             }
             for f in s.snapshot.folders.indices {
-                for i in s.snapshot.folders[f].items.indices where s.snapshot.folders[f].items[i].path == item.path {
+                // not onto a newer state of the file (B430: a scan found it changed while it was read)
+                for i in s.snapshot.folders[f].items.indices where s.snapshot.folders[f].items[i].path == item.path && Self.cacheKey(s.snapshot.folders[f].items[i]) == Self.cacheKey(item) {
                     var updated = s.snapshot.folders[f].items[i]
                     updated.metadata = entry.metadata
                     updated.thumbnail = entry.thumbnail
@@ -811,12 +839,13 @@ public final class LibraryIndex: @unchecked Sendable {
         return path.dropFirst(prefix.count).split(separator: "/").contains { $0.hasPrefix(".") || $0.hasPrefix("_") }
     }
 
-    /// Debounced: one rescan 500 ms after the first event of a burst (DESIGN.md §8.1).
-    private func scheduleRescan() {
+    /// Debounced: one rescan 500 ms after the first event of a burst (DESIGN.md §8.1); `after` a file settles (B430). One
+    /// pending at a time: a scan that still finds a file waiting schedules the next.
+    private func scheduleRescan(after delay: TimeInterval = 0.5) {
         eventQueue.async { [self] in
             guard !rescanPending else { return }
             rescanPending = true
-            eventQueue.asyncAfter(deadline: .now() + 0.5) { [self] in
+            eventQueue.asyncAfter(deadline: .now() + delay) { [self] in
                 rescanPending = false
                 if running.load(ordering: .relaxed) { rescan() }  // never after stop(): the root may have been replaced
             }
