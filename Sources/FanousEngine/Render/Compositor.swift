@@ -835,8 +835,13 @@ public final class Compositor: @unchecked Sendable {
             // a scrub does here: the direction is the one it moves in, the turn measured in the master's frames (a file at
             // twice its rate sees its jitter twice as large). Otherwise the master's own
             if master.clock.rate == 0 {
+                // a master chasing timecode wraps within its range: a wrap is a seek for the slave too (B426's range block)
+                var reach = Double(playback.ring?.capacity ?? 0)
+                if let range = master.clock.range, PlayMode(rawValue: Int(range.playMode)) == .timecode {
+                    reach = min(reach, (Double(range.outFrame) - Double(range.inFrame) + 1) * playback.frameRate / Double(master.clock.fps) / 2)
+                }
                 direction = playback.followMotion(
-                    from: before, reach: Double(playback.ring?.capacity ?? 0),
+                    from: before, reach: reach,
                     // ponytail: a master's retrigger within reach reads as a move (the entry has no retrigger flag; one would be a
                     // wire change): a retrigger back in Scrub or Freeze can turn the slave until its next moves
                     turn: LayerPlayback.motionTurnFrames * max(1, playback.frameRate / Double(master.clock.fps)), seekTakesSign: false, retriggered: false)

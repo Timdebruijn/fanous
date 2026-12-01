@@ -106,11 +106,12 @@ struct SyncCompositorTests {
 
         /// A clock from another machine for `group`, received `age` seconds ago (10 fps, by default playing at 1×).
         func inject(
-            group: Int, position: Double, age: Double = 0, direction: Int8 = 1, finished: Bool = false, rate: Float = 10, fps: Float = 10
+            group: Int, position: Double, age: Double = 0, direction: Int8 = 1, finished: Bool = false, rate: Float = 10, fps: Float = 10,
+            range: SyncPacket.Range? = nil
         ) {
             let clock = SyncPacket.Layer(
                 group: UInt8(group), layer: 7, mediaKey: 0x0101, fps: fps, position: position, direction: direction,
-                finished: finished, rate: rate)
+                finished: finished, rate: rate, range: range)
             receiver.table.withLock {
                 $0.offer(clock, from: SyncCompositorTests.remote, at: CACurrentMediaTime() - age)
             }
@@ -364,6 +365,21 @@ struct SyncCompositorTests {
         rig.inject(group: 1, position: 4.5, rate: 0, fps: 5)
         rig.tick()
         #expect(decoder.direction.load(ordering: .relaxed) == -1, "2.5 master frames back")
+    }
+
+    // B373 with B426: a master chasing timecode in a short loop (frames 10…13) wraps 13 → 10 every four ticks; the slave reads
+    // the wrap as a seek from the master's range, not as a move back that turns its decoder
+    @Test func aSlaveOfAChaseInAShortLoopKeepsFetchingForwardOverTheWrap() async throws {
+        let rig = try await Rig([.slave(group: 1)])
+        let decoder = try #require(rig.layers[0].current?.decoder)
+        let range = SyncPacket.Range(inFrame: 10, outFrame: 13, playMode: UInt8(PlayMode.timecode.rawValue))
+        var directions: [Int] = []
+        for position in [10.0, 11, 12, 13, 10, 11, 12, 13, 10, 11] {
+            rig.inject(group: 1, position: position, rate: 0, range: range)
+            rig.tick()
+            directions.append(decoder.direction.load(ordering: .relaxed))
+        }
+        #expect(directions.allSatisfy { $0 == 1 }, "\(directions)")
     }
 
     /// Freeze-all holds a locked slave like any other layer; the release relocks it.
