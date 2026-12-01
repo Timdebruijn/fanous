@@ -178,9 +178,11 @@ a busy lock the thread draws the set, pattern or lines it read last (kept on
 the compositor or on the plan, written by the one thread that renders the
 plan's set). A replaced set is released on the render thread at its next
 successful try, after the unlock; the coordinator clears the compositor's
-last set only after every join succeeded (a driver that did not join is kept
-and joined again first; while one still runs, the set is kept and an error
-logged), so the next driver never draws it. A recompiled plan starts with
+last set only after every join succeeded, so the next driver does not draw
+it. A driver that did not join is kept as a stray and asked again, without
+waiting, at each later forget; while one still runs, the set is kept and an
+error logged (the next driver may then draw it on a busy lock), and a canvas
+reconfigure is refused. A recompiled plan starts with
 the pattern and overlay lines its predecessor read.
 
 Besides B71's parameter copy (each secondary display, every frame) and B73's

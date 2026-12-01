@@ -238,19 +238,33 @@ struct CompositorIdleTests {
         #expect(coordinator.drawnSetForgets == before + 1, "no headless driver: nothing forgotten")
     }
 
-    /// B309 review: a driver whose stop did not join (a tick over 1 s) is a stray; while it may still tick, a later forget
-    /// must not run, even though no driver reference is left. Once the stray has exited, the next forget runs.
+    /// B309 review: a driver whose stop did not join (a tick over 1 s) is a stray. While it may still tick, no forget runs,
+    /// even with no driver reference left; asking it again does not wait (one hung thread must not freeze the main actor
+    /// at every later forget); and a canvas reconfigure is refused, so its textures are not replaced under that thread.
+    /// Once the stray has exited, the next forget runs.
     @MainActor @Test func aStrayDriverKeepsTheCompositorsSet() throws {
         let rig = try Rig(idleWork: false, offscreen: false)
         let coordinator = OutputCoordinator(compositor: rig.compositor, context: rig.context, fps: 60, displays: [], logger: testLogger)
         coordinator.apply(outputs: [], clockMaster: nil)  // the headless driver ticks
         defer { coordinator.stop() }
-        let exited = Atomic<Bool>(false)
-        coordinator.addStray { exited.load(ordering: .relaxed) }  // an earlier driver whose join failed
+        let hang = DispatchSemaphore(value: 0), entered = DispatchSemaphore(value: 0)
+        let stuck = PacedThread(name: "test.stuck", hz: 60) { _ in  // a tick that hangs
+            entered.signal()
+            _ = hang.wait(timeout: .now() + 30)
+        }
+        entered.wait()
+        #expect(!coordinator.stopTicking(stuck.stop(timeout:)), "its stop does not join: a stray")
         let before = coordinator.drawnSetForgets
+        let start = ContinuousClock.now
         coordinator.stopHeadless(display: "test")
+        let asked = ContinuousClock.now - start
         #expect(coordinator.drawnSetForgets == before, "a stray may still tick: nothing forgotten")
-        exited.store(true, ordering: .relaxed)
+        #expect(asked < .milliseconds(500), "asking the stray did not wait: \(asked)")
+        #expect(throws: RenderError.self, "no new canvases under a stray") {
+            try coordinator.setCanvases(.init(fps: 60, canvases: [.init(id: 1, width: Self.width, height: Self.height)]))
+        }
+        hang.signal()
+        #expect(stuck.stop(timeout: 2), "the stray exits")
         try coordinator.setCanvases(.init(fps: 60, canvases: [.init(id: 1, width: Self.width, height: Self.height)]))
         #expect(coordinator.drawnSetForgets > before, "the stray joined: the reconfigure forgets")
     }
