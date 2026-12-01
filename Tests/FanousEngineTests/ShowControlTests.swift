@@ -1881,7 +1881,7 @@ struct ShowControlTests {
             before.applyUI(.layer(3), .layer(.intensity), raw: 40000, at: 100, source: .midi)
             before.apply(.setParameter(.layer(1), .layer(.control), raw: 8))  // Retrigger
         }
-        let values = ShowModeState.encode(values: before.snapshot().internalValues)
+        let values = ShowModeState.encode(values: before.internalValues())
         #expect(values == ["ui": ["Layer 1/intensity": 60000], "osc": ["Layer 2/intensity": 20000, "Layer 1/control": 8], "midi": ["Layer 3/intensity": 40000]])
 
         // enter, then a kill -9: nothing more runs
@@ -1981,6 +1981,14 @@ struct ShowControlTests {
         }
         lines.all.withLock { $0 = [] }
         #expect(ShowModeState.atStart(from: url, now: now, logger: logger) == nil && lines.all.withLock { $0 }.isEmpty, "no file: a normal start, no line")
+        // a file that cannot be read (here its permissions; a disk error alike) is logged and left, not removed
+        try Data(full.utf8).write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+        #expect(ShowModeState.atStart(from: url, now: now, logger: logger) == nil)
+        #expect(lines.all.withLock { $0 }.first?.hasPrefix("show state not read") == true, "\(lines.all.withLock { $0 })")
+        #expect(FileManager.default.fileExists(atPath: url.path), "an unreadable file is left")
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+        try FileManager.default.removeItem(at: url)
 
         try Data(#"{"on":true,"since":1,"written":\#(now)}"#.utf8).write(to: url)
         let older = try #require(ShowModeState.atStart(from: url, now: now, logger: logger))
@@ -1989,12 +1997,51 @@ struct ShowControlTests {
         let newer = try #require(ShowModeState.atStart(from: url, now: now, logger: logger))
         #expect(newer.controllerValues == [.ui: [CueValue(fixture: .layer(1), parameter: .layer(.intensity), raw: 7)]])
 
-        let values = #""values":{"ui":{"Layer 1/intensity":7,"Layer 2/intensity":70000,"Layer 1/nope":1,"Layer 1/control":8},"cue":{"Layer 3/intensity":5},"dmx":{"Layer 3/intensity":5},"osc":"x"}"#
+        let values = #""values":{"ui":{"Layer 1/intensity":7,"Layer 2/intensity":70000,"Layer 1/nope":1,"Layer 1/control":8,"Timecode/control":64},"cue":{"Layer 3/intensity":5},"dmx":{"Layer 3/intensity":5},"osc":"x"}"#
         let positions = #""positions":{"1":{"folder":1,"file":2,"frames":100,"frame":40},"2":{"folder":1,"file":2,"frames":100},"3":{"folder":1,"file":2,"frames":100,"frame":100},"0":{"folder":1,"file":2,"frames":100,"frame":1},"x":{"folder":1,"file":2,"frames":100,"frame":1},"4":"x"}"#
         try Data(#"{"on":true,"since":1,"written":\#(now),\#(values),\#(positions)}"#.utf8).write(to: url)
         let bad = try #require(ShowModeState.atStart(from: url, now: now, logger: logger))
         #expect(bad.controllerValues == [.ui: [CueValue(fixture: .layer(1), parameter: .layer(.intensity), raw: 7)]])
         #expect(bad.resumes == [0: LayerResume(key: MediaKey(folder: 1, file: 2), frames: 100, frame: 40)!])
+    }
+
+    /// B334: what the once-a-second sample writes as positions: a position saved before the restart while it still waits
+    /// for its layer's first hand-off, else the movie on air (a still or nothing: no position). Once the wait is over
+    /// (`dropPendingResumes`) it is no longer written back: the file the sample writes has no position for that layer.
+    @Test func theSampleCarriesAPendingPositionOnlyUntilItIsDropped() throws {
+        let (waiting, playing, still) = (RenderLayer(index: 0), RenderLayer(index: 1), RenderLayer(index: 2))
+        let saved = LayerResume(key: MediaKey(folder: 1, file: 3), frames: 250, frame: 120)!
+        waiting.resume.store(saved.packed, ordering: .relaxed)  // the desk chose nothing on Layer 1 yet
+        playing.mediaStatus.withLock { $0.kind = "movie"; $0.folder = 2; $0.file = 4; $0.frames = 500 }
+        playing.shownFrame.store(77, ordering: .relaxed)
+        still.mediaStatus.withLock { $0.kind = "still"; $0.folder = 2; $0.file = 5; $0.frames = 1 }
+        let layers = [waiting, playing, still]
+        let url = try tempDir("fanous-b334").appending(path: "show-state.json")
+        let show = showMode(persistingTo: url)
+        show.enter()
+        defer { show.leave() }
+        show.setRestore(values: [:], positions: Engine.positions(of: layers))
+        #expect(ShowModeState.load(from: url)?.positions == ["1": saved.entry, "2": ["folder": 2, "file": 4, "frames": 500, "frame": 77]])
+        Engine.dropPendingResumes(layers)
+        #expect(waiting.resume.load(ordering: .relaxed) == 0 && playing.resume.load(ordering: .relaxed) == 0)
+        show.setRestore(values: [:], positions: Engine.positions(of: layers))
+        #expect(ShowModeState.load(from: url)?.positions == ["2": ["folder": 2, "file": 4, "frames": 500, "frame": 77]], "the dropped position is not written back")
+    }
+
+    /// B334: a failed write logs once when it starts failing and once when it works again, not at every write.
+    @Test func aFailingStateWriteLogsOnceAndItsRecoveryOnce() throws {
+        let directory = try tempDir("fanous-b334")
+        let lines = HTTPSServerLogTests.Lines()
+        let show = ShowModeController(logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
+        show.persist(to: directory.appending(path: "gone/show-state.json"))  // a folder that does not exist: every write fails
+        show.enter()
+        defer { show.leave() }
+        for frame in 1...5 { show.setRestore(values: [:], positions: ["1": ["folder": 1, "file": 1, "frames": 10, "frame": frame]]) }
+        let failing = lines.all.withLock { $0 }.filter { $0.contains("show mode state") }
+        #expect(failing.count == 1 && failing[0].hasPrefix("show mode state not saved"), "\(failing)")
+        try FileManager.default.createDirectory(at: directory.appending(path: "gone"), withIntermediateDirectories: true)
+        for frame in 6...8 { show.setRestore(values: [:], positions: ["1": ["folder": 1, "file": 1, "frames": 10, "frame": frame]]) }
+        #expect(lines.all.withLock { $0 }.filter { $0.contains("show mode state") }.dropFirst() == ["show mode state saved again"])
     }
 
     /// B334: the position travels to the compositor in one word.

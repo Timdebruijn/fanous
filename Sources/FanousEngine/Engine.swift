@@ -160,7 +160,7 @@ public final class Engine: @unchecked Sendable {
     private let stateServerBox = Mutex<StateServer?>(nil)
     private var stateServer: StateServer? { stateServerBox.withLock { $0 } }
     private var liveTimer: DispatchSourceTimer?
-    /// Feed queue: `publishLive` calls, for the once-a-second sample (B334).
+    /// Feed queue: `publishLive` calls since the start, for the once-a-second sample and the resume wait (B334).
     private var liveTicks = 0
     private var dmxTimer: DispatchSourceTimer?
     private(set) var autosave: DispatchWorkItem?
@@ -491,7 +491,7 @@ public final class Engine: @unchecked Sendable {
         }
         if let resumeShow {
             // B334: the UI, OSC and MIDI values, queued after the resumed cue values; the enter below writes them and the
-            // positions still pending until the first sample replaces them
+            // stored positions, until the sample at the enter replaces them
             let values = resumeShow.controllerValues
             cues.flush()
             dmx.restore(values, stamp: restoreStamp)
@@ -532,6 +532,7 @@ public final class Engine: @unchecked Sendable {
             self.library?.paused = on  // and the library's cache writes (B328, B325)
             if on { self.versionsQueue.async { versions.saveAutomatic(store.project, reason: .showMode) } }  // B23
             if on { self.startReadinessTimer() } else { self.stopReadinessTimer() }
+            if on { self.feedQueue.async { [weak self] in self?.sampleRestoreState() } }  // B334: the values of now, not of the last show
             if on { self.endLeases() }  // a lease never outlives show mode or show lock (§9.10 item 4)
             if !on {
                 self.showResumed.withLock { $0 = nil }
@@ -2010,24 +2011,38 @@ public final class Engine: @unchecked Sendable {
         ]
     }
 
-    /// B334, on the feed queue once a second, never on the DMX queue or a render thread: the UI, OSC and MIDI values and
-    /// each layer's playback position (a position still pending from the last run stays) for the show-state file, which
-    /// is written only in show mode and only when they changed; kept outside it too, so entering writes the current ones.
-    /// A crash loses at most the last second. ponytail: the status names the file the loader handed over and the frame is
-    /// the one on air, so a sample in the few ticks before a new file's swap pairs it with the old file's frame; a crash in
-    /// the second after that resumes the new file there. A key on `shownFrame` if that ever matters.
+    /// B334, on the feed queue once a second while show mode is on and once at its enter, never on the DMX queue or a
+    /// render thread: the UI, OSC and MIDI values and each layer's playback position for the show-state file, written only
+    /// when they changed. A crash loses at most the last second.
     private func sampleRestoreState() {
         dispatchPrecondition(condition: .onQueue(feedQueue))
-        guard let dmx else { return }
-        let values = ShowModeState.encode(values: dmx.recentSnapshot(maxAge: 1).internalValues)
+        guard let dmx, showMode.isOn else { return }
+        showMode.setRestore(values: ShowModeState.encode(values: dmx.internalValues()), positions: Self.positions(of: projectLayers))
+    }
+
+    /// B334: a position saved before the restart still waits for its layer's first hand-off; or the movie on air, by the
+    /// number and length the loader handed over and the frame the compositor showed last. ponytail: in the few ticks
+    /// before a new file's swap that pairs it with the old file's frame; a crash in the second after resumes the new file
+    /// there. A key on `shownFrame` if that ever matters.
+    static func positions(of layers: some Sequence<RenderLayer>) -> [String: [String: Int]] {
         var positions: [String: [String: Int]] = [:]
-        for layer in projectLayers {
+        for layer in layers {
             let status = layer.mediaStatus.withLock { $0 }
             let resume = LayerResume(packed: layer.resume.load(ordering: .acquiring))
                 ?? (status.kind == "movie" ? LayerResume(key: MediaKey(folder: status.folder, file: status.file), frames: status.frames, frame: layer.currentFrame) : nil)
             positions["\(layer.index + 1)"] = resume?.entry
         }
-        showMode.setRestore(values: values, positions: positions)
+        return positions
+    }
+
+    /// B334: how long a saved position waits for its layer's first hand-off, in `publishLive` ticks (10 Hz): Art-Net's
+    /// 4 s resend and the file's open with margin. After it a file cued later starts at its in point, and the position
+    /// leaves the file at the next sample.
+    static let resumeWaitTicks = 150
+
+    /// Drops every position still waiting (`resumeWaitTicks` after the start).
+    static func dropPendingResumes(_ layers: some Sequence<RenderLayer>) {
+        for layer in layers { layer.resume.store(0, ordering: .releasing) }
     }
 
     private func publishLive() {
@@ -2037,6 +2052,7 @@ public final class Engine: @unchecked Sendable {
             Self.recordLiveNumbers(catalog, into: store, applied: liveInProject.withLock { $0[catalog.kind] } ?? [:])
         }
         liveTicks += 1
+        if liveTicks == Self.resumeWaitTicks { Self.dropPendingResumes(render?.layers ?? []) }
         if liveTicks % 10 == 0 { sampleRestoreState() }
         // nobody to tell; a client that connects gets the full live document in its welcome and a fresh one within 100 ms
         guard store.clientCount > 0 else { return }

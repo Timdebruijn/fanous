@@ -625,6 +625,16 @@ public final class DMXStore: @unchecked Sendable {
         queue.async { [self] in applyUI(fixture, parameter, raw: raw, at: Self.now, source: .midi) }
     }
 
+    /// B334, the show-state sample (once a second in show mode): the values internal sources hold, copied only from
+    /// fixtures that have one (`internalCount`); the caller drops the cue's and formats them off the DMX queue.
+    public func internalValues() -> [(fixture: FixtureRef, values: [(parameter: ParameterID, raw: UInt16, source: ValueSource)])] {
+        queue.sync {
+            var out: [(fixture: FixtureRef, values: [(parameter: ParameterID, raw: UInt16, source: ValueSource)])] = []
+            for (fixture, resolver) in resolvers where resolver.internalCount > 0 { out.append((fixture, resolver.internalValues())) }
+            return out
+        }
+    }
+
     /// See `restore(_:stamp:at:)`.
     public func restore(_ values: [ValueSource: [CueValue]], stamp: TimeInterval) {
         queue.async { [self] in restore(values, stamp: stamp, at: Self.now) }

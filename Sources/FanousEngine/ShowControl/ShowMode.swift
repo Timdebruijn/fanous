@@ -104,23 +104,24 @@ public struct ShowModeState: Codable, Equatable, Sendable {
         return out
     }
 
-    /// B334: the live document's internal values as written: those of the UI, OSC and MIDI (the cues' are `held`).
-    static func encode(values internalValues: [String: [InternalValueInfo]]) -> [String: [String: UInt16]] {
+    /// B334: `DMXStore.internalValues()` as written: those of the UI, OSC and MIDI (the cues' are `held`).
+    static func encode(values internalValues: [(fixture: FixtureRef, values: [(parameter: ParameterID, raw: UInt16, source: ValueSource)])]) -> [String: [String: UInt16]] {
         var out: [String: [String: UInt16]] = [:]
         for (fixture, values) in internalValues {
-            for value in values where value.source != ValueSource.cue.rawValue { out[value.source, default: [:]]["\(fixture)/\(value.key)"] = value.raw }
+            for value in values where value.source != .cue { out[value.source.rawValue, default: [:]]["\(fixture)/\(value.parameter.key)"] = value.raw }
         }
         return out
     }
 
-    /// `values` for `DMXStore.restore`; an entry that does not parse is left out, and so is a layer's Control, whose
-    /// actions (Retrigger, Resync audio, Clear error) run when its band is entered and would run again at the start.
+    /// `values` for `DMXStore.restore`; an entry that does not parse is left out, and so are the Control channels of a
+    /// layer (Retrigger, Resync audio, Clear error) and of the Timecode fixture (Stop, Run, Locate): their actions run
+    /// when a band is entered and would run again at the start.
     public var controllerValues: [ValueSource: [CueValue]] {
         var out: [ValueSource: [CueValue]] = [:]
         for (name, values) in values ?? [:] {
             guard let source = ValueSource(rawValue: name), source == .ui || source == .osc || source == .midi else { continue }
             out[source] = values.compactMap { path, raw in
-                guard case .parameter(let fixture, let parameter) = MIDITarget("fixture:" + path, cue: nil), parameter != .layer(.control) else { return nil }
+                guard case .parameter(let fixture, let parameter) = MIDITarget("fixture:" + path, cue: nil), parameter != .layer(.control), parameter != .timecode(.control) else { return nil }
                 return CueValue(fixture: fixture, parameter: parameter, raw: raw)
             }
         }
@@ -159,15 +160,22 @@ public struct ShowModeState: Codable, Equatable, Sendable {
         return state
     }
 
-    /// `Engine.start`: the state to resume, or nil. A stale file, and one that does not read (cut off by a crash in
-    /// the middle of a write, an old format), is logged and removed, and the engine starts normally.
+    /// `Engine.start`: the state to resume, or nil. A stale file, and one that was read but does not decode (cut off by a
+    /// crash or a power cut in the middle of a write, an old format), is logged and removed; one that cannot be read (a
+    /// disk error, its permissions) is logged and left. The engine starts normally in each case.
     static func atStart(from url: URL, now: Double, logger: Logger) -> ShowModeState? {
-        switch decide(load(from: url), now: now) {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            logger.error("show state not read", metadata: ["error": "\(error)"])
+            return nil
+        }
+        switch decide(try? JSONDecoder().decode(Self.self, from: data), now: now) {
         case .resume(let state): return state
         case .stale: logger.warning("stale show state ignored")
-        case .none:
-            guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-            logger.warning("unreadable show state ignored")
+        case .none: logger.warning("unreadable show state ignored")
         }
         try? FileManager.default.removeItem(at: url)
         return nil
@@ -206,6 +214,9 @@ public final class ShowModeController: @unchecked Sendable {
     }
 
     private let logger: Logger
+    /// The last write (or removal) failed: logged once when it starts failing and once when it works again, not at every
+    /// write (B334: positions change every second while clips play). Written under `state`'s lock only.
+    private let saveFailing = Atomic<Bool>(false)
     /// The file is written inside this lock, so it never lags `isOn` out of order.
     private let state: Mutex<State>
     /// Side effects owned by the engine (ingest pause, display modes, log level), run on enter/leave.
@@ -329,8 +340,9 @@ public final class ShowModeController: @unchecked Sendable {
             } else if FileManager.default.fileExists(atPath: stateURL.path) {
                 try FileManager.default.removeItem(at: stateURL)
             }
+            if saveFailing.exchange(false, ordering: .relaxed) { logger.warning("show mode state saved again") }
         } catch {
-            logger.error("show mode state not saved", metadata: ["error": "\(error)"])
+            if !saveFailing.exchange(true, ordering: .relaxed) { logger.error("show mode state not saved", metadata: ["error": "\(error)"]) }
         }
     }
 }

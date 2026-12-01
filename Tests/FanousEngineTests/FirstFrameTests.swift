@@ -100,6 +100,26 @@ import Testing
         #expect(chase.holdFrameIndex == 12 && chaseLayer.resume.load(ordering: .relaxed) == 0, "timecode: the chased frame, \(chase.holdFrameIndex)")
     }
 
+    /// B334 review: a saved position never waits longer than the layer's first hand-off, nor than the wait after the
+    /// start. The desk chose nothing on the layer (a hand-off with no file), or the wait ran out before anything came;
+    /// the same clip cued afterwards starts at its in point, not at the saved frame (a once-then-black clip that had ended
+    /// would otherwise stay black). Fails on the first review head: the position stayed until a file came.
+    @Test(arguments: [false, true])
+    func aSavedPositionExpires(byWait: Bool) async throws {
+        let saved = LayerResume(key: MediaKey(folder: 1, file: 1), frames: 20, frame: 19)!
+        let (playback, _, _, layer) = try await onAirWithLayer(mode: .onceBlack, resume: saved, beforeFile: { layer, compositor in
+            if byWait {
+                Engine.dropPendingResumes([layer])
+            } else {
+                layer.pending.withLock { $0.set = true; $0.playback = nil }  // the first hand-off: no file
+                compositor.tick(target: 3599, drawable: nil)
+            }
+        })
+        defer { playback.decoder?.stop() }
+        #expect(playback.holdFrameIndex == 0 && !playback.clock.finished, "first frame shown: \(playback.holdFrameIndex), finished \(playback.clock.finished)")
+        #expect(layer.resume.load(ordering: .relaxed) == 0)
+    }
+
     private func onAir(
         mode: PlayMode, inPoint: Float = 0, sync: LayerSync = .off, syncAfterFirstTick: LayerSync? = nil,
         setUp: (Compositor) -> Void = { _ in }, everyTick: @escaping (Double) -> Void = { _ in }
@@ -112,10 +132,12 @@ import Testing
     /// Stages a 20-frame 10 fps clip on layer 1 and ticks until it is on air; returns it on the very tick the swap drew
     /// it, its decoder still running (the caller stops it), and the tick to go on with. `syncAfterFirstTick` changes the
     /// layer's Sync channel once the hand-off tick has run. `setUp` runs before the first tick, `everyTick` before each,
-    /// with that tick's target. `resume` is the layer's saved position (B334).
+    /// with that tick's target. `resume` is the layer's saved position (B334), `beforeFile` runs after it is stored and
+    /// before the file is handed over.
     private func onAirWithLayer(
         mode: PlayMode, inPoint: Float = 0, sync: LayerSync = .off, syncAfterFirstTick: LayerSync? = nil, resume: LayerResume? = nil,
-        setUp: (Compositor) -> Void = { _ in }, everyTick: @escaping (Double) -> Void = { _ in }
+        beforeFile: (RenderLayer, Compositor) -> Void = { _, _ in }, setUp: (Compositor) -> Void = { _ in },
+        everyTick: @escaping (Double) -> Void = { _ in }
     ) async throws -> (LayerPlayback, FrameRing, () -> Void, RenderLayer) {
         let directory = try tempDir("fanous-first-frame-tests")
         let url = directory.appending(path: "clip.mov")
@@ -149,6 +171,7 @@ import Testing
         try await Task.sleep(for: .milliseconds(100))
         #expect(ring.isEmpty, "decoded before the hand-off asked for the start frame")
         if let resume { layer.resume.store(resume.packed, ordering: .relaxed) }
+        beforeFile(layer, compositor)
         layer.pending.withLock { $0.set = true; $0.playback = playback }
         var ticks = 0
         let tick = {

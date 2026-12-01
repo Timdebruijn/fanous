@@ -725,6 +725,9 @@ public final class Compositor: @unchecked Sendable {
         } ?? nil
         if let taken {
             if let replaced = layer.staged { retire(replaced, from: layer, at: target) }
+            // B334: a position saved before a restart in show mode waits for the layer's first hand-off only, whatever it
+            // brings (no file, a missing one, another one): one atomic exchange, then never again
+            let resume = LayerResume(packed: layer.resume.exchange(0, ordering: .acquiring))
             if let incoming = taken.playback {
                 // start where the swap tick's `prepare` will put the clock and let the decoder fill the ring before the swap:
                 // the in point (the out point in a reverse mode), a slave's master position and direction, the chased
@@ -742,9 +745,9 @@ public final class Compositor: @unchecked Sendable {
                 } else if p.playMode == .timecode, let chased = chasePosition(incoming, layer: layer.index, inFrame: inFrame, outFrame: outFrame, at: target) {
                     incoming.clock.position = chased
                 }
-                // B334: the layer's first file after a restart in show mode plays on where it was, when it is that file and
-                // runs on its own clock (no timecode, no sync master); taken by the first file either way
-                if let resume = LayerResume(packed: layer.resume.exchange(0, ordering: .acquiring)), resume.key == incoming.key,
+                // that first file plays on where it was when it is the saved file and runs on its own clock: not in Timecode
+                // mode, not following a sync master already heard here
+                if let resume, resume.key == incoming.key,
                     resume.frames == incoming.frameCount, incoming.live == nil, !incoming.following, p.playMode != .timecode {
                     incoming.clock.resume(at: resume.frame, mode: p.playMode, inFrame: inFrame, outFrame: outFrame, frameCount: incoming.frameCount)
                 }
