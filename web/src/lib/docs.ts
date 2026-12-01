@@ -132,6 +132,8 @@ export interface LayerStatus {
   pixelAspect?: number | null;
   frame: number; // current frame index
   error: string | null;
+  /** The layer plays with less than its file holds ("plays without sound: …", B471); absent from engines before B471. */
+  warning?: string | null;
   /** Layer channel 51 (B60, DESIGN §23); absent from engines before B60. */
   sync?: LayerSyncDoc;
   /** A camera or display the layer has open (B73): counters since the session started; null otherwise. */

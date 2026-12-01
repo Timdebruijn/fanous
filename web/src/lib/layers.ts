@@ -243,8 +243,9 @@ export function selectionError(layer: LayerStatus | undefined): { file: string; 
 
 /**
  * The media description in the layer list: `title` = "12 / 4 · intro_loop.mov", `detail` = "HAP Q · 1080p60";
- * `text` joins both. A decoder error or a missing file replaces the description; a selection that did not come does
- * not: the row describes the picture the layer keeps and names the file after it ("… · next: clip.mov").
+ * `text` joins both. A decoder error or a missing file replaces the description; a warning ends it (B471); a selection
+ * that did not come does not: the row describes the picture the layer keeps and names the file after it
+ * ("… · next: clip.mov").
  */
 export function mediaLine(layer: LayerStatus | undefined): { text: string; title: string; detail: string; tone: Tone } {
   const line = (title: string, detail: string, tone: Tone) => ({ text: detail ? `${title} · ${detail}` : title, title, detail, tone });
@@ -266,7 +267,11 @@ export function mediaLine(layer: LayerStatus | undefined): { text: string; title
     case 'still':
       return line(`${layer.folder} / ${layer.file} · ${name}`, `Still · ${layer.width}×${layer.height}`, 'normal');
     default:
-      return line(`${layer.folder} / ${layer.file} · ${name}`, `${codecLabel(layer.codec)} · ${layer.pixelAspect ? `${layer.width}×` : ''}${layer.height}p${fpsText(layer.fps)}`, 'normal');
+      return line(
+        `${layer.folder} / ${layer.file} · ${name}`,
+        `${codecLabel(layer.codec)} · ${layer.pixelAspect ? `${layer.width}×` : ''}${layer.height}p${fpsText(layer.fps)}${layer.warning ? ` · ${layer.warning}` : ''}`,
+        'normal',
+      );
   }
 }
 
@@ -275,11 +280,12 @@ export function layerState(layer: LayerStatus | undefined): { dot: DotTone; labe
   const late = selectionError(layer);
   // a missing number stays red: the selection after it did not come either
   if (layer?.kind === 'missing') return { dot: 'red', label: late ? `Media file is missing; selection ${layer.error}` : 'Media file is missing', chip: 'Missing file' };
-  if (late) return { dot: 'yellow', label: `Selection ${layer!.error}; the layer keeps its picture`, chip: late.chip };
+  if (late) return { dot: 'yellow', label: `Selection ${layer!.error}; the layer keeps its picture${layer!.warning ? `; ${layer!.warning}` : ''}`, chip: late.chip };
   if (!layer || layer.kind === 'none') return { dot: 'off', label: 'No media', chip: 'No media' };
   // Syphon: "not running" or "could not connect"
   if (layer.kind === 'live' && layer.error) return { dot: 'red', label: `Live input ${layer.error}`, chip: layer.error[0].toUpperCase() + layer.error.slice(1) };
   if (layer.error) return { dot: 'red', label: 'Decoder error', chip: 'Decoder error' };
+  if (layer.warning) return { dot: 'yellow', label: layer.warning[0].toUpperCase() + layer.warning.slice(1), chip: 'Warning' };
   if (layer.kind === 'live') return { dot: 'green', label: 'Live input', chip: 'Live' };
   return { dot: 'green', label: 'Media OK', chip: 'OK' };
 }

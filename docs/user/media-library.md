@@ -284,6 +284,15 @@ speed × Master speed, within half a percent); Freeze, Scrub, Timecode and the
 reverse half of Bounce are silent, so sound never follows chased timecode
 ([Console setup](console-setup.md#channels-that-bite)).
 
+The engine plays interleaved LPCM audio (what Import and Transcode write)
+with a sample rate of 1 Hz to 768 kHz. A movie with any other
+audio track (AAC in a `.mov` put in the library folder directly, a sample
+rate outside that range) plays its picture without sound: the layer's row
+shows a yellow **Warning** and "plays without sound: " with the reason, and
+the log says "audio track not played". The Media screen still lists the file
+as playable, with its track's sample rate on the tile. Import the file again
+or export it with uncompressed audio.
+
 ## The library on a second Mac
 
 Copy the folders so every file the show uses has the same folder and file

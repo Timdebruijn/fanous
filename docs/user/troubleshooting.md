@@ -347,6 +347,9 @@ layer's audio channels on the console (volume, mute); audio plays only at
 100 % speed forward. System › Live metrics › audio counts underruns. Sound
 late or early against a display that delays the picture: set
 `audio.offsetMs` in `settings.json` ([Media library](media-library.md#audio)).
+A yellow **Warning** on the layer's row with "plays without sound: …" in
+its Media column: the movie's audio track is one the engine does not read;
+the picture plays ([Media library](media-library.md#audio)).
 
 ## A cue does not fire
 

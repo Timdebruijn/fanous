@@ -9,11 +9,14 @@ import Foundation
 
 public enum AudioError: Error, CustomStringConvertible {
     case unsupportedFormat(FourCharCode)
+    case sampleRate(Double)
     case converter(OSStatus)
 
     public var description: String {
         switch self {
-        case .unsupportedFormat(let f): "unsupported audio format \(fourCCString(f)) (the library stores interleaved LPCM, ADR-0019)"
+        // a layer's status shows these (B471): no padding of a three-letter code ("aac "), no locale in the number
+        case .unsupportedFormat(let f): "unsupported audio format \(fourCCString(f).trimmingCharacters(in: .whitespaces))"
+        case .sampleRate(let rate): rate.isFinite ? "audio sample rate \(String(format: "%.10g", rate)) Hz outside 1 Hz–768 kHz" : "invalid audio sample rate"
         case .converter(let s): "AudioConverter error \(s)"
         }
     }
@@ -75,7 +78,8 @@ public final class AudioTrackReader: @unchecked Sendable {
     }
 
     /// Loads the first audio track's properties (async, like `MovieSource.open`). A movie without audio
-    /// yields a reader with `hasAudio == false`; a track that is not interleaved LPCM throws.
+    /// yields a reader with `hasAudio == false`; a track `reads` refuses throws (a layer then plays the picture without
+    /// sound, B471).
     public static func open(url: URL) async throws -> AudioTrackReader {
         let asset = AVURLAsset(url: url)
         guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
@@ -102,6 +106,9 @@ public final class AudioTrackReader: @unchecked Sendable {
             return
         }
         guard var source = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee, Self.reads(source) else {
+            if let rate = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee.mSampleRate, !Self.sampleRates.contains(rate) {
+                throw AudioError.sampleRate(rate)
+            }
             throw AudioError.unsupportedFormat(CMFormatDescriptionGetMediaSubType(description))
         }
         let channels = Int(source.mChannelsPerFrame)

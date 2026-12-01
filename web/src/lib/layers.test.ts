@@ -131,6 +131,15 @@ describe('mediaLine and layerState', () => {
     // an error of the shown clip itself stays a decoder error
     expect(layerState(layer({ error: 'HapDecode failed' })).chip).toBe('Decoder error');
   });
+
+  it('shows a warning on a movie that plays without sound (B471)', () => {
+    const silent = layer({ warning: 'plays without sound: audio sample rate 0.5 Hz outside 1 Hz–768 kHz' });
+    expect(mediaLine(silent)).toMatchObject({ detail: 'HEVC · 1080p25 · plays without sound: audio sample rate 0.5 Hz outside 1 Hz–768 kHz', tone: 'normal' });
+    expect(layerState(silent)).toMatchObject({ dot: 'yellow', chip: 'Warning', label: 'Plays without sound: audio sample rate 0.5 Hz outside 1 Hz–768 kHz' });
+    expect(layerState({ ...silent, error: 'decoder failed' }).chip).toBe('Decoder error');
+    // with a selection that did not come, the warning stays in the tooltip
+    expect(layerState({ ...silent, error: '3/7 next.mov is not answering: the volume is slow or gone' }).label).toBe('Selection 3/7 next.mov is not answering: the volume is slow or gone; the layer keeps its picture; plays without sound: audio sample rate 0.5 Hz outside 1 Hz–768 kHz');
+  });
 });
 
 describe('parameters', () => {
