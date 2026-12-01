@@ -149,7 +149,11 @@ public final class DMXStore: @unchecked Sendable {
     /// expiry clock.
     func tick(at now: TimeInterval) {
         table.expire(at: now)
-        for notice in table.takeNotices() { tell(notice, at: now) }
+        for notice in table.takeNotices() {
+            // a merge source left: the frame is the survivor's now, not at its next packet (B502)
+            if notice.kind == .mergeLeft { resolve(universe: notice.universe, at: now, receivedAt: 0) }
+            tell(notice, at: now)
+        }
         noteLimits(at: now)
         var expired = false
         for i in shows.indices where shows[i].preset != 0 && now >= shows[i].until { (shows[i], expired) = ((0, 0), true) }
@@ -226,7 +230,12 @@ public final class DMXStore: @unchecked Sendable {
     /// Per-universe settings (B28): routing, loss timeout and priority mode in the table, interface filters, and the
     /// internal fallback of the fixtures on universes that use it.
     func configure(_ settings: [UniverseID: UniverseSettings], at now: TimeInterval) {
+        let old = table.settings
         table.configure(settings, at: now)
+        // a changed Art-Net merge mode changes what the universe shows at once (B502)
+        for id in Set(old.keys).union(settings.keys) where old[id]?.artnetMerge ?? .standby != settings[id]?.artnetMerge ?? .standby {
+            resolve(universe: id, at: now, receivedAt: 0)
+        }
         refreshInterfaces()
         applyLossModes()
         _ = applyLoss(at: now, settingsChanged: true)

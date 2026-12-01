@@ -239,7 +239,7 @@ public struct ArtNetUniverseState: Sendable, Equatable {
     private var merged: [UInt8] = []
     /// After AcCancelMerge in a merge mode (B502, ours): the canceller is the only source and every other address is
     /// discarded while the canceller is live; the discard ends when the canceller has been silent for `mergeHold`, or
-    /// when the mode is set again. `discardedName`: the sender the cancel left out, for the source text.
+    /// when the mode is changed. `discardedName`: the sender the cancel left out, for the source text.
     private struct Who: Equatable {
         var host: String
         var physical: UInt8
@@ -390,6 +390,12 @@ public struct ArtNetUniverseState: Sendable, Equatable {
             return true  // discarded: the universe is receiving, nothing applies (the text names the sender the cancel left out)
         }
         var index = senders.firstIndex(where: isSender)
+        if index == nil, senders.count == 1, time - senders[0].lastSeen > Self.mergeHold {
+            // a lone sender silent past the hold gives way: the newcomer is an only source with its full frame, not a
+            // join merged with the old frame (that showed the old look and clip for a packet)
+            senders.removeAll()
+            changed = true
+        }
         var joined = false
         if index == nil, senders.count < Self.maxSenders {
             senders.append(Sender(host: source, physical: packet.physical))
@@ -404,6 +410,8 @@ public struct ArtNetUniverseState: Sendable, Equatable {
         let ltp = mode == .ltp
         let accepted = ltp && senders.count == 2 && !joined
             ? senders[found].take(packet, at: time, ltpInto: &merged) : senders[found].take(packet, at: time)
+        // one notice slot: after the lone-sender rule above, a leave or stop in `dropSilentMergeSources` and a join in one
+        // packet need a pair silent past the hold and a third address joining at once; then the join, the later event, wins
         if joined {
             notice = .mergeJoined
             noticeOther = senders[found].name
@@ -448,7 +456,10 @@ public struct ArtNetUniverseState: Sendable, Equatable {
     }
 
     private mutating func updateMergeSource() {
-        guard let first = senders.first else { return }
+        guard let first = senders.first else {
+            lastSource = ""  // the canceller's discard ended with no sender left: nothing names a source
+            return
+        }
         if senders.count == 2 {
             lastSource = "\(first.name) + \(senders[1].name) (\(mode == .ltp ? "LTP" : "HTP"))"
         } else if canceller != nil, !discardedName.isEmpty {
@@ -516,7 +527,9 @@ public struct ArtNetUniverseState: Sendable, Equatable {
     }
 
     /// Whether `source` (an address) is the owner or the standby.
-    public func tracks(_ source: String) -> Bool { senders.contains { $0.host == source } }
+    /// While a canceller holds a merge, every address is "tracked": a discarded sender's packets count as received, and
+    /// its "DMX receiving" pair must not be forgotten at each tick and logged again (B502); the pairs go when it ends.
+    public func tracks(_ source: String) -> Bool { canceller != nil || senders.contains { $0.host == source } }
 }
 
 public struct UniverseStatus: Equatable, Sendable {

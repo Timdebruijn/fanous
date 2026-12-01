@@ -157,6 +157,24 @@ struct ArtNetMergeTests {
         #expect(table.slots(for: a0)?[0] == 50 && table.status(for: a0, at: t).source == "10.0.0.2", "\(mode): B is the only source after A's 10 s")
     }
 
+    /// A lone sender silent past the hold gives way to a newcomer: the newcomer's first packet shows its own frame, not a
+    /// merge with the old one (the old look and clip number for a packet), and is no join. The same after both stopped.
+    @Test(arguments: [UniverseSettings.ArtnetMerge.htp, .ltp]) func aNewcomerAfterTheHoldIsAnOnlySource(mode: UniverseSettings.ArtnetMerge) {
+        var state = ArtNetUniverseState()
+        _ = state.apply(Self.frame([255, 5]), from: "10.0.0.1", at: 0, merge: mode)
+        _ = state.apply(Self.frame([0, 0]), from: "10.0.0.2", at: 20, merge: mode)
+        #expect(state.slots?.prefix(2) == [0, 0] && state.notice != .mergeJoined && state.lastSource == "10.0.0.2", "\(mode)")
+
+        var table = Self.table(mode)
+        let a0 = UniverseID(.artnet, 0)
+        _ = table.apply(artnet: Self.frame([255, 5]), from: "10.0.0.1", at: 0)
+        _ = table.apply(artnet: Self.frame([10, 1]), from: "10.0.0.2", at: 0.1)
+        table.expire(at: 10.5)  // both stopped: the one seen last stays
+        _ = table.takeNotices()
+        _ = table.apply(artnet: Self.frame([0, 0]), from: "10.0.0.3", at: 30)
+        #expect(table.slots(for: a0)?.prefix(2) == [0, 0] && !table.takeNotices().contains { $0.kind == .mergeJoined }, "\(mode): after both stopped")
+    }
+
     /// A cancel from a third address does nothing in a merge mode either.
     @Test func cancelFromAThirdAddressDoesNothing() {
         var table = Self.table(.htp)

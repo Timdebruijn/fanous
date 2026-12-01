@@ -832,22 +832,28 @@ three existing modes and their footprints alone.
     merged frame the slots that differ from its sender's own previous frame,
     so a sender repeating an unchanged value takes nothing back. A joining
     sender's first frame only sets that baseline and writes nothing: a
-    console that boots with zeros, or comes back after a drop, does not black
-    the universe; its changes win from then on.
+    console that boots with zeros, or comes back after it left the merge (10 s
+    silent), does not black the universe; its changes win from then on. A
+    console back within the hold is still in the merge, and its first frame
+    writes the slots that differ from its last one.
   - A sender that is the only source (alone, after the other left, after a
-    cancel's discard ended) shows its full frame.
+    cancel's discard ended, or a newcomer after a lone sender has been silent
+    past the hold, which then gives way) shows its full frame.
   - A source silent for 10 s (`ArtNetUniverseState.mergeHold`, page 66)
     leaves, at a packet or at the 0.5 s tick, and the other's full frame
     shows (the visible jump; in LTP, a slot the leaver set falls to the
     other's value). Both silent past the hold at once: the one seen last
     stays and the last merge result holds. The universe's own loss handling
-    starts only when no sender is left.
+    (its last packet against its loss timeout) starts only when neither
+    sender sends, so it can fire while two silent senders are still held.
+    A leave reaches the layers at that tick; a mode change at once.
   - AcCancelMerge counts only from one of the two senders (as in `standby`,
     §6.5): the asker's next accepted packet makes it the only source with
     its full frame, and every other address is discarded (counted as
     received, so the universe is not lost; not applied) while the canceller
     is live. The discard ends when the canceller has been silent for 10 s, or
-    when the mode is set again; then the next sender is the only source.
+    when the mode is changed; then the next sender is the only source. A
+    discarded third address is not counted as ignored.
     (The specification keeps the discard for ever and lets the next ArtDmx
     from anyone end the merge.)
   - Changing the mode flushes nothing (sACN is untouched): the Art-Net
