@@ -75,17 +75,83 @@ struct WatchdogTests {
         let watchdog = Watchdog(
             loops: [("frame loop", { state.beat.load(ordering: .relaxed) }), ("control queue", { 7 })], exitAfter: 5, armed: { true },
             logger: logger, exit: { name in state.exits.withLock { $0.append(name) } })
-        for t in stride(from: 10.0, through: 13, by: 0.5) {
+        for t in stride(from: 10.0, through: 14.5, by: 0.5) {
             state.beat.wrappingAdd(1, ordering: .relaxed)
             watchdog.poll(now: t)
         }
-        #expect(state.exits.withLock { $0 } == [], "the frame loop moves; the control queue only stands still for 3 s")
+        #expect(state.exits.withLock { $0 } == [], "the frame loop moves; the control queue only stands still for 4.5 s")
         state.beat.wrappingAdd(1, ordering: .relaxed)
         watchdog.poll(now: 15)
         #expect(state.exits.withLock { $0 } == ["control queue"])
         let all = lines.all.withLock { $0 }
         #expect(all.contains { $0.hasPrefix("watchdog: the control queue has not moved for 2.0 s") }, "\(all)")
         #expect(!all.contains { $0.contains("frame loop") }, "\(all)")
+    }
+
+    /// A rig of one stalled loop (`beat` stays at 7 unless the test sets it; nil = not watched) with a 5 s exit.
+    final class Rig: @unchecked Sendable {
+        let beat = Mutex<UInt64?>(7)
+        let exits = Mutex<[String]>([])
+        let lines = HTTPSServerLogTests.Lines()
+        lazy var watchdog = Watchdog(
+            loops: [("frame loop", { self.beat.withLock { $0 } })], exitAfter: 5, armed: { true },
+            logger: Logger(label: "test") { [lines] _ in HTTPSServerLogTests.Capture(lines: lines) },
+            exit: { name in self.exits.withLock { $0.append(name) } })
+        var said: [String] { lines.all.withLock { $0 } }
+    }
+
+    /// A debugger pause or SIGSTOP of the whole process: the watchdog did not run either, so the span counts for nothing.
+    @Test func aGapInTheWatchdogsOwnLooksIsNoStall() {
+        let rig = Rig()
+        rig.watchdog.poll(now: 10)
+        rig.watchdog.poll(now: 10.5)
+        rig.watchdog.poll(now: 70.5)  // 60 s without a look
+        #expect(rig.said.isEmpty && rig.exits.withLock { $0 }.isEmpty, "\(rig.said)")
+        rig.watchdog.poll(now: 71)
+        rig.watchdog.poll(now: 71.5)
+        #expect(rig.said.isEmpty, "counted from the first look after the gap")
+        for t in stride(from: 72.0, through: 75.5, by: 0.5) { rig.watchdog.poll(now: t) }
+        #expect(rig.exits.withLock { $0 } == ["frame loop"], "a stall after the gap still counts: 5 s from 70.5")
+    }
+
+    /// The frame loop before its first tick, and while the coordinator stops and starts its drivers (nil), is not
+    /// watched; after a change the new drawable loop's first tick may take one period plus `nextDrawable()`'s 1 s.
+    @Test func noFirstTickAndADriverChangeAreNoStall() {
+        let rig = Rig()
+        rig.beat.withLock { $0 = nil }  // no tick yet: start-up takes 30 s
+        for t in stride(from: 10.0, through: 40, by: 0.5) { rig.watchdog.poll(now: t) }
+        var t = 40.5
+        func run(_ seconds: Double, moving: Bool) {
+            let end = t + seconds
+            while t < end {
+                if moving { rig.beat.withLock { $0 = ($0 ?? 0) + 1 } }
+                rig.watchdog.poll(now: t)
+                t += 0.5
+            }
+        }
+        rig.beat.withLock { $0 = 1 }
+        run(10, moving: true)
+        rig.beat.withLock { $0 = nil }  // a rebind with the master asleep: 8 s of driver changes
+        run(8, moving: false)
+        rig.beat.withLock { $0 = 100 }  // the change ended; the new loop's first tick 1.5 s later
+        run(1.5, moving: false)
+        run(10, moving: true)
+        #expect(rig.said.isEmpty && rig.exits.withLock { $0 }.isEmpty, "\(rig.said)")
+    }
+
+    /// The thread itself looks, with a short period, until it is disarmed.
+    @Test func theThreadLooksUntilDisarmed() async {
+        final class State: @unchecked Sendable {
+            let looks = Atomic<Int>(0)
+            let armed = Atomic<Bool>(true)
+        }
+        let state = State()
+        let watchdog = Watchdog(
+            loops: [("frame loop", { UInt64(state.looks.add(1, ordering: .relaxed).newValue) })], exitAfter: nil,
+            armed: { state.armed.load(ordering: .relaxed) }, logger: Logger(label: "test"), period: 0.01)
+        watchdog.start()
+        #expect(await waitUntil { state.looks.load(ordering: .relaxed) >= 3 })
+        state.armed.store(false, ordering: .relaxed)
     }
 
     /// The control queue's beat moves while the queue runs blocks and stands still while one block holds it.

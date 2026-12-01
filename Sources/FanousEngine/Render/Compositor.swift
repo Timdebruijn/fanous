@@ -183,6 +183,9 @@ public final class Compositor: @unchecked Sendable {
     /// Display ticks that got no drawable from `nextDrawable()` (its 1 s timeout: display asleep, master unplugged, GPU hung) and ran
     /// without one, counted by `DrawableLoopDriver` (B275).
     public let missedDrawables = Atomic<Int>(0)
+    /// Above 0 while `OutputCoordinator` stops and starts the drivers (a rebind or a canvas change): the watchdog does not
+    /// watch the frame loop meanwhile, and counts afresh once it ends (B283). Never touched by a tick.
+    public let driversChanging = Atomic<Int>(0)
     /// Ticks that encoded no GPU work because nobody watched, and ticks that reused the last canvas (nothing changed).
     public let idleTicks = Atomic<Int>(0)
     public let reusedCanvases = Atomic<Int>(0)

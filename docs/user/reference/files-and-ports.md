@@ -55,22 +55,32 @@ are refused until you fix it; a single unreadable record keeps the passwords in
 use until the next start, which would leave every role open. A hand edit of
 `audio` takes effect at the next engine start; Outputs › Audio applies at once.
 
-**The watchdog.** The engine logs a warning when its frame loop or its
-control queue has not moved for 2 seconds, again every 10 seconds while it
-stays stuck, and once when it moves again ([the picture is
-frozen](../troubleshooting.md#the-picture-is-frozen)). It does nothing else
-unless `"watchdog": { "exitAfterSeconds": 30 }` is set: then a loop stuck
-that long ends the engine, and macOS starts it again within about 10
-seconds, in show mode if it was in it. Values under 5 are ignored with a
-warning in the log; the setting is read at start.
-
 ```json
 {
   "passwords": { "programmer": { "salt": "…", "hash": "…", "iterations": 600000 } },
   "sync": { "interface": "any", "port": 8002, "target": "broadcast" },
-  "oscFeedback": { "host": "192.168.1.20", "port": 9000, "prefix": "/fanous/cue" }
+  "oscFeedback": { "host": "192.168.1.20", "port": 9000, "prefix": "/fanous/cue" },
+  "watchdog": { "exitAfterSeconds": 30 }
 }
 ```
+
+**The watchdog.** While the engine runs it logs a warning when its frame
+loop or its control queue has not moved for 2 seconds, again every 10
+seconds while it stays stuck, and once when it moves again ([the picture is
+frozen](../troubleshooting.md#the-picture-is-frozen)). The frame loop is
+watched from its first frame on, and not while outputs are rebound or the
+canvases change. It does nothing else unless `watchdog.exitAfterSeconds` is
+set (read at start; values under 5 are ignored with a warning in the log):
+then a loop stuck that long ends the engine, like a crash. It loses what a
+crash loses: changes made in the last 2 seconds before the autosave,
+playback positions (clips start from their first frame, except layers that
+chase timecode) and the iPad logins; show mode comes back on. macOS starts
+the engine again at once, or 10 seconds after its last start if it had run
+for less than that. A long but healthy hold of the control queue counts as
+a stall too: loading a big project or restoring a version holds it, and the
+warning lines during such a load show how long. Set the bound well above
+the longest of those on your machine; 30 seconds or more, since a stall
+shorter than that is better waited out than turned into a restart.
 
 **Backing up a show.** Copy `project.json`, `versions/` and `settings.json`
 (passwords, sync, OSC feedback and the audio offset), and the library: the project and the

@@ -300,8 +300,9 @@ moved for 2.0 s` (or `the control queue`: the UI and the console then get
 no answers either), every 10 seconds while it lasts, and `moves again
 after … s` when it is over. Still stuck: at the Mac, Engine › **Restart
 Engine**, and keep the log. The engine can end itself after a stall of a
-length you choose, so macOS restarts it: `watchdog.exitAfterSeconds` in
-[`settings.json`](reference/files-and-ports.md); it is off by default.
+length you choose, so macOS restarts it, at the cost of a crash:
+`watchdog.exitAfterSeconds` in [`settings.json`](reference/files-and-ports.md);
+it is off by default.
 
 A movie whose frames do not decode holds the last good frame. A bad frame
 in the middle of a clip is skipped: the frame before it stays up a moment

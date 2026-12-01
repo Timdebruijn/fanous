@@ -10,11 +10,12 @@ import Synchronization
 /// on the projectors while `/healthz` (its own queue) still answers and launchd only reacts to an exit. It logs a stall at
 /// 2 s and every 10 s after, and once when the loop moves again; it ends the process (`abort()`, so launchd starts the
 /// engine again and a crash report holds every thread's stack) only after `exitAfter` seconds, which is off unless
-/// settings.json sets `watchdog.exitAfterSeconds`.
+/// settings.json sets `watchdog.exitAfterSeconds`. A loop whose beat is nil is not watched at that look (the frame loop
+/// before its first tick and while its drivers change), and a look that comes more than two periods after the last one
+/// starts every count afresh: the watchdog cannot judge a span in which it did not run itself (a debugger, SIGSTOP).
 final class Watchdog: @unchecked Sendable {
     static let firstWarning = 2.0
     static let warningEvery = 10.0
-    static let period = 0.5
 
     enum Verdict: Equatable {
         case fine
@@ -29,7 +30,8 @@ final class Watchdog: @unchecked Sendable {
         var since = 0.0
         var nextWarning = Watchdog.firstWarning
 
-        mutating func look(beat: UInt64, armed: Bool, now: Double, exitAfter: Double?) -> Verdict {
+        mutating func look(beat: UInt64?, armed: Bool, now: Double, exitAfter: Double?) -> Verdict {
+            let armed = armed && beat != nil
             guard armed, beat == self.beat else {
                 let (age, warned) = (now - since, nextWarning > Watchdog.firstWarning)
                 (self.beat, since, nextWarning) = (armed ? beat : nil, now, Watchdog.firstWarning)
@@ -43,16 +45,22 @@ final class Watchdog: @unchecked Sendable {
         }
     }
 
-    private let loops: [(name: String, beat: () -> UInt64)]
+    private let loops: [(name: String, beat: () -> UInt64?)]
     private var watches: [Watch]
+    private var lastPoll: Double?
     private let exitAfter: Double?
     private let armed: () -> Bool
     private let logger: Logger
+    private let period: Double
+    /// Per loop, the line written straight to stderr before the exit, made here: at the exit the log sink (a lock and a
+    /// blocking write) may be what is stuck, and nothing there may allocate.
+    private let exitLines: [[UInt8]]
     private let exit: (String) -> Void
 
-    /// `loops`: a name and a counter that moves while the loop runs. `armed` false (the engine stops) ends the thread.
+    /// `loops`: a name and a counter that moves while the loop runs (nil: not watched now). `armed` false (the engine
+    /// stops) ends the thread. `period`: between looks (tests shorten it).
     init(
-        loops: [(name: String, beat: () -> UInt64)], exitAfter: Double?, armed: @escaping () -> Bool, logger: Logger,
+        loops: [(name: String, beat: () -> UInt64?)], exitAfter: Double?, armed: @escaping () -> Bool, logger: Logger, period: Double = 0.5,
         exit: @escaping (String) -> Void = { _ in abort() }
     ) {
         self.loops = loops
@@ -60,12 +68,18 @@ final class Watchdog: @unchecked Sendable {
         self.exitAfter = exitAfter
         self.armed = armed
         self.logger = logger
+        self.period = period
+        exitLines = loops.map { Array("fanousd watchdog: the \($0.name) has not moved for \(Int(min(exitAfter ?? 0, 1e9))) s: abort\n".utf8) }
         self.exit = exit
     }
 
     /// One look at every loop at `now` (seconds of an uptime clock that stands still while the Mac sleeps). The
     /// watchdog's thread only; tests call it with their own clock.
     func poll(now: Double) {
+        if let lastPoll, now - lastPoll > 2 * period {
+            for i in watches.indices { watches[i].since = now }
+        }
+        lastPoll = now
         let armed = armed()
         for i in loops.indices {
             let name = loops[i].name
@@ -74,8 +88,8 @@ final class Watchdog: @unchecked Sendable {
             case .warn(let age):
                 logger.warning("watchdog: the \(name) has not moved for \(String(format: "%.1f", age)) s", metadata: ["exitAfter": "\(exitAfter.map { "\($0) s" } ?? "off")"])
             case .recovered(let age): logger.notice("watchdog: the \(name) moves again after \(String(format: "%.1f", age)) s")
-            case .exit(let age):
-                logger.critical("watchdog: the \(name) has not moved for \(String(format: "%.1f", age)) s: ending the engine so launchd starts it again")
+            case .exit:
+                _ = exitLines[i].withUnsafeBufferPointer { write(2, $0.baseAddress, $0.count) }
                 exit(name)
             }
         }
@@ -85,7 +99,7 @@ final class Watchdog: @unchecked Sendable {
         let thread = Thread { [self] in
             while armed() {
                 poll(now: ProcessInfo.processInfo.systemUptime)
-                Thread.sleep(forTimeInterval: Self.period)
+                Thread.sleep(forTimeInterval: period)
             }
         }
         thread.name = "org.fanous.watchdog"

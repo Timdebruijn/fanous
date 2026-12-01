@@ -206,6 +206,8 @@ public final class OutputCoordinator {
     }
 
     private func reconfigure(_ change: () throws -> Void) throws {
+        compositor.driversChanging.wrappingAdd(1, ordering: .relaxed)
+        defer { compositor.driversChanging.wrappingSubtract(1, ordering: .relaxed) }  // after the deferred rebind below
         var stale: Set<CGDirectDisplayID> = []  // displays whose driver did not stop (B118)
         let master = masterDisplay
         if !stopMaster(), let master { stale.insert(master) }
@@ -244,6 +246,8 @@ public final class OutputCoordinator {
 
     /// `stale`: displays whose driver did not stop (B118), on top of those found here.
     private func rebind(stale: Set<CGDirectDisplayID> = []) {
+        compositor.driversChanging.wrappingAdd(1, ordering: .relaxed)
+        defer { compositor.driversChanging.wrappingSubtract(1, ordering: .relaxed) }
         var stale = stale
         // a slice on a canvas that does not render draws black (OutputPass); said once per change
         let canvasIDs = Set(compositor.canvasIDs)
