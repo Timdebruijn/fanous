@@ -107,10 +107,12 @@ struct DMXQueueTests {
         #expect(store.snapshot(at: 0).fixtures["Layer 1"]?.first { $0.key == "intensity" }?.raw == 101)
     }
 
-    /// B307: allocations on the DMX queue per received packet, parse and store together, as the receivers call them:
-    /// Art-Net and sACN on a universe with 8 layers, the same frame again (a steady show), a frame that changes every
-    /// packet (a fader moving: every packet publishes), and two universes interleaved. 200 packets after 20 of warm-up.
-    /// Runs in scripts/check-mallocs.sh (name prefix); printed per packet, asserted in release.
+    /// B307: allocations on the DMX queue per received packet, the parser and the store apart: Art-Net and sACN on a
+    /// universe with 8 layers, the same frame again (a steady show), a frame that changes every packet (a fader moving:
+    /// every packet publishes), and two universes interleaved; 200 packets after 20 of warm-up. And the 0.5 s tick with
+    /// 32 universes held. Before, in release: 43 (Art-Net) and 45 (sACN) per packet, parser and store together, and 385
+    /// per tick. Left: the packet's own arrays (Art-Net data; sACN CID and slots). Runs in scripts/check-mallocs.sh
+    /// (name prefix); asserted in release.
     @Test(.mallocCounter)
     func mallocCounterDMXReceivePerPacket() throws {
         try requireMallocCounter()
@@ -167,7 +169,13 @@ struct DMXQueueTests {
             ("sACN changing", perPacket(.sacn) { sacn($0 % 2 == 0 ? 100 : 200, 1, UInt8($0 & 0xFF)) }),
             ("sACN two universes", perPacket(.sacn) { sacn(100, UInt16($0 % 2 + 1), UInt8(($0 / 2) & 0xFF)) }),
         ]
-        for (name, count) in results { print("DMX receive, \(name): \(count.store) allocations per packet in the store, \(count.parse) in the parser") }
+        for (name, count) in results {
+            print("DMX receive, \(name): \(count.store) allocations per packet in the store, \(count.parse) in the parser")
+            if MaskTests.release {
+                #expect(count.store == 0, "\(name): \(count.store) in the store")
+                #expect(count.parse <= (name.hasPrefix("sACN") ? 2 : 1), "\(name): \(count.parse) in the parser")
+            }
+        }
 
         // the 0.5 s housekeeping tick (`UniverseTable.expire` and the rest of `DMXStore.tick`) with 32 universes held
         let store = DMXStore(patch: .standard(layers: 16, outputs: 1), logger: testLogger)
@@ -188,5 +196,6 @@ struct DMXQueueTests {
             }) / 20
         }
         print("DMX tick, 32 universes held: \(perTick) allocations per tick")
+        if MaskTests.release { #expect(perTick == 0, "\(perTick) per tick") }
     }
 }

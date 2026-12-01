@@ -187,6 +187,8 @@ public struct UniverseTable: Sendable {
     private var fed: [UniverseID] = []
     /// `expire`'s list of the universes held, kept between ticks (B307).
     private var ids: [UniverseID] = []
+    /// Changed through `values[index]` on the DMX path: an optional-chained change (`entries[id]?.packets += 1`) costs
+    /// allocations each time, an index or `default:` none (measured, B307).
     private var entries: [UniverseID: Entry] = [:]
     public private(set) var settings: [UniverseID: UniverseSettings] = [:]
     /// Wire universe → the universes with settings it feeds.
@@ -306,8 +308,9 @@ public struct UniverseTable: Sendable {
     }
 
     private mutating func count(_ id: UniverseID, at time: TimeInterval) {
-        entries[id]?.packets += 1
-        entries[id]?.lastSeen = time
+        guard let i = entries.index(forKey: id) else { return }
+        entries.values[i].packets += 1
+        entries.values[i].lastSeen = time
         refresh(id, at: time)
     }
 
@@ -364,21 +367,22 @@ public struct UniverseTable: Sendable {
     public mutating func expire(at time: TimeInterval) {
         let full = entries.count >= Self.maxEntries
         // over a copy of the ids, kept between ticks: a loop over `entries.keys` holds the storage, so the first change
-        // below copied the whole table every tick (B307)
+        // below copied the whole table every tick; and by index, see `entries` (B307)
         ids.removeAll(keepingCapacity: true)
         ids.append(contentsOf: entries.keys)
         for id in ids {
-            refused.sources += entries[id]?.sacn.refused ?? 0
-            refused.replaced += entries[id]?.sacn.replaced ?? 0
-            refused.senders += entries[id]?.artnet.replaced ?? 0
-            entries[id]?.sacn.refused = 0
-            entries[id]?.sacn.replaced = 0
-            entries[id]?.artnet.replaced = 0
-            if full, !isKept(id), let seen = entries[id]?.lastSeen, time - seen > settings(for: id).lossTimeout {
-                entries[id] = nil
+            guard let i = entries.index(forKey: id) else { continue }
+            refused.sources += entries.values[i].sacn.refused
+            refused.replaced += entries.values[i].sacn.replaced
+            refused.senders += entries.values[i].artnet.replaced
+            entries.values[i].sacn.refused = 0
+            entries.values[i].sacn.replaced = 0
+            entries.values[i].artnet.replaced = 0
+            if full, !isKept(id), time - entries.values[i].lastSeen > settings(for: id).lossTimeout {
+                entries.remove(at: i)
                 continue
             }
-            entries[id]?.sacn.expire(at: time)
+            entries.values[i].sacn.expire(at: time)
             refresh(id, at: time)
         }
     }
