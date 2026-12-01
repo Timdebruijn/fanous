@@ -4659,7 +4659,7 @@ the benchmark.
 | Decode latency per layer | sample request → texture ready | p50/p99 per layer, ring occupancy graph |
 | HAP chunk-pool utilisation, Snappy MB/s | chunk pool | System screen |
 | DMX | packets/s, sequence gaps, last-seen per universe, parse errors | status bar + Patch screen |
-| **DMX→photon estimate** | `t_rx` (packet receive on DMX queue) → `t_apply` (snapshot published) → `t_tick` (compositor picked it) → `targetPresentationTimestamp` of that frame; reported as `present − t_rx`, plus a note that display scan-out latency is not included | p50/p99 in System; logged once per minute |
+| **DMX→photon estimate** | `t_rx` (sACN: the kernel's receive time, `SO_TIMESTAMP_MONOTONIC`, so the wait for the DMX queue counts, B311; Art-Net: when the DMX queue runs the packet, as Network.framework gives a listener's UDP flows no receive time) → `t_apply` (snapshot published) → `t_tick` (compositor picked it) → `targetPresentationTimestamp` of that frame; reported as `present − t_rx`, plus a note that display scan-out latency is not included | p50/p99 in System; logged once per minute |
 | Audio | ring underruns, drift corrections | engine-wide counters in `/metrics`; per layer: not built |
 | Network | per-client queue depth, drops, lagging | System → clients |
 | Preview encoders | frames in/out, skipped | System |

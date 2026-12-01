@@ -78,7 +78,7 @@ badge appears when a poll fails.
 | fps | Frames rendered in the last second, divided by the span between the first and the last of them, so it reads one above the canvas rate now and then (61 on a 60 fps canvas) |
 | dropped | Missed (the display's tick passed before a frame was ready) and late (the GPU finished after the tick) frames in the last second; red in show mode, yellow before it, when above 0. Any number above 0 during a show is a frame the audience did not get: see [Troubleshooting](../troubleshooting.md#dropped-frames) |
 | GPU ms, CPU ms | p50 / p99 / max of the frame times; p99 against the frame budget is the one to watch |
-| DMX to photon ms | From a changed DMX frame arriving to the time the frame that shows it is scheduled to appear, p50 / p99 with the sample count (one per changed DMX frame); the display's own delay is not included; "—" without samples |
+| DMX to photon ms | From a changed DMX frame arriving to the time the frame that shows it is scheduled to appear, p50 / p99 with the sample count (one per changed DMX frame). sACN counts from the moment the network stack received the packet, so a packet that waited for the engine shows here; Art-Net counts from the moment the engine took the packet in. The display's own delay is not included; "—" without samples |
 | texture misses | How often a visible layer had no decoded frame ready, summed over every frame of the second (60 on one layer is one second of a stuck layer); the previous frame is shown again; yellow above 0 |
 | clients | Connected browsers and windows, and how many lag |
 | preview frames | in / out / skipped since the engine started, or "no encoder running" |
