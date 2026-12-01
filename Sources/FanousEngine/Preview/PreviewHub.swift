@@ -97,8 +97,8 @@ public final class PreviewHub: @unchecked Sendable {
         throw .badTarget
     }
 
-    /// Why `attach` refused a subscription: the `code` of the `error` reply.
-    public enum Refusal: String, Error { case badTarget, tooManyStreams }
+    /// Why `attach` refused a subscription; `StateServer` replies with an `error` of that code.
+    public enum Refusal: Error { case badTarget, tooManyStreams }
 
     /// Where a subscriber of `key` goes (B70, B301). H.264 within `PreviewSize.maxEncoders` (the canvas one counted) and
     /// `PreviewSize.maxStreamers`: its own. At a limit, a streamer that encodes already: its target's nearest size, else
