@@ -546,6 +546,12 @@ public final class Engine: @unchecked Sendable {
         savedShowLock.withLock { $0 = project["showLock"]?.bool ?? false }
         applyTimecodeSettings(ShowCommands.timecodeSettings(from: project))
         store.onProjectChanged = { [weak self] document in self?.projectChanged(document) }
+        // B377: on the feed queue, so it cannot land between two of the timer's publishes in the wrong order; not once
+        // `stop` began (a client joining then would build against stopping parts and correct the project after the last flush)
+        store.refreshLive = { [weak self] in
+            guard let self, !self.commandsStopped.load(ordering: .relaxed) else { return }
+            self.feedQueue.sync { self.publishLive(force: true) }
+        }
         let caps: JSONValue = [
             "schema": .number(Double(StateServer.schema)), "version": .string(FanousVersion.string), "chip": .string(SystemInfo.chipName),
             "maxLayers": 32, "fps": .number(fps),
@@ -2012,14 +2018,15 @@ public final class Engine: @unchecked Sendable {
         ]
     }
 
-    private func publishLive() {
+    /// `force`: also while no client is connected (`StateStore.refreshLive`, B377).
+    private func publishLive(force: Bool = false) {
         guard let dmx, let store, let auth, let ingest, let library else { return }
         // before the client check: a headless show driven by a console records its Syphon numbers too (B69)
         for catalog in liveCatalogs {
             Self.recordLiveNumbers(catalog, into: store, applied: liveInProject.withLock { $0[catalog.kind] } ?? [:])
         }
-        // nobody to tell; a client that connects gets the full live document in its welcome and a fresh one within 100 ms
-        guard store.clientCount > 0 else { return }
+        // nobody to tell; a client that connects first refreshes it for its welcome (`StateStore.refreshLive`)
+        guard force || store.clientCount > 0 else { return }
         let facts = currentHostFacts()
         let summary = metrics.summary(seconds: 1, now: CACurrentMediaTime())
         let snapshot = library.snapshot

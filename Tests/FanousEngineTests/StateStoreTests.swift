@@ -117,6 +117,25 @@ struct StateStoreTests {
         #expect(store.project == end)
     }
 
+    /// B377: the engine builds the live document only while a client is connected, so the first client after a gap got
+    /// the live document of the last client's time in its welcome (none at all for the first client after the start).
+    /// The store now has it refreshed before such a welcome, and only then.
+    @Test func aWelcomeAfterAGapCarriesAFreshLiveDocument() throws {
+        let store = StateStore(project: [:], logger: testLogger)
+        let refreshes = Atomic<Int>(0)
+        store.refreshLive = { [weak store] in store?.updateLive(["n": .number(Double(refreshes.add(1, ordering: .relaxed).newValue))]) }
+        func welcomeLive(_ client: RecordingClient) -> JSONValue? { client.messages.withLock { $0.first { $0["t"] == "welcome" } }?["live"] }
+        let first = RecordingClient(role: .programmer), second = RecordingClient(role: .programmer), third = RecordingClient(role: .programmer)
+        store.admit(first, role: first.role, caps: [:]) {}
+        #expect(welcomeLive(first)?["n"] == 1)
+        store.admit(second, role: second.role, caps: [:]) {}
+        #expect(refreshes.load(ordering: .relaxed) == 1, "a client is connected: the engine's timer keeps it fresh")
+        store.detach(first)
+        store.detach(second)
+        store.admit(third, role: third.role, caps: [:]) {}
+        #expect(welcomeLive(third)?["n"] == 2)
+    }
+
     @Test func showLockRefusesConfigCommandsOnly() throws {
         let (store, _) = testStore(outputs: 0)
         _ = try store.execute("show.lock", role: .programmer).get()
