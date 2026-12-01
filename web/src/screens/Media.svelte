@@ -126,7 +126,10 @@
     rescanning = true;
     const error = await post('/api/library/rescan');
     if (error) notice = `Rescan failed: ${error}`;
-    rescanning = false; // the rescan runs 0.5 s later (B305); one that finds a change bumps scannedAt, which reloads
+    // the rescan runs 0.5 s later (B305); one that finds a change bumps scannedAt, which reloads. One that finds none
+    // shows nothing, so the button stays busy until the rescan is surely done
+    else await new Promise((resolve) => setTimeout(resolve, 1000));
+    rescanning = false;
   }
 
   async function transcode(item: LibraryItem, codec: string, fps: number | null) {
