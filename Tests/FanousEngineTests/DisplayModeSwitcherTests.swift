@@ -156,4 +156,37 @@ struct DisplayModeSwitcherTests {
         #expect(backend.state.withLock { $0.calls } == [[54]])
         #expect(!FileManager.default.fileExists(atPath: url.path))
     }
+
+    /// B313: a display change that leaves the window's display as it was (its id, pixel size, scale and rate) keeps the
+    /// output window; the main display moving (unplugged, asleep, a lid closed) recreated it, so the projector blinked.
+    @Test func onlyASizeScaleOrRateChangeReopensTheOutputWindow() {
+        let display = Self.display
+        var other = display
+        other.isMain = false
+        other.name = "Renamed"
+        other.modes = [DisplayModeConfig(width: 1920, height: 1080, hz: 60)]
+        #expect(OutputCoordinator.keepsWindow(display, other))
+        let changes: [(inout DisplayInfo) -> Void] = [{ $0.pixelWidth = 1920 }, { $0.pixelHeight = 1080 }, { $0.scale = 1 }, { $0.hz = 60 }, { $0.id = 2 }]
+        for change in changes {
+            var changed = display
+            change(&changed)
+            #expect(!OutputCoordinator.keepsWindow(display, changed), "\(changed)")
+        }
+    }
+
+    /// B313 review: a kept window follows its screen when the main display goes and the global coordinates move with it,
+    /// and a display without a screen is not kept (the rebuild path reports its outputs lost, as before).
+    @Test func aKeptWindowFollowsItsScreenAndOneWithoutAScreenIsReopened() {
+        let display = Self.display
+        var main = display
+        main.isMain = false
+        let frame = CGRect(x: 1512, y: 0, width: 1920, height: 1080)
+        #expect(OutputCoordinator.windowChange(old: display, new: main, frame: frame, screen: frame) == .keep)
+        let rebased = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        #expect(OutputCoordinator.windowChange(old: display, new: main, frame: frame, screen: rebased) == .move(rebased))
+        #expect(OutputCoordinator.windowChange(old: display, new: main, frame: frame, screen: nil) == .reopen)
+        var resized = display
+        resized.pixelWidth = 1920
+        #expect(OutputCoordinator.windowChange(old: display, new: resized, frame: frame, screen: frame) == .reopen)
+    }
 }

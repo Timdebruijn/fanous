@@ -249,7 +249,9 @@ public final class LayerPlayback: @unchecked Sendable {
         decoder = nil
         ring = nil
         live = nil
-        width = still.texture0?.width ?? 1
+        // a packed 4:2:2 frame (a movie thumbnail from the software ProRes decoder, B149) holds two pixels per texel, as
+        // the compositor counts for a live frame
+        width = (still.texture0?.width ?? 1) * (still.kind == .v216 || still.kind == .yuy2 ? 2 : 1)
         height = still.texture0?.height ?? 1
         self.pixelAspect = pixelAspect
         frameRate = 1

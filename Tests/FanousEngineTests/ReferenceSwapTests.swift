@@ -182,6 +182,7 @@ struct ReferenceSwapTests {
         try await offPool {
             Self.spin { reads.load(ordering: .relaxed) > 0 }  // the feed thread runs: the swaps overlap its reads
             for i in 0..<40 { engine.projectChanged(documents[i % 2]) }  // ends on off: no MTC input left open
+            Self.spin { reads.load(ordering: .relaxed) > 1 }  // a starved feed thread may not have read twice yet when the swaps are done
             done.store(true, ordering: .releasing)
         }
         try await feed

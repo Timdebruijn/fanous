@@ -140,14 +140,17 @@ public final class HeadlessDriver: @unchecked Sendable {
 /// 2026-10-26; 0 missed in 6 min with three). The loop still produces at the canvas rate, so the queue stays short and
 /// the third drawable only absorbs the phase drift.
 public final class DrawableLoopDriver: @unchecked Sendable {
-    private let thread: PacedThread
+    private var thread: PacedThread?
+    /// Set by `stop` (B276): a body that was waiting in `nextDrawable()` (up to its 1 s timeout, longer than the join gives
+    /// it) returns without ticking, so a stopped driver never ticks with a target from before the stop.
+    private let stopped = Atomic<Bool>(false)
 
     public init(layer: CAMetalLayer, fps: Double, compositor: Compositor) {
         layer.maximumDrawableCount = 3
         layer.displaySyncEnabled = true
         let logger = Logger(label: "fanous.render")
         var missedInRow = 0  // misses since the last tick that had a drawable; this thread only
-        thread = PacedThread(name: "org.fanous.compositor", hz: fps) { target in
+        thread = PacedThread(name: "org.fanous.compositor", hz: fps) { [self] target in
             // Blocks only when every drawable is still in flight (the GPU or display is behind). nil after its 1 s timeout
             // (display asleep, master unplugged, GPU hung): the tick runs without it and is counted (B275), so previews, Syphon,
             // CITP, sync and the other outputs get a tick about once a second instead of none; the 1 s wait stays (an own
@@ -155,6 +158,7 @@ public final class DrawableLoopDriver: @unchecked Sendable {
             // compositor's in-flight wait after 8 of them. Logged at the first miss after a drawable, at every 60th miss in a
             // row and once when drawables come back; a tick with a drawable logs nothing and allocates nothing here.
             let drawable = layer.nextDrawable()
+            guard !stopped.load(ordering: .relaxed) else { return }  // stopped meanwhile (B276): no late tick, no miss booked
             compositor.tick(target: target, drawable: drawable)
             if drawable == nil {
                 compositor.missedDrawables.wrappingAdd(1, ordering: .relaxed)
@@ -170,5 +174,8 @@ public final class DrawableLoopDriver: @unchecked Sendable {
     }
 
     /// Stops and waits (≤ `timeout` s) for the last tick, so another driver can take the compositor; false = still ticking.
-    @discardableResult public func stop(timeout: Double = 1) -> Bool { thread.stop(timeout: timeout) }
+    @discardableResult public func stop(timeout: Double = 1) -> Bool {
+        stopped.store(true, ordering: .relaxed)
+        return thread?.stop(timeout: timeout) ?? true
+    }
 }

@@ -13,8 +13,9 @@ import Testing
 /// HAP movies whose width or height is no multiple of 4, as a third-party encoder writes them (B295): the track says w x h,
 /// each texture holds ceil(w/4) x ceil(h/4) blocks of a pattern frame drawn at the padded size.
 @Suite(.serialized, .cleansTempFiles) struct HAPBlockSizeTests {
-    /// The DXT formats in each codec's frame, in texture order. HapR carries BC3 bytes as stand-in BC7 blocks: the
-    /// engine has no BC7 compressor, and the upload is checked byte for byte, which needs no meaningful picture.
+    /// The DXT formats in each codec's frame, in texture order. Hap7 (HAP R, B341) and HapR carry BC3 bytes as stand-in
+    /// BC7 blocks: the engine has no BC7 compressor, and the upload is checked byte for byte, which needs no meaningful
+    /// picture.
     static let textures: [String: [(DXTCompressor.Format, HapTextureFormat)]] = [
         "Hap1": [(.bc1, HapTextureFormat_RGB_DXT1)],
         "Hap5": [(.bc3, HapTextureFormat_RGBA_DXT5)],
@@ -22,6 +23,7 @@ import Testing
         "HapA": [(.bc4, HapTextureFormat_A_RGTC1)],
         "HapM": [(.ycocgDXT5, HapTextureFormat_YCoCg_DXT5), (.bc4, HapTextureFormat_A_RGTC1)],
         "HapR": [(.bc3, HapTextureFormat_RGBA_BPTC_UNORM)],
+        "Hap7": [(.bc3, HapTextureFormat_RGBA_BPTC_UNORM)],
     ]
 
     /// Writes `frames` frames whose blocks cover `encoded` (default: `size` rounded up to whole blocks) into a track that
@@ -74,7 +76,7 @@ import Testing
         }
     }
 
-    @Test(arguments: ["Hap1", "Hap5", "HapY", "HapA", "HapM", "HapR"], [(66, 120), (64, 122), (62, 121)])  // width, height, both short of a block
+    @Test(arguments: ["Hap1", "Hap5", "HapY", "HapA", "HapM", "HapR", "Hap7"], [(66, 120), (64, 122), (62, 121)])  // width, height, both short of a block
     func oddSizedFramesDecodeToTheirBlocks(codec: String, size: (Int, Int)) async throws {
         let url = try tempDir("fanous-hap-sizes").appending(path: "\(codec)-\(size.0)x\(size.1).mov")
         let written = try await Self.writeMovie(to: url, codec: codec, size: size)
@@ -83,7 +85,7 @@ import Testing
         try source.decode(frame: 1, into: frame)
         let textures = [frame.texture0, frame.texture1].prefix(written.count)
         #expect(textures.map { $0?.bytes() ?? [] } == written, "\(codec) \(size): every texture holds the blocks the file carries")
-        if codec != "HapA" && codec != "HapR" {  // a picture to look at: frame 1's bar starts at x = 8
+        if !["HapA", "HapR", "Hap7"].contains(codec) {  // a picture to look at: frame 1's bar starts at x = 8
             #expect(try patternBarX(frame, size: size) == 8, "\(codec) \(size): frame 1 as drawn on stage")
         }
     }

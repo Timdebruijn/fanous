@@ -121,6 +121,8 @@ public final class MovieSource: @unchecked Sendable {
         makeFourCC("HapY"): (.bc3_rgba, nil, .hapYCoCg),
         makeFourCC("HapM"): (.bc3_rgba, .bc4_rUnorm, .hapYCoCgAlpha),
         makeFourCC("HapA"): (.bc4_rUnorm, nil, .hapAlphaOnly),
+        // B341: HAP R is `Hap7` (HAP specification, Vidvox hap-in-avfoundation); `HapR`, read before, is kept
+        makeFourCC("Hap7"): (.bc7_rgbaUnorm, nil, .rgba),
         makeFourCC("HapR"): (.bc7_rgbaUnorm, nil, .rgba),
     ]
 
@@ -173,6 +175,11 @@ public final class MovieSource: @unchecked Sendable {
 
     private var session: VTDecompressionSession?
     private var surfaceTextures: [IOSurfaceID: (MTLTexture, MTLTexture?)] = [:]
+    /// B297: at most twice the frames a layer holds at once (`poolSize`). The decoder's pool kept `poolSize` surfaces
+    /// across pauses (measured up to 15 s), so the cache stays at `poolSize`; the bound is for a pool that turns its
+    /// surfaces over, whose old ids would otherwise each keep a surface alive. Emptied when full, as a capture's views.
+    private let surfaceTextureLimit: Int
+    var surfaceTextureCount: Int { surfaceTextures.count }  // tests
     private var textureCache: CVMetalTextureCache?
 
     private var hapStaging: [UInt8] = []
@@ -202,6 +209,7 @@ public final class MovieSource: @unchecked Sendable {
         self.description = description
         self.asset = asset
         self.track = track
+        surfaceTextureLimit = 2 * max(1, poolSize)
         let codec = CMFormatDescriptionGetMediaSubType(description)
         let dimensions = CMVideoFormatDescriptionGetDimensions(description)
         // B264: a header timescale of 0 reads as a NaN duration, which `Int(_:)` trapped on; a count beyond Int32 (an edit
@@ -227,6 +235,7 @@ public final class MovieSource: @unchecked Sendable {
             }
         } else if Self.proResCodecs.contains(codec) {
             kind = .planarYCbCr  // refined after the first decoded frame
+            surfaceTextures.reserveCapacity(surfaceTextureLimit)
             (session, softwareDecoder) = try Self.makeSession(description, codec: codec)
             CVMetalTextureCacheCreate(nil, nil, device, nil, &textureCache)
         } else {
@@ -395,6 +404,7 @@ public final class MovieSource: @unchecked Sendable {
                 guard let texture = device.makeTexture(descriptor: descriptor, iosurface: surface, plane: 0) else {
                     throw MovieError.unexpectedPixelFormat(format)
                 }
+                if surfaceTextures.count >= surfaceTextureLimit { surfaceTextures.removeAll(keepingCapacity: true) }  // B297
                 surfaceTextures[id] = (texture, nil)
                 slot.texture0 = texture
             }

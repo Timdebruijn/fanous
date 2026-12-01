@@ -68,6 +68,17 @@ public final class TimecodeClock: @unchecked Sendable {
 
     public func stop() { sample.withLock { $0 = Sample() } }
 
+    /// The source that fed the clock went at `hostTime` (B409): one held by a locate (no update promised) ages from then
+    /// like any stopped clock, to Freewheel and Lost. It is not running, so the age moves only the state, not the
+    /// position (`extrapolate`, `frames(at:)`). A running clock ages from its last update as it did.
+    public func sourceGone(at hostTime: Double) {
+        sample.withLock { s in
+            guard s.updateFrames == 0 else { return }
+            s.updateFrames = 1
+            s.hostTime = hostTime
+        }
+    }
+
     /// Compositor thread: the last sample without ever blocking (a contended lock returns the previous read).
     public func read(at now: Double) -> Sample {
         if let latest = sample.withLockIfAvailable({ $0 }) { cached = latest }
@@ -513,6 +524,8 @@ public final class MTCInput: @unchecked Sendable {
     private var feeding: (uid: MIDIUniqueID, at: Double)?
     private let logger: Logger
     public let status = Mutex(Status())
+    /// The host clock the packets' times are on (B409: when a source went); replaced by a test only.
+    var now: @Sendable () -> Double = { CACurrentMediaTime() }
 
     public init(clock: TimecodeClock, logger: Logger) {
         self.clock = clock
@@ -547,7 +560,10 @@ public final class MTCInput: @unchecked Sendable {
     /// unplugged source is signal loss like a stopped sender: freewheel, then lost after the freewheel time.
     private func sourcesChanged(_ connected: [MIDIUniqueID: String], gone: Set<MIDIUniqueID>) {
         for uid in gone { parsers[uid] = nil }
-        if let uid = feeding?.uid, gone.contains(uid) { feeding = nil }
+        if let uid = feeding?.uid, gone.contains(uid) {
+            feeding = nil
+            clock.sourceGone(at: now())
+        }
         let list = connected.values.sorted()
         let error = list.isEmpty ? Self.missing(listener.wanted) : nil
         status.withLock {
