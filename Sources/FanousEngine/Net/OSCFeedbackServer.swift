@@ -130,8 +130,8 @@ public final class OSCFeedbackServer: @unchecked Sendable {
 
     /// Every new inbound UDP flow: the fixed target's own one, or a confirmed subscriber's, becomes the way to reach
     /// it (B268: a subscriber whose flow was cancelled is answered on its new one from its next datagram). True for the
-    /// fixed target's: once that flow is cancelled, a connection of our own to the same host:port fails with
-    /// EADDRINUSE (measured), so the receiver keeps it.
+    /// fixed target's: the receiver keeps that flow, so the target is answered from the OSC port for as long as the
+    /// listener lives (after a failed listener, `outbound` reaches it from a port the kernel picks until it sends again).
     func adopt(_ source: OSCSource) -> Bool {
         let isFixed = fixed.map { $0.port == source.port && Self.sameHost($0.host, source.host) } ?? false
         queue.async { [self] in
