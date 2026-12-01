@@ -775,15 +775,16 @@ public enum ProjectDocument {
         }
         // B343: a Syphon server gets a number only when it is picked. Not undoable: the catalog keeps a running server's
         // number whatever the project says (`LiveCatalog.adopt`), so an undo would only be written back; Forget frees the
-        // number once the server stops. Allowed in show mode: it moves no numbered server, and a layer on the free number
-        // it takes is waiting for exactly this.
+        // number once the server stops. Refused in show mode as a renumber is: a layer or console cue parked on the free
+        // number would go live on the output at the press (until the owner decides otherwise, B546).
         store.register(
             CommandSpec(
                 name: "syphon.number", role: .programmer, undoable: false,
-                summary: "Give a running Syphon server that has no number the lowest free one (folder 0, 150–169); `server` as `live.syphon.unnumbered` names it. A console selects a server by number, so one nobody numbered cannot be selected.",
+                summary: "Give a running Syphon server that has no number the lowest free one (folder 0, 150–169); `server` as `live.syphon.unnumbered` names it. A console selects a server by number, so one nobody numbered cannot be selected. Refused in show mode.",
                 argsType: "{ server: string }"
             ) { project, args in
                 guard let label = args["server"]?.string else { throw CommandError.invalidArgs("args: { server }") }
+                guard !showModeOn() else { throw CommandError("showMode", "numbers are not changed in show mode; leave show mode first") }
                 let numbers = liveNumbers(.syphon, from: project)
                 // also a second server with the same app and name (two engines' canvases): the catalog could not tell them
                 // apart and would drop the new number again (`LiveCatalog.adopt`)
@@ -791,10 +792,13 @@ public enum ProjectDocument {
                 guard let server = syphonUnnumbered().first(where: { $0.label == label }) else {
                     throw CommandError.invalidArgs("no running Syphon server \(label) without a number")
                 }
-                guard let next = LiveCatalog.picking(server, in: numbers), let file = next.last?.file else {
+                // the catalog's numbers too: after an undo or a loaded version, before the write-back, the project can lack a
+                // running server's number, which is not free (as `syphon.renumber`'s liveChanged guard)
+                let held = liveNow(.syphon).map { liveNumbers(.syphon, from: ["syphon": $0]) } ?? []
+                guard let file = LiveCatalog.picking(server, in: numbers + held)?.last?.file else {
                     throw CommandError.invalidArgs("all 20 Syphon numbers (150–169) are taken; forget a server that is not running first")
                 }
-                try project.set(liveValue(next), at: "/syphon")
+                try project.set(liveValue(numbers + [LiveCatalog.Entry(kind: .syphon, file: file, source: server.source, name: server.name)]), at: "/syphon")
                 return .number(Double(file))
             })
         store.register(

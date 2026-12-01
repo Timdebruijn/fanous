@@ -99,6 +99,8 @@ wallpaper, desktop icons and widgets, the menu bar, the Dock and the pointer.
 - [ ] Show mode on (the status bar's tag, or the switch on the System
       screen); it refuses while an item blocks and names the items.
 - [ ] Timecode on and **Locked**, if used.
+- [ ] Every Syphon number the cues use is numbered on the Inputs screen
+      (Number is refused in show mode).
 - [ ] Lock the show: L (programmer); the status bar's tag reads **Locked**.
 - [ ] "dropped" in the status bar reads 0 for a full minute with a looping
       cue running.

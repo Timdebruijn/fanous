@@ -454,7 +454,12 @@ extension LiveCatalogTests {
         let catalog = LiveCatalog(.syphon, numbers: [syphonServer(151, "Kept", name: "")])
         let (resolume, other) = (SyphonTests.info("Resolume", "Out", "a"), SyphonTests.info("Other", "", "b"))
         catalog.update(running: [resolume, other, SyphonTests.info("Kept", "", "k")])
-        let (store, _) = testStore(outputs: 0) { ProjectDocument.registerCommands(on: $0, auth: $1, syphonUnnumbered: { catalog.unnumberedEntries }) }
+        let showMode = Mutex(false)
+        let (store, _) = testStore(outputs: 0) {
+            ProjectDocument.registerCommands(
+                on: $0, auth: $1, showModeOn: { showMode.withLock { $0 } },
+                liveNow: { kind in kind == .syphon ? ProjectDocument.liveValue(catalog.entries) : nil }, syphonUnnumbered: { catalog.unnumberedEntries })
+        }
         store.correct(at: "/syphon") { ProjectDocument.liveValue(catalog.entries) }  // the write-back of the start
         func number(_ server: String, role: Role = .programmer) -> Result<CommandResult, CommandError> {
             let result = store.execute("syphon.number", args: ["server": .string(server)], role: role)
@@ -463,12 +468,23 @@ extension LiveCatalogTests {
         }
         #expect(catalog.unnumbered == ["Resolume/Out", "Other"])
         #expect(number("Resolume/Out", role: .operator).failureCode == "forbidden")
+        // in show mode, as a renumber: a layer or a console cue parked on 150 would go live at the press
+        showMode.withLock { $0 = true }
+        #expect(number("Resolume/Out").failureCode == "showMode" && catalog.entry(file: 150) == nil)
+        showMode.withLock { $0 = false }
         #expect(try number("Resolume/Out").get().value == 150)
         #expect(catalog.entry(file: 150)?.runtimeID == "a" && catalog.entry(file: 151)?.label == "Kept")
         #expect(try number("Other").get().value == 152, "151 is taken")
         #expect(syphonFiles(store) == [150, 151, 152] && catalog.unnumbered.isEmpty)
         #expect(store.historyDepth.undo == 0)
         #expect(number("Other").failureCode == "invalidArgs", "numbered already")
+        // a number the catalog holds and the project lacks (an undo before the write-back) is not free
+        catalog.update(running: [resolume, other, SyphonTests.info("Kept", "", "k"), SyphonTests.info("Late", "", "l")])
+        store.correct(at: "/syphon") { ProjectDocument.liveValue(catalog.entries.filter { $0.file != 150 }) }
+        #expect(try store.execute("syphon.number", args: ["server": "Late"], role: .programmer).get().value == 153, "150 still runs Resolume")
+        catalog.adopt(ProjectDocument.liveNumbers(.syphon, from: store.project))
+        store.correct(at: "/syphon") { ProjectDocument.liveValue(catalog.entries) }  // the write-back
+        #expect(syphonFiles(store) == [150, 151, 152, 153])
         #expect(number("Nobody/Here").failureCode == "invalidArgs")
         // a second canvas with a numbered one's app and name: the catalog could not tell them apart
         catalog.update(running: [resolume, other, SyphonTests.info("Kept", "", "k"), SyphonTests.info("Resolume", "Out", "a2")])

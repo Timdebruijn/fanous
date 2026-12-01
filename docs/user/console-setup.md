@@ -65,6 +65,11 @@ channels 52 to 64 are reserved. Outputs 9 and up have no Output fixture.
 - **Test patterns** follow the Master and Output intensity and Blackout like
   the picture, so a Grand Master or DBO takes them down too: keep the
   intensities up to focus.
+- **Syphon servers** are folder 0, files 150 to 169. A server gets its
+  number only when it is numbered once on the Inputs screen (**Number**),
+  so number every server the cues use before the show; a number no server
+  has shows black and "no Syphon server numbered N" on the Layers screen
+  ([Live inputs](live-inputs.md#syphon-servers-150169)).
 - **Retrigger** (Layer channel 50 at 8 to 15) fires once when the channel
   enters the band; return it to 0 before the next one. The other two bands
   of channel 50 work the same way: **Resync audio** (16 to 23) seeks the

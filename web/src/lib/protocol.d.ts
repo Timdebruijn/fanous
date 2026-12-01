@@ -176,7 +176,7 @@ export interface CommandArgs {
   'sync.set': { interface?: string; port?: number; target?: string };
   /** Forget a numbered Syphon server that is not running (folder 0, 150–169), or without file every one not running: the number is free again. Role: programmer, refused under show lock, undoable. */
   'syphon.forget': { file?: number };
-  /** Give a running Syphon server that has no number the lowest free one (folder 0, 150–169); `server` as `live.syphon.unnumbered` names it. A console selects a server by number, so one nobody numbered cannot be selected. Role: programmer, refused under show lock. */
+  /** Give a running Syphon server that has no number the lowest free one (folder 0, 150–169); `server` as `live.syphon.unnumbered` names it. A console selects a server by number, so one nobody numbered cannot be selected. Refused in show mode. Role: programmer, refused under show lock. */
   'syphon.number': { server: string };
   /** Give a Syphon server (folder 0, 150–169) another number: a free one moves it, a taken one swaps the two; refused for a server whose app and name another numbered server shares. Refused in show mode, also its undo and redo. Role: programmer, refused under show lock, undoable. */
   'syphon.renumber': { file: number; to: number };

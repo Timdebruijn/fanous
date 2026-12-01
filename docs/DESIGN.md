@@ -1527,7 +1527,7 @@ screen) is skipped with a warning.
 `Syphon/SyphonCatalog.swift` follows Syphon's directory (an unconnected
 `SyphonInput` for its announce/update/retire notifications, which need the
 main run loop). Since B343 (owner decision 2026-12-01) a server gets a number only when it
-is picked: `syphon.number {server}` (programmer, refused under show lock, not undoable) gives a running server
+is picked: `syphon.number {server}` (programmer, refused under show lock and in show mode, not undoable) gives a running server
 listed in `live.syphon.unnumbered` the lowest free number in the project, which the catalog adopts; until then
 no layer, cue or console can select it, since all of them select by number. Numbers a project already has are
 kept. A server that goes keeps
@@ -1575,7 +1575,8 @@ number the value lacks is dropped (so undo, redo and a loaded version free numbe
 too), a running server always keeps its number, an entry on it is dropped and
 written back, a new entry with a running server's name on another number is
 dropped (it would take that server to the lower number at the next restart), and
-a freed number goes at once to a server waiting past the 20.
+a freed number waits for the next pick (B343: `syphon.number`; before, it went at
+once to a server waiting past the 20).
 
 Since B73 step 1b: `Media/LiveCatalog.swift`, `LiveCatalog(.syphon, …)`; the B61/B69 notes above keep the old names as history.
 
@@ -1633,8 +1634,10 @@ by kind so a console operator can tell them apart:
 | 21–28 | whole displays (the Mac's own, a second Mac's HDMI into a capture card is a capture device) | `screens: {"21": {uuid, name}}` |
 | 29–32 | windows of other apps (slides in a window, a lyrics app): later, see below | `windows: {"29": {app, title}}` |
 
-Numbers are given the way Syphon servers get theirs (B61, B69): the lowest
-free number of the range when the engine first sees the device, kept in the
+Numbers are kept the way Syphon servers keep theirs (B61, B69), but given
+without a pick: cameras and displays get the lowest free number of the range
+when the engine first sees the device (a Syphon server only when it is
+picked, B343), kept in the
 project, back by identity (`AVCaptureDevice.uniqueID`, `CGDisplay` UUID)
 after a restart, freed by `capture.forget {file?}` (programmer, undoable,
 refused for a running device and under show lock), `gone` until seen again.

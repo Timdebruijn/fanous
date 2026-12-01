@@ -196,8 +196,10 @@ it needs no Screen recording permission and is never re-asked.
 Other apps on the same Mac that publish video over Syphon appear on the
 Inputs screen under Syphon servers, first without a number: a console
 selects a server by its number, so a server must be picked once in Fanous
-before a console can select it. Press **Number** next to it (programmer,
-refused while the show is locked): it gets the lowest free number from 150
+before a console can select it, and before the show. Press **Number** next
+to it (programmer, refused while the show is locked and in show mode, as
+Apply is: a layer or cue already on that number would go live at the press):
+it gets the lowest free number from 150
 and keeps it, also across engine restarts and while it is not running, until
 you forget it. A cue written for a number that no server has yet shows
 nothing until you number a server onto it (Number, then Apply in its detail
