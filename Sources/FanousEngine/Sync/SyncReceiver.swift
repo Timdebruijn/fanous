@@ -84,9 +84,9 @@ final class SyncReceiver: @unchecked Sendable {
     /// Packets with this machine's id that this engine's sender did not send (B179): another Mac with the same install
     /// UUID (a cloned disk, a copied `Application Support/Fanous`). Discarded like our own, but counted and logged.
     let sameIdPackets = Atomic<Int>(0)
-    /// The local port of this engine's sync sender (`SyncSender.sourcePort`); 0 = none, so every packet with our id is
-    /// another sender's. Our own broadcast echo comes back from that port.
-    let ownPort = Atomic<UInt16>(0)
+    /// The local port of this engine's sync sender (`SyncSender.sourcePort`, known before its first packet); 0 = no
+    /// sender, so every packet with our id is another sender's. Our own broadcast echo comes back from that port.
+    let ownPort: UInt16
     private let logger: Logger
     /// The control plane's class, like `org.fanous.control` and `org.fanous.https` (B318): the handler decodes and
     /// allocates, so it is not one of ADR-0002's `.userInteractive` hot paths, and its delay no longer reaches the clock
@@ -97,8 +97,9 @@ final class SyncReceiver: @unchecked Sendable {
     private var lastErrorLog = -Double.infinity
     private var lastSameIdLog = -Double.infinity
 
-    init(machine: UUID, logger: Logger) {
+    init(machine: UUID, ownPort: UInt16 = 0, logger: Logger) {
         self.machine = machine
+        self.ownPort = ownPort
         self.logger = logger
     }
 
@@ -167,7 +168,7 @@ final class SyncReceiver: @unchecked Sendable {
             // ponytail: told apart by the source port alone; another Mac with our id whose sender got the same ephemeral
             // port (about 1 in 16 000 per start) stays unnoticed, as before B179. Compare the source address with this
             // Mac's addresses too if that ever matters.
-            guard UInt16(bigEndian: sender.sin_port) != ownPort.load(ordering: .relaxed) else { return }
+            guard UInt16(bigEndian: sender.sin_port) != ownPort else { return }
             let count = sameIdPackets.wrappingAdd(1, ordering: .relaxed).newValue
             if now - lastSameIdLog >= 60 {
                 lastSameIdLog = now

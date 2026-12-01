@@ -109,16 +109,16 @@ struct SyncReceiverTests {
     /// other socket, so another Mac with a copied install-uuid, is dropped too but counted. Two senders of one id in one
     /// process: this engine's `SyncSender` and a throwaway socket with another port.
     @Test func ourIdFromAnotherSenderIsCounted() async throws {
-        let (receiver, port) = try Self.receiver()
+        let sender = SyncSender(machine: Self.own, settings: SyncSettings(), network: false, logger: testLogger)
+        #expect(sender.sourcePort != 0, "bound before start")
+        let receiver = SyncReceiver(machine: Self.own, ownPort: sender.sourcePort, logger: testLogger)
+        let port = try receiver.start(port: 0, loopbackOnly: true)
         defer { receiver.stop() }
         var settings = SyncSettings()
         settings.target = "127.0.0.1:\(port)"
-        let sender = SyncSender(machine: Self.own, settings: settings, network: false, logger: testLogger)
+        sender.apply(settings)
         sender.start()
         defer { sender.stop() }
-        let ownPort = sender.sourcePort.load(ordering: .relaxed)
-        #expect(ownPort != 0)
-        receiver.ownPort.store(ownPort, ordering: .relaxed)
         sender.slots.write { slot in
             slot.packet.tick = 9
             slot.packet.layers.append(Self.clock(group: 1))

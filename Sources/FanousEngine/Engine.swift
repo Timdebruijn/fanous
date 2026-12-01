@@ -861,15 +861,15 @@ public final class Engine: @unchecked Sendable {
     private func startSync(compositor: Compositor) {
         let settings = MachineSettings.load(from: AppPaths.settingsFile).sync ?? SyncSettings()  // RoleAuth logs its problems
         let machine = UUID(uuidString: Self.installUUID()) ?? UUID()
-        let receiver = SyncReceiver(machine: machine, logger: logger)
+        // the sender first: its port is bound in init, so the receiver knows its own echo from the first packet (B179)
+        let sender = SyncSender(machine: machine, settings: settings, network: options.network, logger: logger)
+        let receiver = SyncReceiver(machine: machine, ownPort: sender.sourcePort, logger: logger)
         do {
             try startReceiving(receiver, settings)
         } catch {
             logger.error("sync port in use; not receiving sync packets", metadata: ["port": "\(settings.port)", "error": "\(error)"])
         }
-        let sender = SyncSender(machine: machine, settings: settings, network: options.network, logger: logger)
         sender.start()
-        receiver.ownPort.store(sender.sourcePort.load(ordering: .relaxed), ordering: .relaxed)
         compositor.sync = (receiver, sender)
         syncReceiver = receiver
         syncSender = sender
