@@ -144,7 +144,11 @@ final class SyncSender: @unchecked Sendable {
                 // B425: `sendTime` holds the tick's host time; the positions are for its target, and the time since is added
                 // here, as the packet leaves, so a slave aging the entry from its arrival is not behind by the tick's CPU
                 // work and this thread's wake
-                let late = now - slot.packet.sendTime
+                // Outside 0…100 ms it is not this thread's delay but a slot whose time is not its tick's (a test, a later
+                // writer; `sendTime` 0 would add rate × uptime): the tick's own positions go out, as before B425. A real
+                // stall that long is followed by the next tick's packet within a tick, which is sent on time.
+                let delay = now - slot.packet.sendTime
+                let late = (0...0.1).contains(delay) ? delay : 0
                 for i in slot.packet.layers.indices { slot.packet.layers[i].position += Double(slot.packet.layers[i].rate) * late }
                 slot.packet.sendTime = now
                 slot.packet.encode(into: &buffer)

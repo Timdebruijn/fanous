@@ -94,6 +94,18 @@ struct SyncSenderTests {
         sender.wake.signal()
         let again = catcher.receive().flatMap { try? SyncPacket.decode($0) }
         #expect(again?.layers.isEmpty ?? true, "only a keepalive may follow, never the same tick twice")
+        // a slot whose time is not its tick's (0 here) goes out with the tick's positions, not moved on by rate × uptime
+        sender.slots.write { slot in  // another slot: the three are not copies of each other
+            slot.packet.tick = 78
+            slot.packet.sendTime = 0
+            slot.packet.layers = Array(Self.clocks.prefix(3))
+        }
+        sender.wake.signal()
+        var stray: SyncPacket?
+        for _ in 0..<3 where stray == nil {  // a keepalive may come first
+            if let p = catcher.receive().flatMap({ try? SyncPacket.decode($0) }), !p.layers.isEmpty { stray = p }
+        }
+        #expect(stray?.tick == 78 && stray?.layers == Array(Self.clocks.prefix(3)))
         #expect(sender.packetsOut.load(ordering: .relaxed) >= 1)
     }
 
