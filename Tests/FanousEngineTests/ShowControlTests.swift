@@ -1608,9 +1608,13 @@ struct ShowControlTests {
             return args
         }) { _, _ in nil })
         store.close()
-        guard case .failure(let error) = store.execute("project.snapshot", role: .programmer) else { return Issue.record("ran after close") }
+        guard case .failure(let error) = store.execute("project.snapshot", role: .programmer) else {
+            Issue.record("ran after close")
+            return
+        }
         #expect(error.code == "stopping")
-        #expect(!prepared.load(ordering: .relaxed), "prepare ran after close")
+        let ran = prepared.load(ordering: .relaxed)
+        #expect(!ran, "prepare ran after close")
     }
 
     /// B198: `1, 0, 1` ends on, also when it arrives while an entry runs; a `1` during that entry is dropped (it answers
