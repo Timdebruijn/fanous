@@ -43,9 +43,14 @@ import Testing
             return n > 0 ? try? OSCPacket.parse(Array(buffer[0..<n])) : nil
         }
 
+        /// How long a positive wait for a datagram lasts: long, it costs time only when none comes (at load 40 to 100 a
+        /// reply took more than the 5 s and 10 s waits this suite had before). The wait returns at the datagram.
+        static let wait = 60.0
+
         /// Messages from bundles and plain messages received within `seconds` of the first one, which may take up to
-        /// `first` seconds: a loaded Mac answers late (B67). Empty when nothing came; "nothing comes" is `receive(timeout:)`.
-        func messages(for seconds: Double, first: Double = 5) -> [OSCMessage] {
+        /// `first` seconds: a loaded Mac answers late (B67). The window of `seconds` starts at the first datagram, so it
+        /// never races the wait for it. Empty when nothing came; "nothing comes" is `receive(timeout:)`.
+        func messages(for seconds: Double, first: Double = Client.wait) -> [OSCMessage] {
             guard let packet = receive(timeout: first) else { return [] }
             var out = Self.flatten(packet)
             let end = Date().addingTimeInterval(seconds)
@@ -117,7 +122,7 @@ import Testing
 
         client.send(OSCMessage("/fanous/layer/1/intensity", [.float32(0.5)]), to: port)
         client.send(OSCMessage("/fanous/layer/1/intensity/get"), to: port)
-        let packet = try #require(client.receive())
+        let packet = try #require(client.receive(timeout: Client.wait))
         guard case .bundle(let bundle) = packet else {
             Issue.record("expected a bundle, got \(packet)")
             return
@@ -151,7 +156,11 @@ import Testing
 
         // a burst of 40 requests from one host: the bucket answers about 20 of them
         for _ in 0..<40 { client.send(OSCMessage("/fanous/ping"), to: port) }
-        let pongs = client.messages(for: 0.5).count
+        // the answers of a starved Mac can span more than one 0.5 s window: collect until 15 are in, then 1 s of quiet
+        var pongs = 0
+        let end = Date().addingTimeInterval(Client.wait)
+        while pongs < 15, Date() < end { pongs += client.messages(for: 0.5, first: 1).count }
+        pongs += client.messages(for: 0.5, first: 1).count
         #expect(pongs >= 15 && pongs <= 25)
     }
 
@@ -188,7 +197,7 @@ import Testing
             }
         }
         var flood: [OSCMessage] = []
-        while flood.last != OSCMessage("/fanous/cue/current", [.float32(300)]), let packet = client.receive(timeout: 10) {
+        while flood.last != OSCMessage("/fanous/cue/current", [.float32(300)]), let packet = client.receive(timeout: Client.wait) {
             flood += Client.flatten(packet).filter { $0.address == "/fanous/cue/current" }
         }
         await writer.value
@@ -203,7 +212,7 @@ import Testing
         client.send(OSCMessage("/fanous/unsubscribe"), to: port)
         client.send(OSCMessage("/fanous/ping"), to: port)  // requests are handled in order: the pong means unsubscribed
         var pong = false
-        while !pong, let packet = client.receive(timeout: 5) { pong = Client.flatten(packet).contains(OSCMessage("/fanous/pong")) }
+        while !pong, let packet = client.receive(timeout: Client.wait) { pong = Client.flatten(packet).contains(OSCMessage("/fanous/pong")) }
         #expect(pong)
         box.state.withLock { $0["/fanous/cue/count"] = [.int32(5)] }
         #expect(client.receive(timeout: 0.3) == nil)
