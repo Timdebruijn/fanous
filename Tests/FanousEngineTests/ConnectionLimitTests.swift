@@ -450,7 +450,7 @@ import Testing
     /// of the next message while the server is busy, and sends the rest once answered, stays. Before, the stall clock
     /// was the arrival of the bytes, and the first status tick after a 4 s stall closed the session at a 2 s limit.
     /// The 4 s pass on the server's virtual clock inside the thumbnail provider, so no real time and no starved test thread
-    /// decides it. Then the status ticks run over a clock that stands 4 s on, and the session must still be there after several of them.
+    /// decides it. Then the status ticks run over a clock that stands 4 s on, and the session, holding half a message throughout, must still be there after several of them.
     @Test(.timeLimit(.minutes(1))) func timeTheCITPServerIsBusyIsNotTheConsolesSilence() async throws {
         let clock = VirtualClock()
         let (server, port) = try await Self.citp(stallLimit: 2, thumbnail: { name in
@@ -469,20 +469,19 @@ import Testing
         let answered = try await offPool { () -> Bool in
             let end = Date().addingTimeInterval(30)
             while Date() < end {
-                if console.received.withLock({ $0.contains { $0.count > 26 && Array($0[22..<26]) == eThn } }) {
-                    console.send(Array(next.dropFirst(10)))
-                    return true
-                }
+                if console.received.withLock({ $0.contains { $0.count > 26 && Array($0[22..<26]) == eThn } }) { return true }
                 Thread.sleep(forTimeInterval: 0.01)
             }
             return false
         }
         #expect(answered, "the thumbnail came")
+        // the first status tick after the jump judges nothing (the clock moved 4 s), the next ones do: several ticks in which a
+        // session whose half message dates from before the 4 s would be closed. It only misses what comes later; a slow Mac
+        // cannot fail it, the clock being the test's own
+        try await Task.sleep(for: .milliseconds(1200))
+        console.send(Array(next.dropFirst(10)))
         let eLIn = Array("ELIn".utf8)
         #expect(await waitUntil(Self.wait) { console.received.withLock { $0.contains { $0.count > 26 && Array($0[22..<26]) == eLIn } } }, "the rest was read")
-        // the first status tick after the jump judges nothing (the clock moved 4 s), the next ones do: a window of several ticks
-        // in which a session held for the 4 s would be closed. It only misses what comes later; a slow Mac cannot fail it
-        try await Task.sleep(for: .milliseconds(1200))
         #expect(server.status.withLock { $0.clients.count } == 1)
     }
 
