@@ -473,6 +473,31 @@ public final class RenderLayer: @unchecked Sendable {
     public var currentFrame: Int { shownFrame.load(ordering: .relaxed) }
     /// Compositor thread: writes `currentFrame` every tick.
     let shownFrame = Atomic<Int>(0)
+    /// B334: where this layer's movie was when the engine stopped in show mode (`LayerResume.packed`, 0 = none). Set at a
+    /// start that resumes show mode, taken by the compositor's hand-off at the first file the layer loads (it plays on
+    /// from there when it is that file, not on a timecode or sync clock), read by the feed while still pending.
+    let resume = Atomic<UInt64>(0)
+}
+
+/// B334: a playback position kept across a restart: the file by its number and length, and the frame shown. One word,
+/// so the compositor takes it without a lock: the key's 16 bits, the length and the frame in 24 bits each.
+public struct LayerResume: Equatable, Sendable {
+    public var key: MediaKey
+    public var frames: Int
+    public var frame: Int
+
+    /// nil for no file, a length beyond 24 bits (77 hours at 60 fps) or a frame outside the file.
+    public init?(key: MediaKey, frames: Int, frame: Int) {
+        guard !key.isNone, (1...255).contains(key.folder), (1...255).contains(key.file), frames > 1, frames < 1 << 24, (0..<frames).contains(frame) else { return nil }
+        (self.key, self.frames, self.frame) = (key, frames, frame)
+    }
+
+    init?(packed: UInt64) {
+        self.init(key: MediaKey(packed: UInt32(packed >> 48)), frames: Int(packed >> 24 & 0xFF_FFFF), frame: Int(packed & 0xFF_FFFF))
+    }
+
+    var packed: UInt64 { UInt64(key.packed) << 48 | UInt64(frames) << 24 | UInt64(frame) }
+    var entry: [String: Int] { ["folder": key.folder, "file": key.file, "frames": frames, "frame": frame] }
 }
 
 /// Media as a scene addresses it: (folder, file) → a file or a live input.

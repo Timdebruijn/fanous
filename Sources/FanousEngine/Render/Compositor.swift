@@ -751,6 +751,9 @@ public final class Compositor: @unchecked Sendable {
         } ?? nil
         if let taken {
             if let replaced = layer.staged { retire(replaced, from: layer, at: target) }
+            // B334: a position saved before a restart in show mode waits for the layer's first hand-off only, whatever it
+            // brings (no file, a missing one, another one): one atomic exchange, then never again
+            let resume = LayerResume(packed: layer.resume.exchange(0, ordering: .acquiring))
             if let incoming = taken.playback {
                 // start where the swap tick's `prepare` will put the clock and let the decoder fill the ring before the swap:
                 // the in point (the out point in a reverse mode), a slave's master position and direction, the chased
@@ -767,6 +770,12 @@ public final class Compositor: @unchecked Sendable {
                     incoming.following = true  // the master's direction and end: a swap tick without a master resets them
                 } else if p.playMode == .timecode, let chased = chasePosition(incoming, layer: layer.index, inFrame: inFrame, outFrame: outFrame, at: target) {
                     incoming.clock.position = chased
+                }
+                // that first file plays on where it was when it is the saved file and runs on its own clock: not in Timecode
+                // mode, not following a sync master already heard here
+                if let resume, resume.key == incoming.key,
+                    resume.frames == incoming.frameCount, incoming.live == nil, !incoming.following, p.playMode != .timecode {
+                    incoming.clock.resume(at: resume.frame, mode: p.playMode, inFrame: inFrame, outFrame: outFrame, frameCount: incoming.frameCount)
                 }
                 let ranged = !incoming.following && p.playMode != .timecode && (p.playMode == .loopForward || p.playMode == .loopReverse || p.playMode == .bounce) && outFrame > inFrame
                 incoming.decoder?.request(frame: incoming.clock.frame(lo: 0, hi: last), direction: direction, loop: ranged ? inFrame...outFrame : nil, bounce: p.playMode == .bounce)

@@ -347,4 +347,26 @@ import Testing
         wrap.position = 99.6  // a slave's wrap within the file, a loop's last 11/24 frame
         #expect(wrap.frame(lo: 0, hi: 99) == 0)
     }
+
+    /// B334: a resume after a restart shows the saved frame first and plays on from it; it stays within the range, and a
+    /// once mode at its end has finished, as it had (a once-then-black one stays black instead of flashing its last frame).
+    @Test func aResumeShowsTheSavedFrameAndPlaysOn() {
+        func resumed(_ frame: Int, mode: PlayMode, inFrame: Int = 0, outFrame: Int = 99) -> LayerClock {
+            var clock = LayerClock()
+            clock.retrigger(mode: mode, inFrame: inFrame, outFrame: outFrame, frameCount: 100)
+            clock.resume(at: frame, mode: mode, inFrame: inFrame, outFrame: outFrame, frameCount: 100)
+            return clock
+        }
+        var loop = resumed(40, mode: .loopForward)
+        #expect(loop.advance(dt: 1.0 / 25, fps: 25, speed: 100, mode: .loopForward, inFrame: 0, outFrame: 99, frameCount: 100) == 40)
+        #expect(loop.advance(dt: 1.0 / 25, fps: 25, speed: 100, mode: .loopForward, inFrame: 0, outFrame: 99, frameCount: 100) == 41)
+        #expect(resumed(80, mode: .loopForward, outFrame: 50).position == 50 && resumed(3, mode: .loopForward, inFrame: 10).position == 10)
+        var paused = resumed(40, mode: .loopForward)
+        for _ in 0..<3 { #expect(paused.advance(dt: 1.0 / 25, fps: 25, speed: 0, mode: .loopForward, inFrame: 0, outFrame: 99, frameCount: 100) == 40) }
+        var black = resumed(99, mode: .onceBlack)
+        #expect(black.finished && black.advance(dt: 1.0 / 25, fps: 25, speed: 100, mode: .onceBlack, inFrame: 0, outFrame: 99, frameCount: 100) == nil)
+        var hold = resumed(99, mode: .onceHold)
+        #expect(hold.finished && hold.advance(dt: 1.0 / 25, fps: 25, speed: 100, mode: .onceHold, inFrame: 0, outFrame: 99, frameCount: 100) == 99)
+        #expect(resumed(0, mode: .onceBlackReverse).finished && !resumed(98, mode: .onceBlack).finished && !resumed(99, mode: .loopForward).finished)
+    }
 }

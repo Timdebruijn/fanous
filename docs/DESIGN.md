@@ -5355,10 +5355,14 @@ grandMA3 onPC, Eos Nomad and MagicQ during Phase 7.
   re-plug; previous modes persisted in `display-modes.json` and restored on
   the next start after a crash outside show mode; unavailable modes are a non-blocking `warn` readiness item).
   **Show mode survives a crash (as built 2026-10-26):** `show-state.json`
-  (`{on, since, written, restart?, cue?, cueNumber?, held?}`; files with the earlier `boot` key still load) is written
+  (`{on, since, written, restart?, cue?, cueNumber?, held?, values?, positions?}`; files with the earlier `boot` key still load) is written
   on entering (inside the controller's state lock, refreshed every 30 s, and on the feed queue when the
   cue list's state changes, only the newest of a burst: `cue` and `cueNumber` the current cue, `held` the values the
-  cues hold by owning cue id, `"Layer 1/intensity"` → raw, a running fade at its target, B284) and
+  cues hold by owning cue id, `"Layer 1/intensity"` → raw, a running fade at its target, B284; and, sampled once a
+  second on the feed queue while show mode is on and once at its enter (the values through
+  `DMXStore.internalValues()`, which copies only resolvers holding one), written only when changed, `values` the UI, OSC and MIDI values by source and
+  `positions` each layer's movie by layer number as `{folder, file, frames, frame}`, B334; both optional: an older build
+  ignores them and this one restores nothing from a file without them) and
   removed on leaving. `Engine.stop` leaves show mode, so SIGTERM (launchd stop,
   Stop Engine, Stop Engine and Quit, logout, bootout) clears it; once the stop
   has begun, entering is refused. Engine › Restart Engine (and the shell's
@@ -5369,7 +5373,8 @@ grandMA3 onPC, Eos Nomad and MagicQ during Phase 7.
   At start the file resumes show mode when its last write is less than 2 h
   old, whether the engine died or the Mac (B186: a crash nobody restarted no
   longer resumes days later; a write time in the future is stale too);
-  otherwise "stale show state ignored" and it is removed. Resuming pauses ingest before
+  otherwise "stale show state ignored" and it is removed, as is a file that does not decode ("unreadable show state
+  ignored"). Resuming pauses ingest before
   it starts and re-enters show mode before the outputs and display modes come
   up, with every normal side effect and without the readiness refusal; readiness
   runs at the first display sync. The log says "show mode resumed after an
@@ -5381,8 +5386,16 @@ grandMA3 onPC, Eos Nomad and MagicQ during Phase 7.
   nearest cue numbered before `cueNumber` (B284, "cue position resumed"), applied in one step with
   the list so only the resumed state is reported; no fade, no follow, timecode unarmed until its
   next frame. A field or a `held` entry that does not decode is left out; show mode still resumes. `Engine.stop` stops the cue runner
-  and drains the feed queue before the show state is kept. Playback positions and values a console
-  or the UI set are not restored (B334). The first
+  and drains the feed queue before the show state is kept. B334: after the resumed cue values (the
+  runner's queue flushed first, so a value that had replaced a cue value in the one internal slot replaces it again)
+  `values` go back into their resolver slots stamped with a time taken before the receivers start, so under ltp every
+  console value of the new run is later and wins where the console sends other than the default, whichever lands
+  first; the UI/MIDI expiry counts from the start; a layer's Control (momentary actions) is left out. `positions` go to
+  `RenderLayer.resume` (one atomic word) before any layer can load: the layer's first hand-off takes it, whatever it
+  brings, and when it brings that file with that length, not in Timecode mode and not following a sync master already
+  heard, starts the clock there (a once mode at its end stays finished); 15 s after the start (150 feed ticks) every
+  position still waiting is dropped, so a clip cued later starts at its in point and the sample no longer carries it. The restored state is the last sample, up to 1 s before the stop; the downtime is not
+  made up. Values a console set return with its next packet; acknowledgements and logins are not kept. The first
   display sync is then an apply, not a restore: displays already in their show
   mode are not switched and the ledger is kept for the restore on leaving (no
   flip-flop). The show lock lives in the project document; a lock change is

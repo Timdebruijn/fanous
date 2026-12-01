@@ -162,6 +162,8 @@ public final class Engine: @unchecked Sendable {
     private let stateServerBox = Mutex<StateServer?>(nil)
     private var stateServer: StateServer? { stateServerBox.withLock { $0 } }
     private var liveTimer: DispatchSourceTimer?
+    /// Feed queue: `publishLive` calls since the start, for the once-a-second sample and the resume wait (B334).
+    private var liveTicks = 0
     private var dmxTimer: DispatchSourceTimer?
     private(set) var autosave: DispatchWorkItem?
     /// The file `start` loaded the project from; nil before, so an engine that never started (a test) writes no
@@ -247,14 +249,7 @@ public final class Engine: @unchecked Sendable {
             ])
         // DESIGN.md §14: show mode left on by an unclean end or kept for Engine › Restart Engine resumes; decided
         // first so ingest never starts in a show.
-        var resumeShow: ShowModeState?
-        switch ShowModeState.decide(ShowModeState.load(from: AppPaths.showStateFile), now: Date().timeIntervalSince1970) {
-        case .resume(let state): resumeShow = state
-        case .stale:
-            logger.warning("stale show state ignored")
-            try? FileManager.default.removeItem(at: AppPaths.showStateFile)
-        case .none: break
-        }
+        let resumeShow = ShowModeState.atStart(from: AppPaths.showStateFile, now: Date().timeIntervalSince1970, logger: logger)
         showMode.persist(to: AppPaths.showStateFile)
         restartPendingFile = AppPaths.restartPendingFile
         let host = SystemInfo.hostName
@@ -303,6 +298,7 @@ public final class Engine: @unchecked Sendable {
         let policy = options.scene?.policy ?? loadedProject?["policy"]?.string.flatMap(SourcePolicy.init(rawValue:)) ?? .dmx
         let fixtures = ProjectDocument.fixtures(layerCount: layerCount, outputs: ProjectDocument.outputs(from: loadedProject ?? .null).map(\.id))
         lastFixtures = fixtures
+        let restoreStamp = DMXStore.now  // B334: before any console packet can arrive
         let dmx = DMXStore(patch: patch, fixtures: fixtures, logger: logger)
         if policy != .dmx { dmx.setPolicy(policy) }
         let universeSettings = checkedUniverseSettings(from: loadedProject ?? .null)
@@ -407,6 +403,10 @@ public final class Engine: @unchecked Sendable {
                 }
             }
             renderBox.withLock { $0 = service }
+            // B334: before any layer can load a file, so the first file each layer loads is the one that takes it
+            if let resumes = resumeShow?.resumes {
+                for layer in service.layers { if let resume = resumes[layer.index] { layer.resume.store(resume.packed, ordering: .releasing) } }
+            }
             // a microphone grant (Authorize, or System Settings) opens an LTC input that failed for it again (B137)
             service.captureCatalog.onPermissionsChange = { [weak self] before, now in
                 guard before.microphone != .authorized, now.microphone == .authorized else { return }
@@ -505,6 +505,17 @@ public final class Engine: @unchecked Sendable {
                 logger.warning("cue position not resumed: the cue is no longer in the cue list", metadata: ["stored": "\(stored)", "values": "\(values)"])
             }
         }
+        if let resumeShow {
+            // B334: the UI, OSC and MIDI values, queued after the resumed cue values; the enter below writes them and the
+            // stored positions, until the sample at the enter replaces them
+            let values = resumeShow.controllerValues
+            cues.flush()
+            dmx.restore(values, stamp: restoreStamp)
+            showMode.setRestore(values: resumeShow.values ?? [:], positions: resumeShow.positions ?? [:])
+            logger.warning(
+                "values and playback positions resumed",
+                metadata: ["values": "\(values.values.reduce(0) { $0 + $1.count })", "positions": "\(resumeShow.resumes.count)"])
+        }
         timecodeClock.onFrame = { [weak self] timecode, _, running in self?.cues?.timecode(timecode, running: running) }
         ControlCommands.register(on: store, hooks: ControlCommands.Hooks(set: { dmx.setUI($0, $1, raw: $2) }, release: { dmx.releaseUI($0) }, keep: { dmx.keepUI($0) }))
         ShowCommands.register(
@@ -536,6 +547,7 @@ public final class Engine: @unchecked Sendable {
             self.library?.paused = on  // and the library's cache writes (B328, B325)
             if on { self.versionsQueue.async { versions.saveAutomatic(store.project, reason: .showMode) } }  // B23
             if on { self.startReadinessTimer() } else { self.stopReadinessTimer() }
+            if on { self.feedQueue.async { [weak self] in self?.sampleRestoreState() } }  // B334: the values of now, not of the last show
             if on { self.endLeases() }  // a lease never outlives show mode or show lock (§9.10 item 4)
             if !on {
                 self.showResumed.withLock { $0 = nil }
@@ -2124,12 +2136,52 @@ public final class Engine: @unchecked Sendable {
         ]
     }
 
+    /// B334, on the feed queue once a second while show mode is on and once at its enter, never on the DMX queue or a
+    /// render thread: the UI, OSC and MIDI values and each layer's playback position for the show-state file, written only
+    /// when they changed. A crash loses at most the last second.
+    private func sampleRestoreState() {
+        dispatchPrecondition(condition: .onQueue(feedQueue))
+        guard let dmx, showMode.isOn else { return }
+        showMode.setRestore(values: ShowModeState.encode(values: dmx.internalValues()), positions: Self.positions(of: projectLayers))
+    }
+
+    /// B334: a position saved before the restart still waits for its layer's first hand-off; or the movie on air, by the
+    /// number and length the loader handed over and the frame the compositor showed last. ponytail: in the few ticks
+    /// before a new file's swap that pairs it with the old file's frame; a crash in the second after resumes the new file
+    /// there. A key on `shownFrame` if that ever matters.
+    static func positions(of layers: some Sequence<RenderLayer>) -> [String: [String: Int]] {
+        var positions: [String: [String: Int]] = [:]
+        for layer in layers {
+            let status = layer.mediaStatus.withLock { $0 }
+            let resume = LayerResume(packed: layer.resume.load(ordering: .acquiring))
+                ?? (status.kind == "movie" ? LayerResume(key: MediaKey(folder: status.folder, file: status.file), frames: status.frames, frame: layer.currentFrame) : nil)
+            positions["\(layer.index + 1)"] = resume?.entry
+        }
+        return positions
+    }
+
+    /// B334: how long a saved position waits for its layer's first hand-off, in `publishLive` ticks (10 Hz): Art-Net's
+    /// 4 s resend and the file's open with margin. After it a file cued later starts at its in point, and the position
+    /// leaves the file at the next sample.
+    static let resumeWaitTicks = 150
+
+    /// Drops every position still waiting (`resumeWaitTicks` after the start).
+    static func dropPendingResumes(_ layers: some Sequence<RenderLayer>) {
+        for layer in layers { layer.resume.store(0, ordering: .releasing) }
+    }
+
     /// `force`: also while no client is connected (`StateStore.refreshLive`, B377).
     private func publishLive(force: Bool = false) {
         guard let dmx, let store, let auth, let ingest, let library else { return }
         // before the client check: a headless show driven by a console records its Syphon numbers too (B69)
         for catalog in liveCatalogs {
             Self.recordLiveNumbers(catalog, into: store, applied: liveInProject.withLock { $0[catalog.kind] } ?? [:])
+        }
+        // the timer's ticks only: a welcome's forced publish (B377) is not one
+        if !force {
+            liveTicks += 1
+            if liveTicks == Self.resumeWaitTicks { Self.dropPendingResumes(render?.layers ?? []) }
+            if liveTicks % 10 == 0 { sampleRestoreState() }
         }
         // nobody to tell; a client that connects first refreshes it for its welcome (`StateStore.refreshLive`)
         guard force || store.clientCount > 0 else { return }

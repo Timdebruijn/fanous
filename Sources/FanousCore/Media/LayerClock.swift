@@ -56,6 +56,18 @@ public struct LayerClock: Sendable, Equatable {
         triggered = true
     }
 
+    /// Back at `frame` after an engine restart (B334), right after `retrigger`, so the first `advance` shows it: kept
+    /// within the range, and a once mode at its end frame has finished, as it had (a once-then-black one stays black).
+    public mutating func resume(at frame: Int, mode: PlayMode, inFrame: Int, outFrame: Int, frameCount: Int) {
+        let (lo, hi) = Self.range(inFrame, outFrame, frameCount)
+        position = min(hi, max(lo, Double(frame)))
+        switch mode {
+        case .onceHold, .onceBlack: finished = position >= hi
+        case .onceHoldReverse, .onceBlackReverse: finished = position <= lo
+        default: break
+        }
+    }
+
     /// Advances by `dt` seconds and returns the frame to show; nil means black
     /// (a once-then-black mode that has finished, or an empty file).
     public mutating func advance(

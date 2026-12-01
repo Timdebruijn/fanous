@@ -2276,6 +2276,207 @@ struct ShowControlTests {
         #expect(ShowModeState.decide(stale, now: kept.written) == .stale, "a stale file resumes nothing, cue included")
     }
 
+    /// One Art-Net packet on universe 0 at `now`: the given layers' Intensity (Layer n at address (n − 1) × 64 + 1, 16
+    /// bit), every other channel 0.
+    private func console(_ store: DMXStore, intensity: [Int: UInt16], at now: Double) {
+        var data = [UInt8](repeating: 0, count: 512)
+        for (layer, raw) in intensity { (data[(layer - 1) * 64], data[(layer - 1) * 64 + 1]) = (UInt8(raw >> 8), UInt8(raw & 0xFF)) }
+        store.queue.sync { store.receive(artnet: ArtDmx(portAddress: 0, data: data), from: "desk", at: now) }
+    }
+
+    private func intensity(_ store: DMXStore, _ layer: Int, at now: Double = 0) -> (raw: UInt16, source: String)? {
+        (now == 0 ? store.snapshot() : store.snapshot(at: now)).fixtures["Layer \(layer)"]?.first { $0.key == "intensity" }.map { ($0.raw, $0.source) }
+    }
+
+    /// B334: the values the UI, OSC and MIDI set ride in the state file and come back at a resume in the place a live one
+    /// has: under ltp a console value of the new run wins wherever the console moved off the default, whether its packet
+    /// lands before or after the restore, and the restored value holds where it did not; under htp the higher wins; UI
+    /// and MIDI values count their 10 minutes from the restore. The cue's own value and a layer's Control (an action
+    /// that would run again) are not among them. Fails on the old code: no `values` in the file, no `restore`.
+    @Test(arguments: [SourcePolicy.ltp, .htp])
+    func controllerValuesSurviveARestartAndResolveAsBefore(policy: SourcePolicy) throws {
+        let before = DMXStore(patch: .standard(layers: 4, outputs: 1), logger: testLogger)
+        before.setPolicy(policy)
+        before.setCue([CueValue(fixture: .layer(4), parameter: .layer(.intensity), raw: 1000)], changed: [CueValue(fixture: .layer(4), parameter: .layer(.intensity), raw: 1000)])
+        before.queue.sync {
+            before.applyUI(.layer(1), .layer(.intensity), raw: 60000, at: 100)
+            before.apply(.setParameter(.layer(2), .layer(.intensity), raw: 20000))
+            before.applyUI(.layer(3), .layer(.intensity), raw: 40000, at: 100, source: .midi)
+            before.apply(.setParameter(.layer(1), .layer(.control), raw: 8))  // Retrigger
+        }
+        let values = ShowModeState.encode(values: before.internalValues())
+        #expect(values == ["ui": ["Layer 1/intensity": 60000], "osc": ["Layer 2/intensity": 20000, "Layer 1/control": 8], "midi": ["Layer 3/intensity": 40000]])
+
+        // enter, then a kill -9: nothing more runs
+        let url = try tempDir("fanous-b334").appending(path: "show-state.json")
+        let crashed = showMode(persistingTo: url)
+        crashed.setRestore(values: values, positions: [:])
+        crashed.enter()
+        defer { crashed.leave() }  // releases this test's assertions; the file was read before
+        let state = try #require(ShowModeState.atStart(from: url, now: Date().timeIntervalSince1970, logger: testLogger))
+        let restored = state.controllerValues
+        #expect(restored[.osc]?.contains { $0.parameter == .layer(.control) } == false, "a layer's Control is not restored")
+
+        for packetFirst in [false, true] {
+            let after = DMXStore(patch: .standard(layers: 4, outputs: 1), logger: testLogger)
+            after.setPolicy(policy)
+            let stamp = 1000.0  // taken at the start, before any packet
+            let look: [Int: UInt16] = [1: 51400, 2: 51400, 3: 51400]
+            if packetFirst {
+                // the console's first packet of the new run lands before the restore: its look still counts as later
+                console(after, intensity: look, at: 1001)
+                after.queue.sync { after.restore(restored, stamp: stamp, at: 1002) }
+            } else {
+                after.queue.sync { after.restore(restored, stamp: stamp, at: 1002) }
+                // a console at 0 everywhere: Intensity stays at its default (0), so nothing there moved
+                console(after, intensity: [:], at: 1003)
+                for (layer, raw, source) in [(1, 60000 as UInt16, "ui"), (2, 20000, "osc"), (3, 40000, "midi")] {
+                    #expect(intensity(after, layer)! == (raw, source), "\(policy): Layer \(layer)")
+                }
+                #expect(after.snapshot(at: 1002).uiExpiresIn["Layer 1"] == 600, "the UI value's 10 minutes count from the restore")
+                console(after, intensity: look, at: 1004)  // the console brings Intensity up
+            }
+            switch policy {
+            case .ltp:
+                for layer in 1...3 { #expect(intensity(after, layer)! == (51400, "dmx"), "ltp: the console moved after the restart: Layer \(layer), packet first \(packetFirst)") }
+            default:
+                #expect(intensity(after, 1)! == (60000, "ui"), "htp: the restored UI value is higher")
+                #expect(intensity(after, 2)! == (51400, "dmx") && intensity(after, 3)! == (51400, "dmx"), "htp: the console is higher")
+            }
+        }
+    }
+
+    /// B334: values and positions are written only in show mode (set while off: no file; entering writes them, a change
+    /// writes at once, the same again writes nothing), kept for a restart, gone with show mode; a stale file resumes none.
+    @Test func controllerValuesAndPositionsRideOnlyInShowMode() throws {
+        let url = try tempDir("fanous-b334").appending(path: "show-state.json")
+        let show = showMode(persistingTo: url)
+        let values: [String: [String: UInt16]] = ["ui": ["Master/intensity": 30000]]
+        let positions: [String: [String: Int]] = ["2": ["folder": 1, "file": 3, "frames": 250, "frame": 120]]
+        show.setRestore(values: values, positions: positions)
+        #expect(!FileManager.default.fileExists(atPath: url.path), "off: no file")
+        show.enter()
+        let entered = try #require(ShowModeState.load(from: url))
+        #expect(entered.values == values && entered.positions == positions)
+        #expect(entered.resumes == [1: LayerResume(key: MediaKey(folder: 1, file: 3), frames: 250, frame: 120)!])
+        #expect(entered.controllerValues == [.ui: [CueValue(fixture: .master, parameter: .master(.intensity), raw: 30000)]])
+        let moved: [String: [String: Int]] = ["2": ["folder": 1, "file": 3, "frames": 250, "frame": 145]]
+        show.setRestore(values: values, positions: moved)
+        #expect(ShowModeState.load(from: url)?.positions == moved, "a change is written at once")
+        try FileManager.default.removeItem(at: url)
+        show.setRestore(values: values, positions: moved)
+        #expect(!FileManager.default.fileExists(atPath: url.path), "the same again writes nothing")
+        show.setRestore(values: [:], positions: [:])
+        let cleared = try #require(ShowModeState.load(from: url))
+        #expect(cleared.values == nil && cleared.positions == nil, "released values and a stopped layer leave the file")
+        show.setRestore(values: values, positions: moved)
+        show.stop(keepingState: true)
+        let kept = try #require(ShowModeState.load(from: url))
+        #expect(kept.restart == true && kept.values == values && kept.positions == moved)
+        var stale = kept
+        stale.written -= ShowModeState.maxAge + 1
+        #expect(ShowModeState.decide(stale, now: kept.written) == .stale, "a stale file resumes nothing, values and positions included")
+
+        let left = showMode(persistingTo: url)
+        left.setRestore(values: values, positions: moved)
+        left.enter()
+        left.leave()
+        #expect(!FileManager.default.fileExists(atPath: url.path), "leaving show mode removes them with it")
+    }
+
+    /// B334: at start a file cut off by a crash mid-write, or of the first format, is logged and removed and the engine
+    /// starts normally; a stale one is logged and removed too. A file of an older build (no values, no positions)
+    /// resumes show mode with nothing more; one of a newer build (a key this one does not know) resumes too. A bad entry
+    /// loses only itself.
+    @Test func showStateAtStart() throws {
+        let url = try tempDir("fanous-b334").appending(path: "show-state.json")
+        let lines = HTTPSServerLogTests.Lines()
+        let logger = Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) }
+        let now = Date().timeIntervalSince1970
+        let full = #"{"on":true,"since":1,"written":\#(now),"values":{"ui":{"Layer 1/intensity":7}}}"#
+        for (json, line) in [(String(full.prefix(full.count / 2)), "unreadable show state ignored"), (#"{"on":true,"since":0}"#, "unreadable show state ignored"),
+                             (#"{"on":true,"since":1,"written":\#(now - ShowModeState.maxAge - 1)}"#, "stale show state ignored")] {
+            lines.all.withLock { $0 = [] }
+            try Data(json.utf8).write(to: url)
+            #expect(ShowModeState.atStart(from: url, now: now, logger: logger) == nil, "\(json)")
+            #expect(lines.all.withLock { $0 } == [line], "\(json)")
+            #expect(!FileManager.default.fileExists(atPath: url.path), "\(json)")
+        }
+        lines.all.withLock { $0 = [] }
+        #expect(ShowModeState.atStart(from: url, now: now, logger: logger) == nil && lines.all.withLock { $0 }.isEmpty, "no file: a normal start, no line")
+        // a file that cannot be read (here its permissions; a disk error alike) is logged and left, not removed
+        try Data(full.utf8).write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+        #expect(ShowModeState.atStart(from: url, now: now, logger: logger) == nil)
+        #expect(lines.all.withLock { $0 }.first?.hasPrefix("show state not read") == true, "\(lines.all.withLock { $0 })")
+        #expect(FileManager.default.fileExists(atPath: url.path), "an unreadable file is left")
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+        try FileManager.default.removeItem(at: url)
+
+        try Data(#"{"on":true,"since":1,"written":\#(now)}"#.utf8).write(to: url)
+        let older = try #require(ShowModeState.atStart(from: url, now: now, logger: logger))
+        #expect(older.controllerValues.isEmpty && older.resumes.isEmpty)
+        try Data(#"{"on":true,"since":1,"written":\#(now),"future":{"x":1},"values":{"ui":{"Layer 1/intensity":7}}}"#.utf8).write(to: url)
+        let newer = try #require(ShowModeState.atStart(from: url, now: now, logger: logger))
+        #expect(newer.controllerValues == [.ui: [CueValue(fixture: .layer(1), parameter: .layer(.intensity), raw: 7)]])
+
+        let values = #""values":{"ui":{"Layer 1/intensity":7,"Layer 2/intensity":70000,"Layer 1/nope":1,"Layer 1/control":8,"Timecode/control":64},"cue":{"Layer 3/intensity":5},"dmx":{"Layer 3/intensity":5},"osc":"x"}"#
+        let positions = #""positions":{"1":{"folder":1,"file":2,"frames":100,"frame":40},"2":{"folder":1,"file":2,"frames":100},"3":{"folder":1,"file":2,"frames":100,"frame":100},"0":{"folder":1,"file":2,"frames":100,"frame":1},"x":{"folder":1,"file":2,"frames":100,"frame":1},"4":"x"}"#
+        try Data(#"{"on":true,"since":1,"written":\#(now),\#(values),\#(positions)}"#.utf8).write(to: url)
+        let bad = try #require(ShowModeState.atStart(from: url, now: now, logger: logger))
+        #expect(bad.controllerValues == [.ui: [CueValue(fixture: .layer(1), parameter: .layer(.intensity), raw: 7)]])
+        #expect(bad.resumes == [0: LayerResume(key: MediaKey(folder: 1, file: 2), frames: 100, frame: 40)!])
+    }
+
+    /// B334: what the once-a-second sample writes as positions: a position saved before the restart while it still waits
+    /// for its layer's first hand-off, else the movie on air (a still or nothing: no position). Once the wait is over
+    /// (`dropPendingResumes`) it is no longer written back: the file the sample writes has no position for that layer.
+    @Test func theSampleCarriesAPendingPositionOnlyUntilItIsDropped() throws {
+        let (waiting, playing, still) = (RenderLayer(index: 0), RenderLayer(index: 1), RenderLayer(index: 2))
+        let saved = LayerResume(key: MediaKey(folder: 1, file: 3), frames: 250, frame: 120)!
+        waiting.resume.store(saved.packed, ordering: .relaxed)  // the desk chose nothing on Layer 1 yet
+        playing.mediaStatus.withLock { $0.kind = "movie"; $0.folder = 2; $0.file = 4; $0.frames = 500 }
+        playing.shownFrame.store(77, ordering: .relaxed)
+        still.mediaStatus.withLock { $0.kind = "still"; $0.folder = 2; $0.file = 5; $0.frames = 1 }
+        let layers = [waiting, playing, still]
+        let url = try tempDir("fanous-b334").appending(path: "show-state.json")
+        let show = showMode(persistingTo: url)
+        show.enter()
+        defer { show.leave() }
+        show.setRestore(values: [:], positions: Engine.positions(of: layers))
+        #expect(ShowModeState.load(from: url)?.positions == ["1": saved.entry, "2": ["folder": 2, "file": 4, "frames": 500, "frame": 77]])
+        Engine.dropPendingResumes(layers)
+        #expect(waiting.resume.load(ordering: .relaxed) == 0 && playing.resume.load(ordering: .relaxed) == 0)
+        show.setRestore(values: [:], positions: Engine.positions(of: layers))
+        #expect(ShowModeState.load(from: url)?.positions == ["2": ["folder": 2, "file": 4, "frames": 500, "frame": 77]], "the dropped position is not written back")
+    }
+
+    /// B334: a failed write logs once when it starts failing and once when it works again, not at every write.
+    @Test func aFailingStateWriteLogsOnceAndItsRecoveryOnce() throws {
+        let directory = try tempDir("fanous-b334")
+        let lines = HTTPSServerLogTests.Lines()
+        let show = ShowModeController(logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
+        show.persist(to: directory.appending(path: "gone/show-state.json"))  // a folder that does not exist: every write fails
+        show.enter()
+        defer { show.leave() }
+        for frame in 1...5 { show.setRestore(values: [:], positions: ["1": ["folder": 1, "file": 1, "frames": 10, "frame": frame]]) }
+        let failing = lines.all.withLock { $0 }.filter { $0.contains("show mode state") }
+        #expect(failing.count == 1 && failing[0].hasPrefix("show mode state not saved"), "\(failing)")
+        try FileManager.default.createDirectory(at: directory.appending(path: "gone"), withIntermediateDirectories: true)
+        for frame in 6...8 { show.setRestore(values: [:], positions: ["1": ["folder": 1, "file": 1, "frames": 10, "frame": frame]]) }
+        #expect(lines.all.withLock { $0 }.filter { $0.contains("show mode state") }.dropFirst() == ["show mode state saved again"])
+    }
+
+    /// B334: the position travels to the compositor in one word.
+    @Test func layerResumePacksIntoOneWord() {
+        for resume in [LayerResume(key: MediaKey(folder: 255, file: 255), frames: (1 << 24) - 1, frame: (1 << 24) - 2)!, LayerResume(key: MediaKey(folder: 1, file: 1), frames: 2, frame: 0)!] {
+            #expect(LayerResume(packed: resume.packed) == resume)
+        }
+        #expect(LayerResume(packed: 0) == nil)
+        #expect(LayerResume(key: MediaKey(folder: 1, file: 0), frames: 10, frame: 1) == nil && LayerResume(key: MediaKey(folder: 1, file: 1), frames: 1, frame: 0) == nil)
+        #expect(LayerResume(key: MediaKey(folder: 1, file: 1), frames: 1 << 24, frame: 0) == nil && LayerResume(key: MediaKey(folder: 300, file: 1), frames: 10, frame: 0) == nil)
+    }
+
     /// B284: a hand edit loses only itself, never the resume: a bad `cue` is no current cue, a bad `held` is no held
     /// values, and a bad entry in `held` (a raw beyond 0–65535 or not a number, a fixture or parameter that does not
     /// parse) is left out while the cue and the other values stay.

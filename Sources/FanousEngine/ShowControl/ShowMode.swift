@@ -9,9 +9,10 @@ import FanousCore
 import Logging
 import Synchronization
 
-/// Show mode on disk (`show-state.json`): written on enter (refreshed every 30 s, and when the current cue changes),
-/// removed on leave — and every clean stop leaves show mode. A file still there at start means the last run ended uncleanly (crash, kill -9, power
-/// loss) or was an Engine › Restart Engine: show mode resumes when the file is young enough (`maxAge`).
+/// Show mode on disk (`show-state.json`): written on enter (refreshed every 30 s, when the current cue changes, and
+/// when the UI, OSC and MIDI values or the playback positions changed, looked at once a second), removed on leave —
+/// and every clean stop leaves show mode. A file still there at start means the last run ended uncleanly (crash,
+/// kill -9, power loss) or was an Engine › Restart Engine: show mode resumes when the file is young enough (`maxAge`).
 public struct ShowModeState: Codable, Equatable, Sendable {
     public var on: Bool
     /// When show mode was entered (seconds since 1970); kept across a resume.
@@ -26,10 +27,15 @@ public struct ShowModeState: Codable, Equatable, Sendable {
     public var cue: UUID?
     public var cueNumber: Double?
     public var held: [String: [String: UInt16]]?
+    /// B334: the values the UI, OSC and MIDI set, by source (`ui`, `osc`, `midi`), `"Layer 1/intensity"` → raw, and the
+    /// playback positions, by layer number, `folder`, `file`, `frames` (the file's length) and `frame`. Sampled once a
+    /// second; absent in files of older builds, and ignored by them.
+    public var values: [String: [String: UInt16]]?
+    public var positions: [String: [String: Int]]?
 
     public init(
         on: Bool = true, since: Double, written: Double, restart: Bool? = nil, cue: UUID? = nil, cueNumber: Double? = nil,
-        held: [String: [String: UInt16]]? = nil
+        held: [String: [String: UInt16]]? = nil, values: [String: [String: UInt16]]? = nil, positions: [String: [String: Int]]? = nil
     ) {
         self.on = on
         self.since = since
@@ -38,6 +44,8 @@ public struct ShowModeState: Codable, Equatable, Sendable {
         self.cue = cue
         self.cueNumber = cueNumber
         self.held = held
+        self.values = values
+        self.positions = positions
     }
 
     private struct AnyKey: CodingKey {
@@ -48,7 +56,8 @@ public struct ShowModeState: Codable, Equatable, Sendable {
     }
 
     /// A hand edit that does not decode loses only itself, never the resume (B284): a bad `cue` or `cueNumber` is no
-    /// current cue, a bad entry in `held` (a raw beyond 0–65535, not a number) is left out and the rest stays.
+    /// current cue, a bad entry in `held`, `values` or `positions` (a raw beyond 0–65535, not a number) is left out and
+    /// the rest stays.
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         on = try c.decode(Bool.self, forKey: .on)
@@ -57,16 +66,22 @@ public struct ShowModeState: Codable, Equatable, Sendable {
         restart = try c.decodeIfPresent(Bool.self, forKey: .restart)
         cue = try? c.decodeIfPresent(UUID.self, forKey: .cue)
         cueNumber = (try? c.decodeIfPresent(Double.self, forKey: .cueNumber)).flatMap { $0.isFinite ? $0 : nil }
-        if let cues = try? c.nestedContainer(keyedBy: AnyKey.self, forKey: .held) {
-            var held: [String: [String: UInt16]] = [:]
-            for cue in cues.allKeys {
-                guard let values = try? cues.nestedContainer(keyedBy: AnyKey.self, forKey: cue) else { continue }
-                for key in values.allKeys {
-                    if let raw = try? values.decode(UInt16.self, forKey: key) { held[cue.stringValue, default: [:]][key.stringValue] = raw }
-                }
+        held = Self.entries(c, .held)
+        values = Self.entries(c, .values)
+        positions = Self.entries(c, .positions)
+    }
+
+    /// Two levels of names, each entry decoded on its own; nil when `key` is absent or not an object.
+    private static func entries<T: Decodable, K: CodingKey>(_ c: KeyedDecodingContainer<K>, _ key: K) -> [String: [String: T]]? {
+        guard let outer = try? c.nestedContainer(keyedBy: AnyKey.self, forKey: key) else { return nil }
+        var out: [String: [String: T]] = [:]
+        for name in outer.allKeys {
+            guard let inner = try? outer.nestedContainer(keyedBy: AnyKey.self, forKey: name) else { continue }
+            for entry in inner.allKeys {
+                if let value = try? inner.decode(T.self, forKey: entry) { out[name.stringValue, default: [:]][entry.stringValue] = value }
             }
-            self.held = held
         }
+        return out
     }
 
     /// `CueEngine.targets` as written.
@@ -89,6 +104,42 @@ public struct ShowModeState: Codable, Equatable, Sendable {
         return out
     }
 
+    /// B334: `DMXStore.internalValues()` as written: those of the UI, OSC and MIDI (the cues' are `held`).
+    static func encode(values internalValues: [(fixture: FixtureRef, values: [(parameter: ParameterID, raw: UInt16, source: ValueSource)])]) -> [String: [String: UInt16]] {
+        var out: [String: [String: UInt16]] = [:]
+        for (fixture, values) in internalValues {
+            for value in values where value.source != .cue { out[value.source.rawValue, default: [:]]["\(fixture)/\(value.parameter.key)"] = value.raw }
+        }
+        return out
+    }
+
+    /// `values` for `DMXStore.restore`; an entry that does not parse is left out, and so are the Control channels of a
+    /// layer (Retrigger, Resync audio, Clear error) and of the Timecode fixture (Stop, Run, Locate): their actions run
+    /// when a band is entered and would run again at the start.
+    public var controllerValues: [ValueSource: [CueValue]] {
+        var out: [ValueSource: [CueValue]] = [:]
+        for (name, values) in values ?? [:] {
+            guard let source = ValueSource(rawValue: name), source == .ui || source == .osc || source == .midi else { continue }
+            out[source] = values.compactMap { path, raw in
+                guard case .parameter(let fixture, let parameter) = MIDITarget("fixture:" + path, cue: nil), parameter != .layer(.control), parameter != .timecode(.control) else { return nil }
+                return CueValue(fixture: fixture, parameter: parameter, raw: raw)
+            }
+        }
+        return out
+    }
+
+    /// `positions` for the layers (`RenderLayer.resume`), by 0-based layer index; an entry that does not parse is left out.
+    public var resumes: [Int: LayerResume] {
+        var out: [Int: LayerResume] = [:]
+        for (layer, p) in positions ?? [:] {
+            guard let n = Int(layer), n >= 1, let folder = p["folder"], let file = p["file"], let frames = p["frames"], let frame = p["frame"],
+                let resume = LayerResume(key: MediaKey(folder: folder, file: file), frames: frames, frame: frame)
+            else { continue }
+            out[n - 1] = resume
+        }
+        return out
+    }
+
     /// A file this young still resumes the show (engine crash, restart, or the Mac went down mid-show); an older one is
     /// stale, so a crash nobody restarted does not resume show mode days later (B186).
     public static let maxAge: Double = 2 * 3600
@@ -107,6 +158,27 @@ public struct ShowModeState: Codable, Equatable, Sendable {
     public static func load(from url: URL) -> ShowModeState? {
         guard let data = try? Data(contentsOf: url), let state = try? JSONDecoder().decode(Self.self, from: data), state.on else { return nil }
         return state
+    }
+
+    /// `Engine.start`: the state to resume, or nil. A stale file, and one that was read but does not decode (cut off by a
+    /// crash or a power cut in the middle of a write, an old format), is logged and removed; one that cannot be read (a
+    /// disk error, its permissions) is logged and left. The engine starts normally in each case.
+    static func atStart(from url: URL, now: Double, logger: Logger) -> ShowModeState? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            logger.error("show state not read", metadata: ["error": "\(error)"])
+            return nil
+        }
+        switch decide(try? JSONDecoder().decode(Self.self, from: data), now: now) {
+        case .resume(let state): return state
+        case .stale: logger.warning("stale show state ignored")
+        case .none: logger.warning("unreadable show state ignored")
+        }
+        try? FileManager.default.removeItem(at: url)
+        return nil
     }
 
     /// The shell writes `restart-pending` right before Engine › Restart Engine; a stop that finds one under a minute old keeps
@@ -136,9 +208,14 @@ public final class ShowModeController: @unchecked Sendable {
         var cue: UUID?
         var cueNumber: Double?
         var held: [String: [String: UInt16]] = [:]
+        /// The UI, OSC and MIDI values and the playback positions (B334), as the cue state.
+        var values: [String: [String: UInt16]] = [:]
+        var positions: [String: [String: Int]] = [:]
     }
 
     private let logger: Logger
+    /// The last write (or removal) failed: logged once when it starts failing and once when it works again, not at every
+    /// write (B334: positions change every second while clips play). Written under `state`'s lock only.
     /// The file is written inside this lock, so it never lags `isOn` out of order.
     private let state: Mutex<State>
     /// B188: why the last state write failed; nil once one works (readiness item `home`).
@@ -213,6 +290,17 @@ public final class ShowModeController: @unchecked Sendable {
         }
     }
 
+    /// B334: the UI, OSC and MIDI values and the playback positions, as `setCue`: written at once while on when they
+    /// changed. The engine calls it on the feed queue once a second (and once at a resume, before entering).
+    public func setRestore(values: [String: [String: UInt16]], positions: [String: [String: Int]]) {
+        state.withLock { s in
+            guard s.values != values || s.positions != positions else { return }
+            s.values = values
+            s.positions = positions
+            if s.on { persist(s) }
+        }
+    }
+
     /// Refreshes the write time while on (readiness timer), so a show longer than `maxAge` still resumes after
     /// a crash or a power loss.
     public func touch() {
@@ -257,14 +345,19 @@ public final class ShowModeController: @unchecked Sendable {
         guard let stateURL = s.file else { return }
         do {
             if s.on || restart {
-                let value = ShowModeState(since: s.since, written: Date().timeIntervalSince1970, restart: restart ? true : nil, cue: s.cue, cueNumber: s.cueNumber, held: s.held.isEmpty ? nil : s.held)
+                let value = ShowModeState(since: s.since, written: Date().timeIntervalSince1970, restart: restart ? true : nil, cue: s.cue, cueNumber: s.cueNumber, held: s.held.isEmpty ? nil : s.held,
+                    values: s.values.isEmpty ? nil : s.values, positions: s.positions.isEmpty ? nil : s.positions)
                 try JSONEncoder().encode(value).write(to: stateURL, options: .atomic)
             } else if FileManager.default.fileExists(atPath: stateURL.path) {
                 try FileManager.default.removeItem(at: stateURL)
             }
-            writeFailure.withLock { $0 = nil }
+            let recovered = writeFailure.withLock { failure in
+                defer { failure = nil }
+                return failure != nil
+            }
+            if recovered { logger.warning("show mode state saved again") }
         } catch {
-            // logged when writing turns from working to failing, not at every retry (B188)
+            // logged when writing turns from working to failing, not at every retry (B188, B334)
             let first = writeFailure.withLock { failure in
                 defer { failure = error.clientText }
                 return failure == nil

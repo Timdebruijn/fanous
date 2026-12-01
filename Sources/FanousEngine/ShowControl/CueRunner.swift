@@ -53,6 +53,10 @@ public final class CueRunner: @unchecked Sendable {
         }
     }
 
+    /// Returns once what was queued before has run, so what that sent the DMX queue is queued there first (B334: the
+    /// resumed cue values before the restored UI, OSC and MIDI values).
+    public func flush() { queue.sync {} }
+
     /// GO, BACK and GOTO return false, and queue nothing, when they would fire nothing (B324): past the last cue, before
     /// the first, a number not in the list. That is known only while nothing waits on the cue queue (a list edit, another
     /// GO, a timecode frame): then they are queued and answer true, as before. The follow timer's ticks are not counted:
