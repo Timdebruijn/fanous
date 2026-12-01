@@ -17,6 +17,8 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Tests: the AVAssetReader frame reads of the ingest tests run off the cooperative pool (B157) (PR #583)
 - Engine: a timecode settings change applied during or after the engine stop no longer starts an LTC or MTC input that
   nothing stops (B360) (PR #577)
+- Engine: a HAP frame encoded larger than its track (HAP, HAP Alpha-only) is refused with the decoder error instead of
+  drawn sheared or cropped (B362) (PR #576)
 - Engine: each command buffer in flight has its own uniform set, so a headless or offscreen tick under GPU load no longer draws with a later tick's uniforms (B314) (PR #537)
 - Tests: the B405 test in `StaleFrameTests` marks the closures its tick thread calls `@Sendable`, which removes three compiler warnings on Swift 6.4 (PR #569)
 - Tests: the slow-reader and quiet-client checks of `ConnectionLimitTests` drive the HTTPS server's deadlines with a virtual clock (`HTTPSServer.uptime`, test-only) instead of real sleeps, so a starved runner can no longer make them fail (PR #565)
