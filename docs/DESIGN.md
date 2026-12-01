@@ -192,7 +192,12 @@ on every display link. Budgets are measured, not assumed (§13).
 - Shell: the Engine menu shows "Engine <version> running · service installed"
   (or the approval/not-installed state) when opened, and offers Start,
   Restart and Stop Engine (stop = `SMAppService.unregister`, since a KeepAlive
-  agent only stays down when its registration goes).
+  agent only stays down when its registration goes). At launch and on Start
+  Engine the app registers an installed service afresh (which restarts the
+  engine) only when `/healthz` did not answer within 10 s and `launchctl print`
+  shows no engine process (B282); an engine that runs without answering is left
+  running, and the menu and a dialog say "running (pid n) but not answering on
+  port 8443" (B183).
 - Bundle: `scripts/bundle.sh` signs with the hardened runtime and
   `scripts/entitlements.plist` (microphone for LTC, camera for capture
   devices), writes the microphone, camera and local-network usage strings and
