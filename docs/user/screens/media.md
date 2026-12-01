@@ -34,7 +34,7 @@ Below 900 px wide the panel and the files stack.
 | Part | Does |
 |---|---|
 | Root path | The library folder (hover for the whole path); change it under System › Machine › Library |
-| **Rescan** (circular arrow, operator) | Re-reads the disk half a second later. The library is watched, so a change in Finder shows up by itself; Rescan forces it, and reads the files listed as unreadable again (a permission fixed since, a network volume that was slow), except one the engine stopped on twice |
+| **Rescan** (circular arrow, operator) | Re-reads the disk half a second later. The library is watched, so a change in Finder shows up by itself; Rescan forces it, and reads the files listed as unreadable again (a permission fixed since, a network volume that was slow), except one the engine stopped on twice; in show mode the re-read waits until show mode is left |
 | **0 · Built-in and live inputs** | Folder 0, with its item count: see below |
 | Folder rows | Number, name without its number, a red **N invalid** badge when files in it have no valid number, and the file count. A folder without a valid number is dimmed and listed last |
 | **New folder** (programmer) | Opens the form: **Number** (the lowest free one filled in, 1–255), **Name** (placeholder "Intro"), **Cancel**, **Create**. Makes `NNN_name` on disk, and the root itself when it is missing. Disabled when every number is taken |
