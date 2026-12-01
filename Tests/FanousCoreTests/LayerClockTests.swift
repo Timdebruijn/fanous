@@ -174,6 +174,11 @@ import Testing
         #expect(advance(.loopForward) == 30)  // the trigger tick shows 10, each tick after one frame more
         #expect(advance(.scrub) == 10, "into Scrub: the In point's frame")
         #expect(advance(.loopForward) == 11, "out of Scrub: play goes on from the In point")
+        // a once run that finished (held on its out frame) goes on from the In point too: Scrub clears the end
+        for _ in 0..<120 { _ = advance(.onceHold) }
+        #expect(play.finished && advance(.onceHold) == 99)
+        #expect(advance(.scrub) == 10)
+        #expect(!play.finished && advance(.loopForward) == 11, "out of Scrub after a finished once run")
     }
 
     @Test func aDMXSpeedStepSlipsOnlyByTheDrift() {
