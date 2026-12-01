@@ -11,6 +11,9 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 ## Unreleased
 
 - Readiness: a new item, Project folder writable (`home`; the live `show.readiness` list gains it), fails while the last project save or show-mode state write failed, when `~/Library/Application Support/Fanous` cannot be written, or when the volume of `~/Library/Application Support/Fanous` has less than 1 GB free (B188) (PR #600)
+- Docs: the owner's decisions of 2026-12-01 on the backlog's decision rows are recorded; rows that only wait for an outside trigger moved to a Watch table and four features to an After 1.0 table (PR #596)
+- Engine: a long drag is one undo step of one op per edited value instead of one op per step, copied whole at each: 10 000 steps take 0.14 s on the control queue instead of about 4 s, and their undo 19 µs instead of 12 ms (B323) (PR #590)
+- Tests: the listener recovery tests wait up to 60 s for the first OSC feedback datagram of a step instead of 5 or 10 s, and check that nothing else comes in a 0.3 s window that starts after it; the timecode swap test waits for the feed thread's second read (PR #609)
 - Docs: backlog rows B231, B247, B89 and B108 keep the five-cell table layout (a sixth cell, bare or escaped pipes in cells), and the finished rows B19 and B62 are struck (PR #570)
 - Docs: backlog rows B274 and B359 struck as done by PR #560 and PR #532, B276 narrowed to what is still open (PR #571)
 - Docs: DESIGN §4.2 describes the decoder request, the frame selection and the ring depth as the code has them (B374) (PR #572)
@@ -20,6 +23,19 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
   nothing stops (B360) (PR #577)
 - Engine: a HAP frame encoded larger than its track (HAP, HAP Alpha-only) is refused with the decoder error instead of
   drawn sheared or cropped (B362) (PR #576)
+- Engine: a timecode clock held by an MTC locate goes Freewheel and then Lost, counted from the unplug, when its MIDI
+  source is unplugged, and keeps its position until the sender sends again, instead of reading Locked with no source
+  (B409) (PR #579)
+- Engine: an output window stays open through a display change that leaves its display's size, scale and refresh rate as
+  they were, such as the main display moving, so the projector no longer blinks (B313) (PR #580)
+- Engine: a HAP R file with the registered codec type `Hap7` (as Vidvox's tools write it) plays and gets a thumbnail;
+  before, the library listed it as needing a transcode ("Hap7 is not ProRes or HAP"); `HapR` still plays; after the
+  update every library probes its entries that carry a reason (needs transcode, unreadable) once again (B341) (PR #578)
+- Engine: the thumbnail of a ProRes file decoded to packed 4:2:2 (the software decoder's v216, at the few frame sizes
+  the hardware decoder refuses) fills its frame instead of drawing at half width between black bars (B149) (PR #581)
+- Engine: the texture cache for packed ProRes decoder output (4444, XQ, and the software decoder's v216) is bounded at
+  twice the frames a layer holds; the growth the row named was not reproduced (B297) (PR #585)
+- Engine: a render thread that did not stop within 1 s and the driver started after it no longer run the compositor tick at the same time: the new driver's ticks are skipped while the old thread is inside one, a late tick of a stopped display driver no longer steps every clock back about 1 s, and `/metrics` counts both as `overlappingTicks` and `staleTargets` (B276) (PR #582)
 - Engine: each command buffer in flight has its own uniform set, so a headless or offscreen tick under GPU load no longer draws with a later tick's uniforms (B314) (PR #537)
 - Tests: the B405 test in `StaleFrameTests` marks the closures its tick thread calls `@Sendable`, which removes three compiler warnings on Swift 6.4 (PR #569)
 - Tests: the slow-reader and quiet-client checks of `ConnectionLimitTests` drive the HTTPS server's deadlines with a virtual clock (`HTTPSServer.uptime`, test-only) instead of real sleeps, so a starved runner can no longer make them fail (PR #565)
@@ -31,6 +47,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
   previews and sync get a tick about once a second instead of none; the 1 s wait stays (own clock: ADR-0006) (B275) (PR #567)
 - Engine: the show-mode readiness timer is swapped under a lock, so a show-mode change on the control queue and the
   engine stop no longer race on it (B357) (PR #574)
+- Engine: a hand-edited project that spells one layer or live-input number twice (`"1"` and `"01"`) reads the canonical key every time instead of by hash order, and logs the other at start (B335) (PR #575)
 - Engine: two closures in the audio mixer no longer use `$0` inside a `defer`, which Swift 6.3 on the CI runner does not
   compile (main's CI could not build since PR #528; Swift 6.4 accepts it) (PR #561)
 - Engine: a library file being written settles only 2 s after the listing it is compared with, not at a second scan right after the first; a test baseline race on the hosted VM fixed with it (B430 follow-up) (PR #562)

@@ -88,6 +88,7 @@ const fourCCNames = new Map([
   ['HapM', 'HAP Q Alpha'],
   ['HapA', 'HAP Alpha Only'],
   ['HapR', 'HAP R'],
+  ['Hap7', 'HAP R'],
   ['avc1', 'H.264'],
   ['hvc1', 'HEVC'],
   ['hev1', 'HEVC'],
