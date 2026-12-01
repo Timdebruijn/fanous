@@ -176,7 +176,10 @@ writers are on Control and the main actor, and an edit can free a set's or a
 lease's Metal buffers while it holds the lock. All three are now try-locks: on
 a busy lock the thread draws the set, pattern or lines it read last (kept on
 the compositor or on the plan, written by the one thread that renders the
-plan's set).
+plan's set). A replaced set is released on the render thread at its next
+successful try, after the unlock; the coordinator clears the compositor's
+last set once the driver that drew it has joined, so the next driver never
+draws it. A recompiled plan starts with the pattern its predecessor read.
 
 One blocking lock stays on this path: a new output set's `previous`, which the
 thread that renders the set takes once, on its first frame, to carry Freeze
@@ -184,7 +187,10 @@ across an edit (B111). The other side only retains or clears the reference.
 It cannot be a try-lock: a busy lock would hold the frozen output afresh, with
 a different picture. It is taken once per set, not per frame.
 
-The preview path still reads `PreviewHub`'s active streamer list and each
-`PreviewStreamer`'s subscriber list with a blocking lock on every tick while a
-preview is watched. Their writers are subscribes and unsubscribes, and the
-critical sections copy or edit a short array.
+The preview path still takes three blocking locks on the compositor thread:
+`PreviewHub`'s active streamer list on every tick that encodes (`tap` copies it)
+and on every headless tick (`previewWanted`), each `PreviewStreamer`'s
+subscriber list on every tick for each active streamer, and the
+`ThumbnailStreamer`'s subscriber list on every headless tick and every
+thumbnail tap. The writers are subscribes and unsubscribes; the thumbnails'
+`subscribe` holds its lock across the `sub` reply's send.
