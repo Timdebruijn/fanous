@@ -1679,6 +1679,95 @@ struct ShowControlTests {
         #expect(!ran, "prepare ran after close")
     }
 
+    /// B322: a change a second for 30 s (a held fader) is saved while it lasts, at most `autosaveLimit` (10 s) after the
+    /// first unsaved change; the old debounce restarted at every change and saved nothing until the stream stopped. The
+    /// clock is the engine's `uptime`, set by the test; a save that is due runs on the feed queue at once.
+    @Test func aStreamOfChangesIsSavedWhileItLasts() {
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        let file = tempFile("b322-stream", ext: "json")
+        engine.projectFile = file
+        defer { engine.autosave?.cancel() }
+        let clock = Mutex<TimeInterval>(1000)
+        engine.uptime = { clock.withLock { $0 } }
+        let savedName = { (try? JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: file)))?["name"]?.string }
+        engine.projectChanged(["name": "t0", "showLock": false])  // the first save is at once (B240's test)
+        engine.feedQueue.sync {}
+        var saves: [String] = []
+        for t in 1...30 {
+            clock.withLock { $0 = 1000 + TimeInterval(t) }
+            engine.projectChanged(["name": .string("t\(t)"), "showLock": false])
+            engine.feedQueue.sync {}
+            if let name = savedName(), name != (saves.last ?? "t0") { saves.append(name) }
+        }
+        #expect(saves.count >= 2, "a stream of changes was not saved while it lasted: \(saves)")
+        #expect(saves.last.flatMap { Int($0.dropFirst()) }.map { $0 >= 20 } == true, "the last save is over 10 s old: \(saves)")
+    }
+
+    /// B322: a save that fails (its folder is missing: a full disk or an unwritable folder fails the same way) keeps the
+    /// document, and a flush after the folder is back writes it; a newer change replaces it, and the newest is written.
+    /// The old save dropped the document, so the folder coming back wrote nothing until the next change.
+    @Test func aFailedSaveKeepsTheNewestDocument() throws {
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        let folder = tempFile("b322-failed")
+        let file = folder.appending(path: "project.json")
+        engine.projectFile = file
+        defer { engine.autosave?.cancel() }
+        let savedName = { (try? JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: file)))?["name"] }
+        engine.projectChanged(["name": "first", "showLock": false])  // at once, and it fails
+        engine.feedQueue.sync {}
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        engine.flushProjectSave()
+        #expect(savedName() == "first", "the document of the failed save was dropped")
+        try FileManager.default.removeItem(at: folder)
+        engine.projectChanged(["name": "locked", "showLock": true])  // a lock change: at once, and it fails
+        engine.feedQueue.sync {}
+        engine.projectChanged(["name": "newer", "showLock": true])
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        engine.flushProjectSave()
+        #expect(savedName() == "newer", "the newest document was not written")
+    }
+
+    /// B322: a save that keeps failing logs "autosave failed" at the first failure, then at most once a minute with the
+    /// failed saves since the line before, and "autosave works again" at the first save that works; the clock is the
+    /// test's. Before, every failed save logged (every 10 s with the retry: 8,600 lines a day) and nothing said it ended.
+    @Test func aSaveThatKeepsFailingLogsOnceAMinute() throws {
+        let lines = HTTPSServerLogTests.Lines()
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
+        let clock = Mutex<TimeInterval>(1000)
+        engine.uptime = { clock.withLock { $0 } }
+        let folder = tempFile("b322-log")
+        engine.projectFile = folder.appending(path: "project.json")
+        defer { engine.autosave?.cancel() }
+        engine.projectChanged(["name": "first", "showLock": false])  // at once, and it fails
+        engine.feedQueue.sync {}
+        for t in [10.0, 20, 30, 61] {  // the retries, run here by flushes at the test's times
+            clock.withLock { $0 = 1000 + t }
+            engine.flushProjectSave()
+        }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        engine.flushProjectSave()
+        let autosave = lines.all.withLock { $0 }.filter { $0.hasPrefix("autosave") }.map { line in
+            guard let error = line.range(of: " error="), let count = line.range(of: " failedSince=") else { return line }
+            return String(line[..<error.lowerBound] + line[count.lowerBound...])  // the error text is the OS's
+        }
+        #expect(autosave == ["autosave failed failedSince=1", "autosave failed failedSince=4", "autosave works again"])
+    }
+
+    /// B322: a failed save is tried again by itself after `autosaveLimit` (shortened here), without a newer change or a
+    /// flush; the old code never tried it again.
+    @Test func aFailedSaveIsRetried() async throws {
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        engine.autosaveLimit = 0.05
+        let folder = tempFile("b322-retry")
+        let file = folder.appending(path: "project.json")
+        engine.projectFile = file
+        defer { engine.autosave?.cancel() }
+        engine.projectChanged(["name": "first", "showLock": false])  // at once, and it fails
+        engine.feedQueue.sync {}
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        #expect(await waitUntil { FileManager.default.fileExists(atPath: file.path) }, "the failed save was not tried again")
+    }
+
     /// B198: `1, 0, 1` ends on, also when it arrives while an entry runs; a `1` during that entry is dropped (it answers
     /// for it). The store's `show.mode` only records here, so show mode is not really entered.
     @Test func showModeOnOffOnDuringARunningEntryEndsOn() async throws {
