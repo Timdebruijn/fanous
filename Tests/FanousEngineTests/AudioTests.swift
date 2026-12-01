@@ -1591,8 +1591,12 @@ extension LayerAudioChannel {
         #expect(mixer.channels.count == 3)
         let a = RampSource()
         let b = RampSource()
+        // the layer clock and the buffer's heard time are given by hand: the channel extrapolates its clock with the host
+        // clock, so any real time between a `setState` and the render (a preempted test thread on a loaded Mac, measured:
+        // 60 ms between them moves the landing and the left sum) would move what is heard
+        let base = LayerAudioChannel.hostNanos()
         for (channel, source, pan) in [(mixer.channels[0], a, Float(-1)), (mixer.channels[1], b, Float(-1))] {
-            channel.setState(wantedPTS: 0, active: true, volume: 1, pan: pan)
+            channel.setState(wantedPTS: 0, active: true, volume: 1, pan: pan, atHostNanos: base)
             channel.fill(source, wanted: 0)
         }
         // mixer.channels[2] stays inactive.
@@ -1600,9 +1604,10 @@ extension LayerAudioChannel {
         var right = [Float](repeating: 99, count: 480)
         var rendered = 0
         func render() {
-            for channel in mixer.channels { channel.setState(wantedPTS: Double(rendered) / 48_000, active: channel !== mixer.channels[2], volume: 1, pan: -1) }
+            let host = base + UInt64(rendered) * 1_000_000_000 / 48_000
+            for channel in mixer.channels { channel.setState(wantedPTS: Double(rendered) / 48_000, active: channel !== mixer.channels[2], volume: 1, pan: -1, atHostNanos: host) }
             left.withUnsafeMutableBufferPointer { l in
-                right.withUnsafeMutableBufferPointer { r in mixer.render(frames: 480, left: l.baseAddress!, right: r.baseAddress!, atHostNanos: LayerAudioChannel.hostNanos()) }
+                right.withUnsafeMutableBufferPointer { r in mixer.render(frames: 480, left: l.baseAddress!, right: r.baseAddress!, atHostNanos: host) }
             }
             rendered += 480
         }

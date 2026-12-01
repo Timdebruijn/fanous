@@ -78,6 +78,9 @@ public final class CITPServer: @unchecked Sendable {
     var perAddress = 8
     /// The longest a session may hold half a message, or wait for its console to take what was sent to it (B269).
     var stallLimit = 30.0
+    /// The uptime clock the stall check and the sessions' stall times read; replaced by a test only, which then moves time
+    /// by hand so that a starved test client cannot make a console "stalled" (set before `start()`, as `HTTPSServer.uptime`).
+    nonisolated(unsafe) var uptime: @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime }
     private var refusals = RefusalLog()
     private var lastStallCheck = 0.0
     /// Layer status at 4 Hz; the stall check runs with it.
@@ -236,7 +239,7 @@ public final class CITPServer: @unchecked Sendable {
     /// died without closing (its sends stop being taken once the kernel's buffer for it is full) or stopped reading.
     /// A console that is merely quiet takes the layer status and stays.
     private func closeStalledSessions() {
-        let now = ProcessInfo.processInfo.systemUptime
+        let now = uptime()
         // a tick that comes four status intervals late found this queue busy (a slow provider): the receives and send
         // completions that queued behind it have not run yet, so judge nothing this round. The check runs on the status
         // timer: were that ever to run at a period of 4 intervals or more, this rule would never judge at all
@@ -460,7 +463,7 @@ public final class CITPServer: @unchecked Sendable {
         }
 
         private func receive() {
-            lastReceived = ProcessInfo.processInfo.systemUptime  // armed: the stall counts only time the server waits to read
+            lastReceived = server?.uptime() ?? ProcessInfo.processInfo.systemUptime  // armed: the stall counts only time the server waits to read
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [self] data, _, isComplete, error in
                 if let data { buffer.append(contentsOf: data) }
                 if error == nil { process() }  // a failed or cancelled connection answers nothing more
@@ -515,7 +518,7 @@ public final class CITPServer: @unchecked Sendable {
                 return
             }
             let bytes = packet.encoded(version: version ?? .v1_0, requestIndex: requestIndex)
-            if pendingSends == 0 { sendProgress = ProcessInfo.processInfo.systemUptime }
+            if pendingSends == 0 { sendProgress = server?.uptime() ?? ProcessInfo.processInfo.systemUptime }
             pendingSends += 1
             queued += bytes.count
             connection.send(
@@ -523,7 +526,7 @@ public final class CITPServer: @unchecked Sendable {
                 completion: .contentProcessed { [self] error in
                     pendingSends -= 1
                     queued -= bytes.count
-                    sendProgress = ProcessInfo.processInfo.systemUptime
+                    sendProgress = server?.uptime() ?? ProcessInfo.processInfo.systemUptime
                     guard error == nil, paused, queued <= Self.maxQueuedBytes else { return }
                     paused = false
                     process()
