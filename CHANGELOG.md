@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- Tests (B401): the display-halt test waits for the "not running" status, which the loader writes just after it halts the input (PR #N)
+- Tests (B401): the display-halt test waits for the "not running" status, which the loader writes just after it halts the input (PR #512)
 - Web: svelte 5.59.1 → 5.59.2, runtime fixes (stale derived after a disconnect, effect flushing) (PR #506)
 
 - Docs: the guide audited against main after the stability round: five fixture modes and the Timecode fixture's OSC
