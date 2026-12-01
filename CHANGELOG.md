@@ -11,7 +11,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 ## Unreleased
 
 - Engine: a thumbnail is written to a temporary file and renamed into place, so a crash or a full disk part way leaves
-  no truncated JPEG that the Media and Layers screens and CITP would serve (PR #N)
+  no truncated JPEG that the Media and Layers screens and CITP would serve (PR #568)
 - Engine: two closures in the audio mixer no longer use `$0` inside a `defer`, which Swift 6.3 on the CI runner does not
   compile (main's CI could not build since PR #528; Swift 6.4 accepts it) (PR #561)
 - Engine: a library file being written settles only 2 s after the listing it is compared with, not at a second scan right after the first; a test baseline race on the hosted VM fixed with it (B430 follow-up) (PR #562)
