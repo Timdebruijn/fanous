@@ -395,6 +395,9 @@ public struct ReadinessContext: Sendable {
     public var microphonePermission = "granted"
     /// The UID of the output device settings.json chooses when it is not connected: nothing plays (B4).
     public var audioDeviceMissing: String?
+    /// B231: the clock a late volume answer is dated and aged by; it runs while the Mac sleeps, so an answer from before
+    /// a night's sleep is old at wake (uptime stops in sleep). A test replaces it.
+    var volumeClock: @Sendable () -> Double = Readiness.awakeSeconds
     /// The library volume's read and how long a check waits for it (B197); a test replaces them with a read that hangs.
     var readVolume: @Sendable (String) -> Readiness.LibraryVolume = Readiness.libraryVolume
     var volumeTimeout = Readiness.toolTimeout
@@ -424,9 +427,10 @@ public enum Readiness {
         let thermal = ProcessInfo.processInfo.thermalState
         add("thermal", "Thermal state nominal", thermal == .nominal || thermal == .fair, thermal == .nominal ? "nominal" : "\(thermal)", "Let the machine cool down, improve airflow")
         // nil: the volume has not answered in time (a stalled network mount, B197); disk and library fail, Spotlight is manual
-        let volume = readVolume(context.libraryRoot, timeout: context.volumeTimeout, takesLate: context.takesLateVolumeAnswer, read: context.readVolume)
+        let volume = readVolume(
+            context.libraryRoot, timeout: context.volumeTimeout, takesLate: context.takesLateVolumeAnswer, clock: context.volumeClock, read: context.readVolume)
         // a late answer (B231) says how old it is and how long its read took
-        let late = volume?.answered.map { String(format: ", answered %.0f s ago in %.1f s", ProcessInfo.processInfo.systemUptime - $0.at, $0.took) } ?? ""
+        let late = volume?.answered.map { String(format: ", answered %.0f s ago in %.1f s", context.volumeClock() - $0.at, $0.took) } ?? ""
         add(
             "disk", "Free disk > 10 %", volume.map { $0.disk.fraction > 0.10 } ?? false,
             volume.map { String(format: "%.0f %% free (%.1f GB)", $0.disk.fraction * 100, $0.disk.freeGB) + late } ?? notAnswering,
@@ -577,7 +581,7 @@ public enum Readiness {
         /// The volume's mount point, for `mdutil`.
         var volume: String
         /// B231: set on an earlier read's answer that a check took because its own read was late: when that read returned
-        /// (uptime) and how long it took.
+        /// (`ReadinessContext.volumeClock`) and how long it took.
         var answered: (at: Double, took: Double)? = nil
     }
 
@@ -598,6 +602,10 @@ public enum Readiness {
     }
 
     static let volumeReads = Mutex<[String: VolumeRead]>([:])
+    /// Seconds on a clock that runs while the Mac sleeps (`CLOCK_MONOTONIC_RAW`; `CLOCK_UPTIME_RAW` and `systemUptime`
+    /// stop in sleep, clock_gettime(3)).
+    static func awakeSeconds() -> Double { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9 }
+
     /// B231: per path, the answer of the last read that returned, with `answered` set; one older than `lateAnswerLife`
     /// (two 30 s show-mode checks) is not taken.
     static let lastAnswers = Mutex<[String: LibraryVolume]>([:])
@@ -612,7 +620,8 @@ public enum Readiness {
     /// takes 4 s) fails the first check only, and one that then hangs reads "not answering" once its last answer is a
     /// minute old.
     static func readVolume(
-        _ path: String, timeout: Double, takesLate: Bool = true, read: @escaping @Sendable (String) -> LibraryVolume
+        _ path: String, timeout: Double, takesLate: Bool = true, clock: @escaping @Sendable () -> Double = awakeSeconds,
+        read: @escaping @Sendable (String) -> LibraryVolume
     ) -> LibraryVolume? {
         let (pending, start) = volumeReads.withLock { reads in
             if let pending = reads[path] { return (pending, false) }
@@ -624,10 +633,10 @@ public enum Readiness {
         if start {
             // its own thread, not the global queue: with the pool's threads blocked elsewhere a queued read never starts
             Thread.detachNewThread {
-                let began = ProcessInfo.processInfo.systemUptime
+                let began = clock()
                 var volume = read(path)
                 pending.result.withLock { $0 = volume }
-                let now = ProcessInfo.processInfo.systemUptime
+                let now = clock()
                 volume.answered = (now, now - began)
                 lastAnswers.withLock { $0[path] = volume }
                 volumeReads.withLock { $0[path] = nil }
@@ -636,7 +645,7 @@ public enum Readiness {
         }
         if pending.done.wait(timeout: .now() + timeout) == .success { return pending.result.withLock { $0 } }
         guard takesLate, let last = lastAnswers.withLock({ $0[path] }), let answered = last.answered,
-            ProcessInfo.processInfo.systemUptime - answered.at < lateAnswerLife
+            clock() - answered.at < lateAnswerLife
         else { return nil }
         return last
     }
