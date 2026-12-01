@@ -129,10 +129,13 @@ import Testing
     /// B471: a movie whose audio track the reader refuses (here a 0.5 Hz sample rate, patched into the sound description)
     /// plays its picture without sound, with a warning on the layer and no error. The whole open failed before.
     @Test func aMovieWhoseAudioTheReaderRefusesPlaysWithoutSound() async throws {
-        let url = try tempDir("loader").appending(path: "odd.mov")
+        let dir = try tempDir("loader")
+        let url = dir.appending(path: "odd.mov"), plain = dir.appending(path: "plain.mov")
         try await writePatternMovie(to: url, size: (320, 180), fps: 25, frames: 5, audio: true)
         try patchAtom(url, "lpcm", at: 40, to: 0x3FE0_0000)  // SoundDescriptionV2's Float64 rate: 48 000 -> 0.5
-        let (loader, layers) = try Self.loader(layers: 1, opens: nil, media: [MediaEntry(folder: 1, file: 1, path: url.path)])
+        try await writePatternMovie(to: plain, size: (320, 180), fps: 25, frames: 5)  // no audio track: no device started
+        let (loader, layers) = try Self.loader(
+            layers: 1, opens: nil, media: [MediaEntry(folder: 1, file: 1, path: url.path), MediaEntry(folder: 1, file: 2, path: plain.path)])
         loader.mixer = AudioMixer(channels: 2)
         loader.start()
         defer { loader.stop() }
@@ -144,6 +147,18 @@ import Testing
         let playback = try #require(layers[0].pending.withLock { box in defer { box.playback = nil }; return box.playback })
         #expect(playback.decoder != nil && playback.decoder?.audioReader == nil)
         playback.stop()
+        // the warning belongs to that file: another movie, then no media, clear it
+        Self.select(layers[0], 2, loader)
+        #expect(await waitUntil(.seconds(10)) { layers[0].mediaStatus.withLock { $0.file == 2 && $0.kind == "movie" } })
+        #expect(layers[0].mediaStatus.withLock { $0.warning } == nil)
+        layers[0].pending.withLock { box in
+            box.playback?.stop()
+            (box.playback, box.set) = (nil, false)
+        }
+        layers[0].wanted.store(MediaKey(folder: 0, file: 0).packed, ordering: .relaxed)
+        loader.wake.signal()
+        #expect(await waitUntil { layers[0].mediaStatus.withLock { $0.kind == "none" && $0.file == 0 } })
+        #expect(layers[0].mediaStatus.withLock { $0.warning } == nil)
     }
 
     /// B348: a library number with no playable file says why when the engine knows more than "no file" (a file it stopped

@@ -152,6 +152,15 @@ extension LayerAudioChannel {
         for rate in [Double.infinity, .nan, 0, 0.5, 768_001, 4_294_967_296] { #expect(!AudioTrackReader.reads(pcm(rate)), "\(rate)") }
     }
 
+    /// B471: the refusals a layer's status shows read plainly: no Double formatting, no padded four-character code.
+    @Test func theReaderRefusalsReadPlainly() {
+        #expect(AudioError.sampleRate(1_000_000).description == "audio sample rate 1000000 Hz outside 1 Hz–768 kHz")
+        #expect(AudioError.sampleRate(0.5).description == "audio sample rate 0.5 Hz outside 1 Hz–768 kHz")
+        #expect(AudioError.sampleRate(.nan).description == "invalid audio sample rate")
+        #expect(AudioError.sampleRate(.infinity).description == "invalid audio sample rate")
+        #expect(AudioError.unsupportedFormat(kAudioFormatMPEG4AAC).description == "unsupported audio format aac")
+    }
+
     @Test func readerSeeksToOneSecondAndFindsTheTestTone() async throws {
         let directory = try tempDir("fanous-audio-tests")
         let url = directory.appending(path: "tone.mov")

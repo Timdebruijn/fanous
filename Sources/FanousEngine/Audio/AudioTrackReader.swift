@@ -14,8 +14,9 @@ public enum AudioError: Error, CustomStringConvertible {
 
     public var description: String {
         switch self {
-        case .unsupportedFormat(let f): "unsupported audio format \(fourCCString(f)) (the library stores interleaved LPCM, ADR-0019)"
-        case .sampleRate(let rate): "audio sample rate \(rate) Hz outside 1 Hz–768 kHz"
+        // a layer's status shows these (B471): no padding of a three-letter code ("aac "), no locale in the number
+        case .unsupportedFormat(let f): "unsupported audio format \(fourCCString(f).trimmingCharacters(in: .whitespaces))"
+        case .sampleRate(let rate): rate.isFinite ? "audio sample rate \(String(format: "%.10g", rate)) Hz outside 1 Hz–768 kHz" : "invalid audio sample rate"
         case .converter(let s): "AudioConverter error \(s)"
         }
     }
