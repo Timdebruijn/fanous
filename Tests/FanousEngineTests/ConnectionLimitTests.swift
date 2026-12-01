@@ -362,7 +362,7 @@ import Testing
 
     static func citp(
         perAddress: Int = 8, stallLimit: Double = 0.3, frame: [UInt8] = CITPServerTests.jpeg, thumbnail: @escaping @Sendable (String) -> [UInt8]? = { _ in nil },
-        logger: Logger = testLogger
+        logger: Logger = testLogger, clock: VirtualClock? = nil
     ) async throws -> (CITPServer, UInt16) {
         let server = CITPServer(
             name: "test", uuid: "550e8400-e29b-41d4-a716-446655440000",
@@ -372,11 +372,23 @@ import Testing
             logger: logger)
         server.perAddress = perAddress
         server.stallLimit = stallLimit
+        if let clock { server.uptime = { clock.read() } }
         try server.start()
         return (server, try await listeningPort { server.status.withLock { $0.port } })
     }
 
     static let clientInformation = CITPServerTests.msex("CInf", [1, 2, 1])  // MSEX 1.2
+
+    /// Moves the server's virtual clock on by `step` per poll until `condition` holds (30 s of polls at most). The stall check
+    /// judges nothing in a round whose clock moved a second or more since the last (a late tick), and ticks every 0.25 s:
+    /// 0.25 per 250 ms poll keeps every round well under that, also with a poll or two bunched by a loaded Mac.
+    static func advance(_ clock: VirtualClock, step: Double = 0.25, until condition: () -> Bool) async -> Bool {
+        await waitUntil(Self.wait, every: .milliseconds(250)) {
+            if condition() { return true }
+            clock.set(clock.read() - 1000 + step)
+            return false
+        }
+    }
 
     /// Past the cap an address's next CITP connections are closed at accept, with one log line for all of them.
     @Test func theCITPCapRefusesTheNextConnectionAndLogsOnce() async throws {
@@ -403,37 +415,48 @@ import Testing
 
     /// A console that sends half a message and stops is closed.
     @Test func aCITPSessionHoldingHalfAMessageIsClosed() async throws {
-        let (server, port) = try await Self.citp()
+        let clock = VirtualClock()
+        let (server, port) = try await Self.citp(clock: clock)  // limit 0.3 s of the virtual clock
         defer { server.stop() }
         let stalled = CITPServerTests.Client(port: port)
         defer { stalled.connection.cancel() }
         let half = Self.clientInformation + CITPServerTests.msex("GELI", [1, 0, 0, 0, 0, 0, 0])
         stalled.send(Array(half.dropLast(4)))
         #expect(await waitUntil(Self.wait) { stalled.received.withLock { !$0.isEmpty } }, "negotiated: the stall check runs")
-        #expect(await waitUntil(Self.wait) { server.status.withLock { $0.clients.isEmpty } }, "the stalled session is closed")
+        // time stood still until it was negotiated; now it passes, 0.25 s a poll
+        #expect(await Self.advance(clock) { server.status.withLock { $0.clients.isEmpty } }, "the stalled session is closed")
     }
 
-    /// A console that only listens stays. Limit 2 s; the 14 layer status messages it waits for span 3.5 s at 4 Hz, and
-    /// it takes each as it comes, so a 2 s stall in taking them would be needed to close it.
+    /// A console that only listens stays. Limit 2 s on the server's virtual clock; the 14 layer status messages it waits
+    /// for span 3.5 s of it at 4 Hz, and it takes each as it comes, so a 2 s stall in taking them would be needed to close it.
     @Test func aQuietCITPConsoleStays() async throws {
-        let (server, port) = try await Self.citp(stallLimit: 2)
+        let clock = VirtualClock()
+        let (server, port) = try await Self.citp(stallLimit: 2, clock: clock)
         defer { server.stop() }
         let quiet = CITPServerTests.Client(port: port)
         defer { quiet.connection.cancel() }
         quiet.send(Self.clientInformation)
-        #expect(await waitUntil(Self.wait) { quiet.received.withLock { $0.count } >= 15 })  // SInf + 14 layer status
+        // the server's clock runs 0.25 s per message the console has taken (the status period): 3.5 s in all, over the limit,
+        // yet however long a starved test client takes to read them, the server's time stands still meanwhile
+        #expect(await waitUntil(Self.wait) {
+            let taken = quiet.received.withLock { $0.count }
+            clock.set(0.25 * Double(taken))
+            return taken >= 15
+        })  // SInf + 14 layer status
         #expect(server.status.withLock { $0.clients.count } == 1)
     }
 
     /// Time the server spends on a request (a slow thumbnail) is not the console's silence: a session that holds half
     /// of the next message while the server is busy, and sends the rest once answered, stays. Before, the stall clock
     /// was the arrival of the bytes, and the first status tick after a 4 s stall closed the session at a 2 s limit.
-    /// Margin: the rest is sent from a thread of its own as soon as the thumbnail arrives, 2 s before the limit.
+    /// The 4 s pass on the server's virtual clock inside the thumbnail provider, so no real time and no starved test thread
+    /// decides it. Then the status ticks run over a clock that stands 4 s on, and the session must still be there after several of them.
     @Test(.timeLimit(.minutes(1))) func timeTheCITPServerIsBusyIsNotTheConsolesSilence() async throws {
+        let clock = VirtualClock()
         let (server, port) = try await Self.citp(stallLimit: 2, thumbnail: { name in
-            Thread.sleep(forTimeInterval: 4)  // on the CITP queue, as a slow disk would be
+            clock.set(clock.read() - 1000 + 4)  // 4 s on the server's clock pass in the provider, on the CITP queue, as with a slow disk
             return name == "intro.jpg" ? CITPServerTests.jpeg : nil
-        })
+        }, clock: clock)
         defer { server.stop() }
         let console = CITPServerTests.Client(port: port)
         defer { console.connection.cancel() }
@@ -457,13 +480,17 @@ import Testing
         #expect(answered, "the thumbnail came")
         let eLIn = Array("ELIn".utf8)
         #expect(await waitUntil(Self.wait) { console.received.withLock { $0.contains { $0.count > 26 && Array($0[22..<26]) == eLIn } } }, "the rest was read")
+        // the first status tick after the jump judges nothing (the clock moved 4 s), the next ones do: a window of several ticks
+        // in which a session held for the 4 s would be closed. It only misses what comes later; a slow Mac cannot fail it
+        try await Task.sleep(for: .milliseconds(1200))
         #expect(server.status.withLock { $0.clients.count } == 1)
     }
 
     /// A console that streams and stops reading (or died: its kernel stops taking data) is closed once the server's sends
     /// stop being taken. Before B269 it was never closed and the frames queued in the connection without bound.
     @Test func aCITPConsoleThatStopsReadingIsClosed() async throws {
-        let (server, port) = try await Self.citp(frame: [UInt8](repeating: 0xAB, count: 60_000))
+        let clock = VirtualClock()
+        let (server, port) = try await Self.citp(frame: [UInt8](repeating: 0xAB, count: 60_000), clock: clock)  // limit 0.3 s of the virtual clock
         defer { server.stop() }
         // a BSD socket that never reads, with a small receive buffer
         let fd = socket(AF_INET, SOCK_STREAM, 0)
@@ -478,7 +505,8 @@ import Testing
         #expect(connected == 0, "connect: errno \(errno)")
         #expect(sent == request.count)
         #expect(await waitUntil(Self.wait) { server.status.withLock { $0.streams } == 1 })
-        #expect(await waitUntil(Self.wait) { server.status.withLock { $0.clients.isEmpty } }, "the session that stopped reading is closed")
+        // time stood still while it connected and streamed; now it passes, 0.25 s a poll, over sends the kernel does not take
+        #expect(await Self.advance(clock) { server.status.withLock { $0.clients.isEmpty } }, "the session that stopped reading is closed")
     }
 
     /// GETh for library 0, element 0 (the one thumbnail of `CITPServerTests.library`).
