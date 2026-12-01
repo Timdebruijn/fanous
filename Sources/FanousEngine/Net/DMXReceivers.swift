@@ -112,10 +112,12 @@ public final class SACNReceiver: @unchecked Sendable {
     private var failed: [String: [Int]] = [:]
     /// Universe 1 joined only because no universe asks for sACN: not worth a readiness warning.
     private var placeholder = false
-    /// `read`'s buffers and the last sender as text, reused from packet to packet (B307); DMX queue only.
+    /// `read`'s buffers and each sender's address as text, reused from packet to packet (B307); DMX queue only. A flood
+    /// of new source addresses empties the table at `sendersKept`.
     private var buffer = [UInt8](repeating: 0, count: 1500)
     private var host = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-    private var lastSender: (address: in_addr_t, text: String) = (0, "")
+    private var senders: [in_addr_t: String] = [:]
+    static let sendersKept = 64
     private let monitor = NWPathMonitor()
     static let reassertInterval: TimeInterval = 5
 
@@ -244,11 +246,15 @@ public final class SACNReceiver: @unchecked Sendable {
             }
             guard count > 0 else { return }  // EAGAIN: drained
             guard case .data(let packet)? = try? SACN.parse(Array(buffer[0..<count])) else { continue }
-            if sender.sin_addr.s_addr != lastSender.address || lastSender.text.isEmpty {
-                let text = inet_ntop(AF_INET, &sender.sin_addr, &host, socklen_t(INET_ADDRSTRLEN)) != nil ? String(decoding: host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) : ""
-                lastSender = (sender.sin_addr.s_addr, text)
+            let from: String
+            if let known = senders[sender.sin_addr.s_addr] {
+                from = known
+            } else {
+                from = inet_ntop(AF_INET, &sender.sin_addr, &host, socklen_t(INET_ADDRSTRLEN)) != nil ? String(decoding: host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) : ""
+                if senders.count >= Self.sendersKept { senders.removeAll(keepingCapacity: true) }
+                senders[sender.sin_addr.s_addr] = from
             }
-            store.receive(sacn: packet, from: lastSender.text)
+            store.receive(sacn: packet, from: from)
         }
     }
 

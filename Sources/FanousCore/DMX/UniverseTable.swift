@@ -104,7 +104,37 @@ public struct SACNUniverseMerger: Sendable {
     public func slots(_ mode: UniverseSettings.PriorityMode) -> [UInt8]? {
         let top = mode == .htp ? self.top : []
         guard top.count > 1 else { return slots }
-        return top.dropFirst().reduce(top[0].slots) { merged, source in zip(merged, source.slots).map { max($0, $1) } }
+        return top.dropFirst().reduce(top[0].slots) { merged, source in zip(merged, source.slots).map { Swift.max($0, $1) } }
+    }
+
+    /// `slots(mode)` maxed into `out` in place, slot by slot (B307: no array per packet): `highest` the winner's, `htp`
+    /// every source at the highest priority. Into zeros it gives `slots(mode)`; into Art-Net's slots, their HTP merge.
+    func max(into out: inout [UInt8], _ mode: UniverseSettings.PriorityMode) {
+        guard let winner else { return }
+        out.withUnsafeMutableBufferPointer { out in
+            func merge(_ slots: [UInt8]) {
+                var i = 0
+                while i < Swift.min(out.count, slots.count) {
+                    out[i] = Swift.max(out[i], slots[i])
+                    i += 1
+                }
+            }
+            if mode == .htp {
+                for source in sources.values where source.priority == winner.priority { merge(source.slots) }
+            } else {
+                merge(winner.slots)
+            }
+        }
+    }
+
+    /// What `sourceName(mode)` is made of, without making it: the winner's priority and its name, or (`htp`) the names at
+    /// that priority, as one sum of hashes (B307: the text is made again only when this changes).
+    func nameKey(_ mode: UniverseSettings.PriorityMode) -> (priority: UInt8, names: Int)? {
+        guard let winner else { return nil }
+        guard mode == .htp else { return (winner.priority, winner.name.hashValue) }
+        var names = 0
+        for source in sources.values where source.priority == winner.priority { names &+= source.name.hashValue }
+        return (winner.priority, names)
     }
 
     /// "Console A (p100)", or "Console A + Console B (p100)" for an HTP merge.
@@ -179,10 +209,20 @@ public struct UniverseTable: Sendable {
         var packets = 0
         var lastSeen: TimeInterval = 0
         var slots: [UInt8]?
-        /// Which transport the slots came from; `status` names the source from it (B307: no string per packet).
-        var from = From.none
+        var source = ""
+        /// What `source` was made from (B307: the text is made again only when one of these changes, not per packet).
+        var sourceKey: SourceKey?
     }
-    private enum From { case none, artnet, sacn, merged }
+    private enum From: Equatable { case none, artnet, sacn, merged }
+    private struct SourceKey: Equatable {
+        var from: From
+        var artnet: String
+        var sacn: (priority: UInt8, names: Int)?
+        var mode: UniverseSettings.PriorityMode
+        static func == (a: SourceKey, b: SourceKey) -> Bool {
+            a.from == b.from && a.artnet == b.artnet && a.mode == b.mode && a.sacn?.priority == b.sacn?.priority && a.sacn?.names == b.sacn?.names
+        }
+    }
     /// The universes the last `feed` fed, kept so a packet does not allocate a new array (B307).
     private var fed: [UniverseID] = []
     /// `expire`'s list of the universes held, kept between ticks (B307).
@@ -336,28 +376,34 @@ public struct UniverseTable: Sendable {
                 useSACN = winner.priority > UniverseSettings.artnetPriority
             }
         }
-        if merge, let a = entry.artnet.slots, let b = entry.sacn.slots(s.priorityMode) {
-            entry.slots = zip(a, b).map { max($0, $1) }
-            entry.from = .merged
-        } else if useSACN, let slots = entry.sacn.slots(s.priorityMode) {
-            fill(&entry.slots, with: slots)
-            entry.from = .sacn
+        // the merges are made in place, slot by slot, so a packet allocates nothing in HTP either (B307)
+        let from: From
+        if merge, let a = entry.artnet.slots {
+            fill(&entry.slots, with: a)
+            entry.sacn.max(into: &entry.slots!, s.priorityMode)
+            from = .merged
+        } else if useSACN {
+            fill(&entry.slots, with: [])
+            entry.sacn.max(into: &entry.slots!, s.priorityMode)
+            from = .sacn
         } else if artnet, let slots = entry.artnet.slots {
             fill(&entry.slots, with: slots)
-            entry.from = .artnet
+            from = .artnet
         } else {
             entry.slots = nil
-            entry.from = .none
+            from = .none
         }
-    }
-
-    /// "Console A (p100)", the Art-Net sender, or both joined by " + " when they are merged; "" without a source.
-    private func source(of entry: Entry, _ mode: UniverseSettings.PriorityMode) -> String {
-        switch entry.from {
-        case .none: ""
-        case .artnet: entry.artnet.lastSource
-        case .sacn: entry.sacn.sourceName(mode)
-        case .merged: "\(entry.artnet.lastSource) + \(entry.sacn.sourceName(mode))"
+        // "Console A (p100)", the Art-Net sender, or both joined by " + " when merged: made only when its parts change
+        let key = SourceKey(
+            from: from, artnet: from == .artnet || from == .merged ? entry.artnet.lastSource : "",
+            sacn: from == .sacn || from == .merged ? entry.sacn.nameKey(s.priorityMode) : nil, mode: s.priorityMode)
+        guard key != entry.sourceKey else { return }
+        entry.sourceKey = key
+        switch from {
+        case .none: entry.source = ""
+        case .artnet: entry.source = entry.artnet.lastSource
+        case .sacn: entry.source = entry.sacn.sourceName(s.priorityMode)
+        case .merged: entry.source = "\(entry.artnet.lastSource) + \(entry.sacn.sourceName(s.priorityMode))"
         }
     }
 
@@ -394,7 +440,7 @@ public struct UniverseTable: Sendable {
         let seen = entry?.lastSeen ?? 0
         return UniverseStatus(
             universe: id, active: seen > 0 && time - seen <= settings(for: id).lossTimeout, lastSeen: seen, packets: entry?.packets ?? 0,
-            source: entry.map { source(of: $0, settings(for: id).priorityMode) } ?? "")
+            source: entry?.source ?? "")
     }
 
     public var knownUniverses: [UniverseID] { entries.filter { $0.value.packets > 0 }.keys.sorted() }

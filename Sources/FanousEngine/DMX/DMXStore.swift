@@ -45,7 +45,8 @@ public struct LiveSnapshot: Encodable, Sendable {
 
 /// Owns the universe table and one resolver per fixture that exists, patched or not (DESIGN.md §6.6). Everything
 /// runs on `queue` (the DMX queue of ADR-0002); `snapshot()` is the only
-/// cross-thread read and copies. A packet costs the queue no allocation once its universes are held (B307).
+/// cross-thread read and copies. A packet costs the queue no allocation once its universes are held and its sources
+/// known, also under an HTP merge; a new source, name or priority makes the universe's source text again (B307).
 public final class DMXStore: @unchecked Sendable {
     public let queue = DispatchQueue(label: "org.fanous.dmx", qos: .userInteractive)
     private let logger: Logger
