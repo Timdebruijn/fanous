@@ -10,6 +10,8 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- Web: vite 8.3.8 → 8.4.0 (rolldown 1.3.4); build output unchanged (PR #505)
+
 - Docs: the guide audited against main after the stability round: five fixture modes and the Timecode fixture's OSC
   addresses, LTC still frames and frame checks, the timecode restart rule, stale-frame counts, sync slaves at once ends,
   the stopped-twice reason on a layer, `audio.offsetMs`, message limits, the connection cap; known limitations gain
