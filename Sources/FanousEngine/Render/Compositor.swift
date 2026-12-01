@@ -151,8 +151,11 @@ public final class Compositor: @unchecked Sendable {
     package let tickThread = Atomic<UInt>(0)
     /// Held by the tick in progress (B276). A driver that did not join within its stop's 1 s (a stray) may still be
     /// ticking when the coordinator starts the next one; the second entry returns at once and is counted, so two threads
-    /// never run the tick's state at the same time. A stray blocks inside a tick only on the GPU (the wait for the oldest
-    /// command buffer in flight), which the GPU's own timeout ends; on a hung GPU the next driver's ticks would stall there too.
+    /// never run the tick's state at the same time. A stray can be blocked inside a tick wherever the tick can wait: the
+    /// GPU wait for the oldest command buffer in flight, `makeCommandBuffer()` at the queue's limit, a live source's frame
+    /// slot (ADR-0002, B73), a tap (Syphon's publish takes its own lock, the preview encodes). For as long as it is, the
+    /// next driver's ticks are skipped (`overlappingTicks` in `/metrics`); a block that never ends stops the ticking, where
+    /// a second thread in the tick would corrupt its state.
     private let ticking = Atomic<Bool>(false)
     /// Ticks that returned at once because another thread was inside the tick (B276).
     public let overlappingTicks = Atomic<Int>(0)
