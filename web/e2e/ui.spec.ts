@@ -254,6 +254,12 @@ test('patch: Hold on signal loss is set on the universe in the Universes panel, 
   await expect(row).toContainText('Go to zero');
   await page.getByRole('banner').getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(row).toContainText('Hold last values');
+  // B502: two Art-Net senders, standby by default, merged where set so
+  await expect(universes.getByLabel('Two Art-Net senders')).toHaveValue('standby');
+  await universes.getByLabel('Two Art-Net senders').selectOption('htp');
+  await expect(row).toContainText('Art-Net HTP merge');
+  await page.getByRole('banner').getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(row).not.toContainText('merge');
 });
 
 test('patch: the Layers block is laid from A 0.0.2 in one step, and one Undo puts the patch back', async ({ page }) => {

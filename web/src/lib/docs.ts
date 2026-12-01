@@ -48,6 +48,7 @@ export interface UniverseSettingsDoc {
   holdOnLoss: 'hold' | 'zero' | 'internal';
   lossTimeout: number; // seconds
   sacnPriorityMode: 'highest' | 'htp';
+  artnetMerge?: 'standby' | 'htp' | 'ltp'; // two Art-Net senders (B502); absent = standby
   pair: string; // the other protocol's universe
 }
 

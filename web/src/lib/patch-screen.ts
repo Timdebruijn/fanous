@@ -217,6 +217,10 @@ export function universeOptions(patch: readonly PatchEntry[], live: readonly Uni
 
 export const PROTOCOL_LABELS: Record<UniverseSettingsDoc['protocol'], string> = { artnet: 'Art-Net', sacn: 'sACN', both: 'Art-Net + sACN' };
 export const HOLD_LABELS: Record<UniverseSettingsDoc['holdOnLoss'], string> = { hold: 'Hold last values', zero: 'Go to zero', internal: 'UI and cues take over' };
+/** "Two Art-Net senders" (B502): the choices, and the universe row's word for a merge. */
+export const ARTNET_MERGE_LABELS: Record<NonNullable<UniverseSettingsDoc['artnetMerge']>, string> = {
+  standby: 'First in control, second standby', htp: 'Merge, highest value (HTP)', ltp: 'Merge, latest change (LTP)',
+};
 
 export interface Health {
   tone: 'green' | 'yellow' | 'red';
@@ -745,6 +749,7 @@ export function universeRows(
       PROTOCOL_LABELS[settings.protocol] ?? settings.protocol,
       settings.interface === 'any' ? 'All interfaces' : settings.interface,
       HOLD_LABELS[settings.holdOnLoss] ?? settings.holdOnLoss,
+      ...(settings.artnetMerge === 'htp' || settings.artnetMerge === 'ltp' ? [`Art-Net ${settings.artnetMerge.toUpperCase()} merge`] : []),
     ].join(' · ');
     const fed = feeds.get(id);
     const what: Pick<UniverseRow, 'text' | 'tone'> = on.length > 0 ? { text: fixturesText(on), tone: 'ok' }

@@ -3,7 +3,7 @@
 <!-- Additional terms under GPLv3 §7 apply: see LICENSE-ADDITIONAL-TERMS.md -->
 <script lang="ts">
   import { app, cmd, programmerLock } from '../lib/state.svelte';
-  import { HOLD_LABELS, PROTOCOL_LABELS, interfaceOptions, parseUniverseName, universeName, type UniverseRow } from '../lib/patch-screen';
+  import { ARTNET_MERGE_LABELS, HOLD_LABELS, PROTOCOL_LABELS, interfaceOptions, parseUniverseName, universeName, type UniverseRow } from '../lib/patch-screen';
 
   // The universes and their receive settings (B28, DESIGN §6.6). Settings belong to the universe, not to the fixtures on it.
   let { rows, open, onopen }: {
@@ -81,6 +81,17 @@
             <input class="input mono timeout" type="number" min="1" max="60" step="0.5" value={s.lossTimeout} disabled={!!lockTitle} title={lockTitle}
               onchange={(e) => set(s.id, '/lossTimeout', Number(e.currentTarget.value), e.currentTarget, String(s.lossTimeout))} />
           </label>
+          {#if s.protocol !== 'sacn'}
+            <!-- B502: Art-Net has no priority; standby is the safe choice for this fixture (docs: Two consoles) -->
+            <label class="field">
+              <span class="label">Two Art-Net senders</span>
+              <select class="select" value={s.artnetMerge ?? 'standby'} disabled={!!lockTitle} title={lockTitle} onchange={(e) => set(s.id, '/artnetMerge', e.currentTarget.value, e.currentTarget, s.artnetMerge ?? 'standby')}>
+                {#each Object.entries(ARTNET_MERGE_LABELS) as [value, label] (value)}
+                  <option {value}>{label}</option>
+                {/each}
+              </select>
+            </label>
+          {/if}
           {#if s.protocol !== 'artnet'}
             <label class="field">
               <span class="label">sACN priority</span>
