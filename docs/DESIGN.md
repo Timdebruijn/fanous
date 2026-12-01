@@ -3607,7 +3607,15 @@ groundwork and small engine pieces first):
   it was playing on, straight, until its clock reaches the target of the tick
   that stopped it, also when the channel went to the next file in that tick
   (a cut during a dissolve), whose drain waits for it; the next file starts
-  at its in point at that target (B472). Stamps more
+  at its in point at that target (B472). Only a segment that has landed is
+  held: a file cut away before the callback's clock reached its own start
+  (within about the offset less 11 ms of it) is never heard, a silent gap
+  until the next file's stamp (30 ms for cuts 40 ms apart at 100 ms, where
+  main had 120 ms). A hold that ends on a playing channel lands, so a pause
+  shorter than the hold is heard as a gap of its length; a second stop inside
+  the same hold (pause, resume, pause within about the offset) extends it,
+  and the first pause's gap is heard after the second instead of at its own
+  time (the total silence is right). Stamps more
   than a second ahead of now count as one second ahead. Until the first callback after
   launch or a device change the decoder has no (or the old) lead, so on an
   output whose lead is above 100 ms plus the tick's lead (positive leads
