@@ -18,6 +18,9 @@ struct EngineJobTests {
         #expect(EngineJob(launchctlStatus: 0, output: Self.print("\tstate = not running", "\tlast exit code = 78: EX_CONFIG")) == .notRunning)
         #expect(EngineJob(launchctlStatus: 0, output: Self.print("\tstate = not running", "\tlast exit code = 0")) == .notRunning)
         #expect(EngineJob(launchctlStatus: 113, output: "") == .notLoaded, "Could not find service")
+        // a pinned agent (B50) that KeepAlive keeps retrying reads as dead whatever the state line says between attempts
+        #expect(EngineJob(launchctlStatus: 0, output: Self.print("\tstate = spawn scheduled", "\truns = 14", "\tlast exit code = 78: EX_CONFIG")) == .notRunning)
+        #expect(EngineJob(launchctlStatus: 0, output: Self.print("\tstate = spawn scheduled", "\tlast exit code = 1")) == .unknown)
         // a state this code does not know (spawning), a failed launchctl, output it cannot read: alive, never stopped
         #expect(EngineJob(launchctlStatus: 0, output: Self.print("\tstate = spawn scheduled")) == .unknown)
         #expect(EngineJob(launchctlStatus: 1, output: "") == .unknown)
@@ -27,11 +30,13 @@ struct EngineJobTests {
     }
 
     /// The app registers afresh (and so restarts) only an engine it found dead; a running one is never touched, whether
-    /// it answers or not (port 8443 held by another program, B183; still starting; hung).
+    /// it answers or not (port 8443 held by another program, B183; still starting; hung). A job it cannot read is left
+    /// alone at launch, with a word, and registered afresh on an explicit Engine › Start Engine.
     @Test func onlyADeadEngineIsRegisteredAfresh() {
         let jobs: [EngineJob] = [.running(pid: 4242), .notRunning, .notLoaded, .unknown]
-        #expect(jobs.filter { EngineJob.reRegisters(answers: false, job: $0) } == [.notRunning, .notLoaded])
-        #expect(jobs.filter { EngineJob.reRegisters(answers: true, job: $0) }.isEmpty)
+        #expect(jobs.map { EngineJob.action(answers: false, job: $0, explicitStart: false) } == [.tellRunning(pid: 4242), .registerAfresh, .registerAfresh, .tellUnknown])
+        #expect(jobs.map { EngineJob.action(answers: false, job: $0, explicitStart: true) } == [.tellRunning(pid: 4242), .registerAfresh, .registerAfresh, .registerAfresh])
+        for explicit in [false, true] { #expect(jobs.allSatisfy { EngineJob.action(answers: true, job: $0, explicitStart: explicit) == .none }) }
     }
 
     @Test func theMenuSaysWhatRuns() {

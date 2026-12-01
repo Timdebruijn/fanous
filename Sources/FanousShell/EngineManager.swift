@@ -25,7 +25,7 @@ final class EngineManager {
     }
 
     func start() {
-        if usesAgent { startAgent() } else { startChild() }
+        if usesAgent { startAgent(explicit: false) } else { startChild() }
     }
 
     /// One line for the Engine menu: service state plus whether the engine answers on 8443, and when it does not, whether
@@ -55,7 +55,7 @@ final class EngineManager {
     /// Start: register the service when needed and kick it; in development start the child.
     func startEngine() {
         if usesAgent {
-            startAgent()
+            startAgent(explicit: true)
             run("/bin/launchctl", ["kickstart", "gui/\(getuid())/org.fanous.engine"])
         } else if child?.isRunning != true {
             startChild()
@@ -98,14 +98,16 @@ final class EngineManager {
         child = nil
     }
 
-    private func startAgent() {
+    /// `explicit`: Engine › Start Engine rather than the app's launch (`EngineJob.action`).
+    private func startAgent(explicit: Bool) {
         let service = SMAppService.agent(plistName: Self.agentPlist)
         // an ad-hoc rebuild, or the first Developer ID build over an ad-hoc registration, leaves the agent pinned to the old
         // binary's cdhash (launchd: "needs LWCR update", EX_CONFIG; a team-identifier record does not pin, measured B50): register
         // it afresh once the unregistration has finished (it completes asynchronously, a register right after it is a no-op).
-        // Only when the engine does not answer within 10 s and launchd shows no engine process (B282): re-registering
-        // restarts a running engine, which must never happen because the UI was opened during a show, nor to an engine
-        // that is starting or runs without its UI (port 8443 held by another program, B183) or hangs
+        // Only when the engine does not answer within 10 s and launchd shows no engine process (B282; an unknown job only on
+        // Start Engine): re-registering restarts a running engine, which must never happen because the UI was opened
+        // during a show, nor to an engine that is starting or runs without its UI (port 8443 held by another program,
+        // B183) or hangs
         if service.status == .enabled {
             Self.engineAnswers(within: 10) { answers in
                 guard !answers else { return }
@@ -113,14 +115,21 @@ final class EngineManager {
                     let job = Self.job()
                     DispatchQueue.main.async {
                         MainActor.assumeIsolated {
-                            if EngineJob.reRegisters(answers: answers, job: job) {
+                            switch EngineJob.action(answers: answers, job: job, explicitStart: explicit) {
+                            case .none: break
+                            case .registerAfresh:
                                 SMAppService.agent(plistName: Self.agentPlist).unregister { _ in
                                     DispatchQueue.main.async { MainActor.assumeIsolated { self.registerAgent() } }
                                 }
-                            } else if case .running(let pid) = job {
+                            case .tellRunning(let pid):
+                                // ponytail: the sheet stays after the window loads late (a slow cold start); it has an OK button
                                 self.alert(
                                     "The engine runs but does not answer",
-                                    "The engine (pid \(pid)) keeps the outputs running, but it does not answer on port 8443, so this window stays empty. Another program may hold the port, or the engine hangs: Engine › Open Logs says which. The app leaves the engine running; Engine › Restart Engine restarts it.")
+                                    "The engine (pid \(pid)) runs but does not answer on port 8443, so this window stays empty. Another program may hold the port, or the engine hangs: Engine › Open Logs says which. The app leaves the engine running; Engine › Restart Engine restarts it.")
+                            case .tellUnknown:
+                                self.alert(
+                                    "Fanous cannot tell whether the engine runs",
+                                    "It does not answer on port 8443. Engine › Open Logs shows what it did; Engine › Start Engine starts it afresh.")
                             }
                         }
                     }
