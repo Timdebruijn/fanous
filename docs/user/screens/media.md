@@ -99,7 +99,7 @@ Folder 0 has no Search and no Import.
 | Empty | "Nothing queued. Import a file or transcode one from the library." |
 
 Jobs run one at a time at low priority and pause in show mode; the show
-lock refuses new jobs but leaves a running one going. A done or
+lock refuses new jobs, and jobs already queued or running go on. A done or
 cancelled job leaves the list a minute later; a failed one stays until you
 remove it. An imported file macOS cannot open fails with the library's
 reason, "AVFoundation cannot open .webm files"; its uploaded copy stays in

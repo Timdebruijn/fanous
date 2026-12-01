@@ -119,7 +119,7 @@ wallpaper, desktop icons and widgets, the menu bar, the Dock and the pointer.
 
 | Who | May, also while the show is locked |
 |---|---|
-| Operator (an iPad) | GO, Back, Go to; the timecode switch; show mode on or off; Run checks; read every screen |
+| Operator (an iPad) | GO, Back, Go to; the timecode switch; show mode on or off; Run checks; Rescan on the Media screen; read every screen |
 | Programmer | Everything above, Acknowledge, Release, Save version, cancel or remove an ingest job, unlock (L), the Engine menu on the Mac |
 
 ## After the show

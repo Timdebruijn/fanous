@@ -15,8 +15,8 @@ the [glossary](reference/glossary.md).
 
 Creating folders, importing and transcoding need the programmer role and
 are refused while the show is locked, as are putting a file on a layer from
-the UI and changing the library root. A transcode that is already running
-when the show is locked goes on; Cancel and Remove in the ingest queue and
+the UI and changing the library root. The lock refuses new jobs; jobs
+already queued or running go on. Cancel and Remove in the ingest queue and
 Rescan keep working under the lock. Show mode, not the lock, pauses ingest.
 
 ## The library and its numbers

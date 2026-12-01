@@ -15,20 +15,15 @@
     invalidCount,
     loadLibrary,
     send,
+    uploadFiles,
     type LibraryItem,
     type LibrarySnapshot,
+    type Upload,
   } from '../lib/media';
   import { folderZeroItems, layerNumbers, layersShowing, zeroCaption, zeroDot, zeroGroups } from '../lib/layers';
   import { lowestFree } from '../lib/outputs';
   import { lockTitle } from '../lib/show';
-  import { SHOW_LOCKED } from '../lib/errors';
   import { plural } from '../lib/system';
-
-  interface Upload {
-    name: string;
-    status: 'waiting' | 'uploading' | 'queued' | 'failed';
-    error?: string;
-  }
 
   let library = $state.raw<LibrarySnapshot | null>(null);
   let loads = $state(0);
@@ -148,16 +143,12 @@
     if (files.length === 0 || folder == null) return;
     uploading = true;
     uploads = files.map((file) => ({ name: file.name, status: 'waiting' }));
-    for (const [index, file] of files.entries()) {
-      // the show locked meanwhile: the engine would answer a large file "body too large" (B154), so say why here
-      if (app.project.showLock) {
-        uploads[index] = { name: file.name, status: 'failed', error: SHOW_LOCKED };
-        continue;
-      }
-      uploads[index].status = 'uploading';
-      const error = await send(`/api/upload/${folder}/${encodeURIComponent(file.name)}`, { method: 'PUT', body: file, headers: authHeaders() });
-      uploads[index] = error ? { name: file.name, status: 'failed', error } : { name: file.name, status: 'queued' };
-    }
+    await uploadFiles(
+      files,
+      (file) => send(`/api/upload/${folder}/${encodeURIComponent(file.name)}`, { method: 'PUT', body: file, headers: authHeaders() }),
+      () => app.project.showLock,
+      (index, state) => (uploads[index] = state),
+    );
     uploading = false;
   }
 </script>
@@ -206,7 +197,7 @@
           <label class="field grow"><span>Name</span><input class="input" type="text" bind:value={newName} placeholder="Intro" required /></label>
           <div class="create-actions">
             <button type="button" class="btn btn-ghost" onclick={() => (creating = false)}>Cancel</button>
-            <button type="submit" class="btn btn-primary">Create</button>
+            <button type="submit" class="btn btn-primary" disabled={writeLock !== undefined} title={writeLock}>Create</button>
           </div>
         </form>
       {/if}
