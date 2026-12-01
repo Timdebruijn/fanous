@@ -58,11 +58,17 @@ public final class LayerAudioChannel: @unchecked Sendable {
     /// on it or the drift has changed sign (B394). Also how far past the ring's tail the clock may run before the
     /// producer reseeks (`needsReseek`).
     public static let driftToleranceFrames = 960
-    /// 2 ms: the most one pull consumes more or fewer frames than it plays.
-    public static let maxCorrectionFrames = 96
+    /// The most one pull of `frames` consumes more or fewer frames than it plays: 0.5 % of the callback, rounded up
+    /// (3 frames at 480 or 512, 6 at 1024), so a correction plays the ring at most about 0.6 % faster or slower, about
+    /// 10 cents (B445; the old 96 frames were up to 3 semitones up, 3.6 down). Rounded up so a speed within the 0.5 %
+    /// the compositor plays sound at (100 ± 0.5 %) is always followed. 20 ms take about 3.4 s at 512-frame callbacks,
+    /// 50 ms about 8.5 s.
+    /// ponytail: one whole frame per callback at least, so below 200-frame callbacks the rate is higher (0.78 % at
+    /// 128); a fractional step carried across callbacks if an output runs such small buffers.
+    public static func maxCorrectionFrames(perCallback frames: Int) -> Int { (frames + 199) / 200 }
     /// 100 ms: beyond this the audio is too far off to nudge back. The producer reseeks, and until it has the
     /// consumer stays silent (and counts an underrun) instead of correcting towards stale audio.
-    /// ponytail: a guess. Up to 100 ms off, the 2 ms-per-callback correction takes at most ~0.5 s at 480-frame callbacks (~1 s at 1024); tune from the drift statistics.
+    /// ponytail: a guess. Up to 100 ms off, the correction takes up to about 17 s (0.6 % of the time); tune from the drift statistics.
     public static let resyncThresholdFrames = 4800
 
     private static let rate = Double(sampleRate)
@@ -406,7 +412,7 @@ public final class LayerAudioChannel: @unchecked Sendable {
 
     /// Adds `frames` frames to `left` / `right`, scaled by volume and pan, and consumes them from the ring.
     /// Follows the layer clock (`wantedPTS`): beyond ±20 ms it starts consuming more frames than it plays (audio
-    /// behind) or fewer (audio ahead), at most 96 more or fewer per call, resampled over the whole callback so the
+    /// behind) or fewer (audio ahead), at most 0.5 % of the callback more or fewer, rounded up (`maxCorrectionFrames`), resampled over the whole callback so the
     /// waveform has no jump (B321), and keeps doing so until the audio is on the clock or the drift has changed sign,
     /// not only until it is inside the window (B394); an underrun starts the same correction for the frames it missed.
     /// Beyond ±100 ms it stays silent until the producer has
@@ -491,14 +497,15 @@ public final class LayerAudioChannel: @unchecked Sendable {
             peakDriftMicros.max(abs(drift) * 1_000_000 / Self.sampleRate, ordering: .relaxed)
             if abs(drift) > Self.driftToleranceFrames { correcting = drift < 0 ? -1 : 1 }
             if correcting != 0 {
+                let step = Self.maxCorrectionFrames(perCallback: frames)
                 if (drift < 0) != (correcting < 0) {
                     correcting = 0  // the drift changed sign (a nudge overshot by the clock's jitter): done, no nudging back
                 } else if correcting < 0 {
-                    drops = min(Self.maxCorrectionFrames, -drift, available)
+                    drops = min(step, -drift, available)
                 } else {
-                    repeats = min(Self.maxCorrectionFrames, drift, frames - 1)
+                    repeats = min(step, drift, frames - 1)
                 }
-                if abs(drift) <= Self.maxCorrectionFrames { correcting = 0 }  // this pull puts the audio on the clock
+                if abs(drift) <= step { correcting = 0 }  // this pull puts the audio on the clock
             }
             if drops > 0 || repeats > 0 { correctionCount.add(1, ordering: .relaxed) }
         }
@@ -516,9 +523,9 @@ public final class LayerAudioChannel: @unchecked Sendable {
         if corrected {
             assert(lead == 0 && skip == 0)  // a landing sets the drift to 0, so no correction runs in the same pull
             // B321: the correction is spread over the callback, a resample instead of a cut. `consumed` ring frames (the
-            // drop: the callback plus up to 96, the repeat: the callback less up to 96) are read at a constant step by
+            // drop: the callback plus up to `step`, the repeat: the callback less up to `step`) are read at a constant step by
             // linear interpolation into `outputs` frames, the first on the frame after the last one heard, the last on
-            // the last one consumed, so the waveform runs on without a jump: up to 2 ms faster or slower for one callback.
+            // the last one consumed, so the waveform runs on without a jump: about 0.6 % faster or slower (B445).
             let outputs = drops > 0 ? min(frames, usable - drops) : min(frames, repeats + usable)
             consumed = outputs - repeats + drops
             let span = max(1, outputs - 1)

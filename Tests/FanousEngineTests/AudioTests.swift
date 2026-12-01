@@ -534,8 +534,9 @@ extension LayerAudioChannel {
         #expect(channel.bufferedFrames == LayerAudioChannel.capacity - 960)
     }
 
-    /// A lag of 30 ms during playback (a stall) is nudged out 2 ms per pull until the audio is on the clock: 15
-    /// corrections. The old code stopped at the window's edge after 5 and left 18 to 20 ms for the clip (B394).
+    /// A lag of 30 ms during playback (a stall) is nudged out 3 frames per 480-frame pull (B445) until the audio is on
+    /// the clock: 480 corrections, 4.8 s. The old code stopped at the window's edge (B394); before B445 it took 96
+    /// frames a pull, 15 corrections.
     @Test func dropsFramesWhenAudioIsBehindAndConvergesToTheClock() {
         let source = RampSource()
         let channel = LayerAudioChannel()
@@ -547,15 +548,15 @@ extension LayerAudioChannel {
 
         let lead = 1440  // from here the layer clock runs 30 ms ahead of the audio (a drift during playback)
         var consumedTotal = frames
-        var previous = channel.bufferedFrames
         var firstPeak = 0.0
-        for k in 1..<17 {
+        for k in 1..<482 {
             let wanted = Double(lead + k * frames) / 48_000
             channel.setState(wantedPTS: wanted, active: true, volume: 1, pan: 0)
+            channel.fill(source, wanted: wanted)  // the ring holds 250 ms: topped up, never reseeked (30 ms is inside the threshold)
+            let before = channel.bufferedFrames
             let out = Self.pull(channel, frames: frames, wanted: wanted)
-            let consumed = previous - channel.bufferedFrames
-            previous = channel.bufferedFrames
-            #expect(consumed >= frames && consumed - frames <= LayerAudioChannel.maxCorrectionFrames, "pull \(k) consumed \(consumed)")
+            let consumed = before - channel.bufferedFrames
+            #expect(consumed >= frames && consumed - frames <= 3, "pull \(k) consumed \(consumed)")
             // gain is steady after the first pull: the output is the source ramp, from the frame after the last one
             // heard to the last one consumed (B321: the dropped frames are spread over the callback, not cut at its start)
             #expect(out.left[0] == Float(consumedTotal))
@@ -566,17 +567,50 @@ extension LayerAudioChannel {
             consumedTotal += consumed
         }
         #expect(abs(firstPeak - 30) < 0.01, "first drifted pull saw \(firstPeak) ms")
-        // 30 ms -> 0 at 2 ms per pull: 15 corrections (the last one of the 96 frames left), then no more.
-        #expect(channel.statistics.corrections == 15)
-        #expect(consumedTotal == 17 * frames + lead)
+        // 30 ms -> 0 at 3 frames per pull: 480 corrections, then no more.
+        #expect(channel.statistics.corrections == 480)
+        #expect(consumedTotal == 482 * frames + lead)
         channel.resetPeakDrift()
-        for k in 17..<21 {
+        for k in 482..<486 {
             let wanted = Double(lead + k * frames) / 48_000
             Self.pull(channel, frames: frames, wanted: wanted)
         }
         #expect(channel.statistics.maxDriftMillis < 0.1)
-        #expect(channel.statistics.corrections == 15)
+        #expect(channel.statistics.corrections == 480)
         #expect(channel.statistics.underruns == 0)
+    }
+
+    /// B445: how fast a correction plays and how long it runs, at 512-frame callbacks (this Mac's output), for a lag
+    /// and a lead of just over 20 ms (where a correction starts) and of 50 ms. The rate stays within 0.6 % (3 frames
+    /// in 512, about 10 cents: the old 96 frames were +3 or −3.6 semitones), and the audio ends on the clock: about
+    /// 3.6 s for 21 ms and 8.5 s for 50 ms.
+    @Test(arguments: [21, 50, -21, -50]) func aCorrectionIsSlowAndEndsOnTheClock(clockAheadMillis: Int) {
+        let source = RampSource()
+        let channel = LayerAudioChannel()
+        let frames = 512
+        channel.setState(wantedPTS: 1, active: true, volume: 1, pan: 0)
+        channel.fill(source, wanted: 1)
+        Self.pull(channel, frames: frames, wanted: 1)  // landed
+        var rate = 0.0
+        var pulls = 0
+        for k in 1..<2000 {
+            let wanted = 1 + Double(clockAheadMillis) / 1000 + Double(k * frames) / 48_000
+            channel.setState(wantedPTS: wanted, active: true, volume: 1, pan: 0)
+            channel.fill(source, wanted: wanted)
+            let before = channel.bufferedFrames
+            let corrections = channel.statistics.corrections
+            Self.pull(channel, frames: frames, wanted: wanted)
+            rate = max(rate, abs(Double(before - channel.bufferedFrames - frames)) / Double(frames))
+            if channel.statistics.corrections > corrections { pulls = k }
+        }
+        let seconds = Double(pulls * frames) / 48_000
+        let frameLag = abs(clockAheadMillis) * 48
+        #expect(rate <= 3.0 / 512 + 1e-9, "the fastest pull played \(rate * 100) % off")
+        #expect(abs(seconds - Double(frameLag / 3) * 512 / 48_000) < 0.05, "corrected in \(seconds) s")
+        #expect(channel.statistics.underruns == 0)
+        channel.resetPeakDrift()
+        Self.pull(channel, frames: frames, wanted: 1 + Double(clockAheadMillis) / 1000 + Double(2000 * frames) / 48_000)
+        #expect(channel.statistics.maxDriftMillis < 0.1)
     }
 
     /// B394: a retrigger within 100 ms of a start (the compositor says so with `jumped`) is a new segment: the
@@ -639,20 +673,20 @@ extension LayerAudioChannel {
         channel.fill(source, wanted: 0)
         Self.pull(channel, frames: 480, wanted: 0)
         let lead = 1440  // the clock runs 30 ms ahead: a correction starts
-        var previous = channel.bufferedFrames
-        for k in 1..<14 {
+        for k in 1..<417 {
+            channel.fill(source, wanted: Double(lead + k * 480) / 48_000)
             Self.pull(channel, frames: 480, wanted: Double(lead + k * 480) / 48_000)
-            previous = channel.bufferedFrames
         }
-        #expect(channel.statistics.corrections == 13)  // 192 frames of lag left
+        var previous = channel.bufferedFrames
+        #expect(channel.statistics.corrections == 416)  // 3 frames each: 192 frames of lag left
         // The clock reads 300 frames early on this pull (jitter): the audio is 108 frames ahead now.
-        Self.pull(channel, frames: 480, wanted: Double(lead + 14 * 480 - 300) / 48_000)
+        Self.pull(channel, frames: 480, wanted: Double(lead + 417 * 480 - 300) / 48_000)
         #expect(previous - channel.bufferedFrames == 480)  // neither dropped nor repeated
-        #expect(channel.statistics.corrections == 13)
+        #expect(channel.statistics.corrections == 416)
         previous = channel.bufferedFrames
-        Self.pull(channel, frames: 480, wanted: Double(lead + 15 * 480) / 48_000)  // the clock is back on its line
+        Self.pull(channel, frames: 480, wanted: Double(lead + 418 * 480) / 48_000)  // the clock is back on its line
         #expect(previous - channel.bufferedFrames == 480)  // 192 frames inside the window: left alone
-        #expect(channel.statistics.corrections == 13)
+        #expect(channel.statistics.corrections == 416)
     }
 
     /// B394: a landing that empties the ring (it held the lag plus less than one callback) underruns for the rest of
@@ -679,20 +713,20 @@ extension LayerAudioChannel {
             return source.read(buffer, n)
         }, seek: { source.seek($0) })
         #expect(between?.buffered == 0 && between?.underruns == 2)  // the drained pull counted the first
-        var previous = channel.bufferedFrames
-        for k in 1..<5 {
+        for k in 1..<96 {
             let wanted = 2.0 + Double(100 + k * 480) / 48_000
             channel.setState(wantedPTS: wanted, active: true, volume: 1, pan: -1)
+            channel.fill(source, wanted: wanted)
+            let before = channel.bufferedFrames
             Self.pull(channel, frames: 480, wanted: wanted)
-            let consumed = previous - channel.bufferedFrames
-            previous = channel.bufferedFrames
-            #expect(consumed - 480 <= LayerAudioChannel.maxCorrectionFrames, "pull \(k) consumed \(consumed)")
+            let consumed = before - channel.bufferedFrames
+            #expect(consumed - 480 <= 3, "pull \(k) consumed \(consumed)")
         }
-        #expect(channel.statistics.corrections == 3)  // 280 frames: 96, 96, 88
+        #expect(channel.statistics.corrections == 94)  // 280 frames: 93 of 3, then 1
         channel.resetPeakDrift()
-        Self.pull(channel, frames: 480, wanted: 2.0 + Double(100 + 5 * 480) / 48_000)
+        Self.pull(channel, frames: 480, wanted: 2.0 + Double(100 + 96 * 480) / 48_000)
         #expect(channel.statistics.maxDriftMillis < 0.1)
-        #expect(channel.statistics.corrections == 3)
+        #expect(channel.statistics.corrections == 94)
     }
 
     /// B394: a segment that starts ahead of the clock (a clock that jumped back less than the window before the
@@ -928,16 +962,16 @@ extension LayerAudioChannel {
         #expect(landed.left.contains { $0 != 0 })
         #expect(channel.bufferedFrames == LayerAudioChannel.capacity - 4320 - 480)
         #expect(channel.statistics.corrections == 0)
-        // 90 ms off during playback (inside the 100 ms window) is nudged, 2 ms per pull.
+        // 90 ms off during playback (inside the 100 ms window) is nudged, 3 frames per 480-frame pull (B445).
         let nudged = Self.pull(channel, frames: 480, wanted: 0.190)
         #expect(nudged.left.contains { $0 != 0 })
-        #expect(channel.bufferedFrames == LayerAudioChannel.capacity - 4320 - 480 - 480 - LayerAudioChannel.maxCorrectionFrames)
+        #expect(channel.bufferedFrames == LayerAudioChannel.capacity - 4320 - 480 - 480 - 3)
         #expect(channel.statistics.corrections == 1)
     }
 
-    /// The consumer alone (no producer fill, so no reseek): a clock that steps back 30 ms during playback leaves the
-    /// audio ahead; it is repeated 2 ms per pull until it is on the clock, 15 corrections (B394: the old code stopped
-    /// at the window's edge after 5).
+    /// A clock that steps back 30 ms during playback leaves the audio ahead (inside the threshold: topped up, not
+    /// reseeked); it is played slower, 3 frames per 480-frame pull (B445), until it is on the clock: 480 corrections
+    /// (B394: the old code stopped at the window's edge).
     @Test func repeatsFramesWhenAudioIsAheadUntilItIsOnTheClock() {
         let source = RampSource()
         let channel = LayerAudioChannel()
@@ -946,19 +980,19 @@ extension LayerAudioChannel {
         Self.pull(channel, frames: 480, wanted: 0.050)  // landed; the head is at 60 ms
 
         let frames = 480
-        var previous = channel.bufferedFrames
-        for k in 0..<17 {
+        for k in 0..<482 {
             let wanted = 0.030 + Double(k * frames) / 48_000  // the clock stepped back: 30 ms behind the audio
             channel.setState(wantedPTS: wanted, active: true, volume: 1, pan: -1)
+            channel.fill(source, wanted: wanted)
+            let before = channel.bufferedFrames
             Self.pull(channel, frames: frames, wanted: wanted)
-            let consumed = previous - channel.bufferedFrames
-            previous = channel.bufferedFrames
-            #expect(consumed <= frames && frames - consumed <= LayerAudioChannel.maxCorrectionFrames, "pull \(k) consumed \(consumed)")
-            if k == 7 { #expect(channel.statistics.corrections == 8, "still correcting inside the window") }
+            let consumed = before - channel.bufferedFrames
+            #expect(consumed <= frames && frames - consumed <= 3, "pull \(k) consumed \(consumed)")
+            if k == 400 { #expect(channel.statistics.corrections == 401, "still correcting inside the window") }
         }
-        #expect(channel.statistics.corrections == 15)
+        #expect(channel.statistics.corrections == 480)
         channel.resetPeakDrift()
-        Self.pull(channel, frames: frames, wanted: 0.030 + 17 * Double(frames) / 48_000)
+        Self.pull(channel, frames: frames, wanted: 0.030 + 482 * Double(frames) / 48_000)
         #expect(channel.statistics.maxDriftMillis < 0.1)
     }
 
@@ -967,7 +1001,8 @@ extension LayerAudioChannel {
     /// through a whole 30 ms correction at 512-frame callbacks, from one pull on the clock before it to two after,
     /// at eight phases. The old hard drop jumped by up to twice the amplitude between two samples, the old repeat held
     /// one sample for 2 ms (a kink as steep as the sine's own steepest step). Checked: the largest step between
-    /// adjacent samples stays under the sine's own at the fastest playback rate of a correction (607 frames into 512),
+    /// adjacent samples stays under the sine's own at the fastest playback rate of a correction (515 frames into 512
+    /// since B445, 607 before),
     /// and the largest change of that step (second difference) under half the sine's steepest step.
     @Test(arguments: [30, -30]) func aCorrectionHasNoJumpInTheWaveform(clockAheadMillis: Int) {
         let frames = 512
@@ -980,17 +1015,18 @@ extension LayerAudioChannel {
             channel.fill(wanted: 0.050, read: { source.read($0, $1) }, seek: { source.seek($0) })
             Self.pull(channel, frames: frames, wanted: 0.050)  // landed; the gain ramps from 0 here
             var out: [Float] = []
-            for k in 1..<19 {  // k == 1 on the clock, then the clock is 30 ms ahead (drop) or behind (repeat): 15 corrections, two pulls after
+            for k in 1..<484 {  // k == 1 on the clock, then the clock is 30 ms ahead (drop) or behind (repeat): 480 corrections, two pulls after
                 let wanted = 0.050 + Double(k * frames) / 48_000 + (k > 1 ? Double(clockAheadMillis) / 1000 : 0)
+                channel.fill(wanted: wanted, read: { source.read($0, $1) }, seek: { source.seek($0) })
                 out += Self.pull(channel, frames: frames, wanted: wanted).left
             }
-            #expect(channel.statistics.corrections == 15)
+            #expect(channel.statistics.corrections == 480)
             for i in 2..<out.count {
                 worst.step = max(worst.step, Double(abs(out[i] - out[i - 1])))
                 worst.bend = max(worst.bend, Double(abs(out[i] - 2 * out[i - 1] + out[i - 2])))
             }
         }
-        #expect(worst.step < omega * Double(frames + LayerAudioChannel.maxCorrectionFrames - 1) / Double(frames - 1), "step \(worst.step)")
+        #expect(worst.step < omega * Double(frames + LayerAudioChannel.maxCorrectionFrames(perCallback: frames) - 1) / Double(frames - 1), "step \(worst.step)")
         #expect(worst.bend < omega / 2, "second difference \(worst.bend)")
     }
 
@@ -1003,10 +1039,10 @@ extension LayerAudioChannel {
         channel.fill(source, wanted: 0)  // tail 12 000
         Self.pull(channel, frames: 11_800, wanted: 0)  // landed, the gain ramped: head 11 800
         channel.fill(source, wanted: 11_800.0 / 48_000)  // tail 23 800: the head is 200 frames before the storage end
-        var out = Self.pull(channel, frames: 480, wanted: Double(11_800 + 1440) / 48_000)  // 30 ms behind: drop 96
-        #expect(channel.bufferedFrames == 12_000 - 576 && channel.statistics.corrections == 1)
-        for k in 0..<480 {  // the ramp is linear, so its interpolation is exact: 576 frames at a step of 575/479
-            let expected = 11_800 + Float(k) * 575 / 479
+        var out = Self.pull(channel, frames: 480, wanted: Double(11_800 + 1440) / 48_000)  // 30 ms behind: drop 3
+        #expect(channel.bufferedFrames == 12_000 - 483 && channel.statistics.corrections == 1)
+        for k in 0..<480 {  // the ramp is linear, so its interpolation is exact: 483 frames at a step of 482/479
+            let expected = 11_800 + Float(k) * 482 / 479
             #expect(abs(out.left[k] - expected) < 0.01 && abs(out.right[k] + expected) < 0.01, "frame \(k): \(out.left[k])")
         }
 
@@ -1014,11 +1050,11 @@ extension LayerAudioChannel {
         other.setState(wantedPTS: 0, active: true, volume: 1, pan: 0)
         other.fill(source, wanted: 0)
         Self.pull(other, frames: 480, wanted: 0)  // landed
-        Self.pull(other, frames: 11_000, wanted: 480.0 / 48_000)  // on the clock: 520 frames left
-        out = Self.pull(other, frames: 480, wanted: Double(11_480 + 1440) / 48_000)  // 30 ms behind: drop 96 of 520
+        Self.pull(other, frames: 11_039, wanted: 480.0 / 48_000)  // on the clock: 481 frames left
+        out = Self.pull(other, frames: 480, wanted: Double(11_519 + 1440) / 48_000)  // 30 ms behind: drop 3 of 481
         #expect(other.bufferedFrames == 0 && other.statistics.corrections == 1 && other.statistics.underruns == 1)
-        #expect(out.left[0] == 11_480 && out.left[423] == 11_999 && out.right[423] == -11_999)  // 520 frames into 424
-        #expect(out.left[424...].allSatisfy { $0 == 0 } && out.right[424...].allSatisfy { $0 == 0 })
+        #expect(out.left[0] == 11_519 && out.left[477] == 11_999 && out.right[477] == -11_999)  // 481 frames into 478
+        #expect(out.left[478...].allSatisfy { $0 == 0 } && out.right[478...].allSatisfy { $0 == 0 })
     }
 
     @Test func ringKeepsTheRampContinuousAcrossTheWrap() {
