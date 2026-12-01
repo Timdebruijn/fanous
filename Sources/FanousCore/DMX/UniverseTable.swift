@@ -162,8 +162,9 @@ public struct SACNUniverseMerger: Sendable {
 /// Physical value is a new sender (with a standby present, a third, ignored until the old key leaves); two senders behind
 /// one address and Physical value (a NAT) are one sender. Not the spec's HTP merge: on this fixture it would mix a 16-bit
 /// value's coarse byte from one console with the fine byte from the other, take the higher clip number, and let one
-/// console's Blackout beat the other's Normal. ArtAddress (merge modes, AcCancelMerge) is not parsed. A frame is 512
-/// bytes per sender, written in place: no allocation per packet once both senders are known.
+/// console's Blackout beat the other's Normal. ArtAddress AcCancelMerge from one of the two senders hands it control at its
+/// next packet (`cancelMerge`); the rest of ArtAddress is ignored. A frame is 512 bytes per sender, written in place: no
+/// allocation per packet once both senders are known.
 public struct ArtNetUniverseState: Sendable, Equatable {
     /// An owner and a standby.
     public static let maxSenders = 2
@@ -196,13 +197,15 @@ public struct ArtNetUniverseState: Sendable, Equatable {
     private struct Cancel: Equatable {
         var host: String
         var at: TimeInterval
+        var lapse: TimeInterval
     }
     private var cancel: Cancel?
-    /// A cancel that sees no ArtDmx of the two senders within this long lapses.
+    /// A cancel that sees no ArtDmx of its sender within this long lapses (`UniverseTable.cancelLapse` for tests).
     public static let cancelLapse: TimeInterval = 3
-    /// What happened that the operator is told (`UniverseTable.takeNotices`): a second sender joined, a cancel moved
-    /// control. Cleared by the table after each packet.
+    /// What happened that the operator is told (`UniverseTable.takeNotices`): a second sender joined, a cancel or the
+    /// owner's silence moved control (`silence`: how long the old owner was silent). Cleared by the table.
     var notice: UniverseTable.Notice.Kind?
+    var silence: TimeInterval = 0
     /// Two senders: an owner and a standby, which Art-Net cannot rank (the live document's `conflict`).
     public var conflict: Bool { senders.count == 2 }
     /// Packets of a third sender ignored; `UniverseTable` collects them.
@@ -239,6 +242,7 @@ public struct ArtNetUniverseState: Sendable, Equatable {
             senders.append(Sender(host: source, physical: packet.physical))
             index = senders.count - 1
             changed = true
+            cancel = nil  // a cancel was asked of the pair before this one
         }
         guard let found = index else {
             ignored += 1
@@ -247,11 +251,11 @@ public struct ArtNetUniverseState: Sendable, Equatable {
         let accepted = senders[found].take(packet, at: time)
         if changed, senders.count == 2 { notice = .secondSender }
         if let pending = cancel {
-            // our reading of AcCancelMerge: the asking console's next packet takes control; one from an address that is
-            // neither sender lets the next packet of either take it (the specification's "next ArtDmx")
-            if time - pending.at > Self.cancelLapse || senders.count < 2 {
+            // ours: only the asking console's own next packet takes control (`cancelMerge` takes a cancel only from one of
+            // the two senders)
+            if time - pending.at > pending.lapse || senders.count < 2 {
                 cancel = nil
-            } else if accepted, senders[found].host == pending.host || !senders.contains(where: { $0.host == pending.host }) {
+            } else if accepted, senders[found].host == pending.host {
                 cancel = nil
                 if ownerIndex != found {
                     ownerIndex = found
@@ -259,11 +263,15 @@ public struct ArtNetUniverseState: Sendable, Equatable {
                 }
             }
         }
+        let before = ownerIndex
+        let silent = ownerIndex.map { time - senders[$0].lastSeen } ?? 0
         ownerIndex = Self.owner(of: senders, current: ownerIndex, at: time, takeover: takeover)
-        if dropSilentStandby(at: time, takeover: takeover) { changed = true }  // the old owner after a takeover
-        if changed || ownerIndex != owner, let owner = ownerIndex {
-            lastSource = senders.count == 2 ? "\(senders[owner].name) (\(senders[1 - owner].name) standby)" : senders[owner].name
+        if before != nil, ownerIndex != before {
+            notice = .takenByTimeout
+            silence = silent
         }
+        if dropSilentStandby(at: time, takeover: takeover) { changed = true }  // the old owner after a takeover
+        if changed || ownerIndex != owner { updateSource() }
         guard accepted else { return false }
         if let owner = ownerIndex, isSender(senders[owner]) {
             owned = true
@@ -272,18 +280,40 @@ public struct ArtNetUniverseState: Sendable, Equatable {
         return true
     }
 
-    /// The sender that does not own the universe leaves once it has been silent for `takeover`; true when one left.
+    private mutating func updateSource() {
+        guard let owner = ownerIndex else { return }
+        lastSource = senders.count == 2 ? "\(senders[owner].name) (\(senders[1 - owner].name) standby)" : senders[owner].name
+    }
+
+    /// The sender that does not own the universe leaves once it has been silent for `takeover`; true when one left. A
+    /// pending cancel goes with the pair it was asked of.
     private mutating func dropSilentStandby(at time: TimeInterval, takeover: TimeInterval) -> Bool {
         guard senders.count == 2, let owner = ownerIndex, time - senders[1 - owner].lastSeen > takeover else { return false }
         senders.remove(at: 1 - owner)
         ownerIndex = 0
+        cancel = nil
         return true
     }
 
-    /// ArtAddress AcCancelMerge from `host`: with two senders, the next ArtDmx decides who controls the universe.
-    public mutating func cancelMerge(from host: String, at time: TimeInterval) {
-        guard senders.count == 2 else { return }
-        cancel = Cancel(host: host, at: time)
+    /// The table's tick: a standby silent for the takeover time leaves, so a universe whose consoles both stopped no
+    /// longer reports two senders (`conflict`, the source text).
+    mutating func expire(at time: TimeInterval, timeout: TimeInterval) {
+        if dropSilentStandby(at: time, takeover: max(timeout, Self.refreshFloor)) { updateSource() }
+    }
+
+    /// ArtAddress AcCancelMerge from `host` (ours): only where `host` is one of the universe's two senders does its next
+    /// ArtDmx take control. A cancel from any other address does nothing here: honoured from a third party, it would
+    /// hand control to whichever sender came next, so a host repeating it could swap control many times a second, and a
+    /// backup's one cancel would move universes where it is not a sender at all.
+    public mutating func cancelMerge(from host: String, at time: TimeInterval, lapse: TimeInterval = Self.cancelLapse) {
+        guard senders.count == 2, senders.contains(where: { $0.host == host }) else { return }
+        cancel = Cancel(host: host, at: time, lapse: lapse)
+    }
+
+    /// Whether `host` is the standby, for the "DMX receiving" line.
+    public func isStandby(_ host: String) -> Bool {
+        guard senders.count == 2, let owner = ownerIndex else { return false }
+        return senders[1 - owner].host == host
     }
 
     /// Whether `source` (an address) is the owner or the standby.
@@ -408,18 +438,29 @@ public struct UniverseTable: Sendable {
         for id in fed {
             guard let i = entries.index(forKey: id), let kind = entries.values[i].artnet.notice else { continue }
             entries.values[i].artnet.notice = nil
-            notices.append(Notice(universe: id, kind: kind, source: entries.values[i].artnet.lastSource))
+            notices.append(Notice(universe: id, kind: kind, source: entries.values[i].artnet.lastSource, silence: entries.values[i].artnet.silence))
         }
         return fed
     }
 
     /// What the operator is told about Art-Net senders (B306), for the store to log.
     public struct Notice: Equatable, Sendable {
-        public enum Kind: Sendable { case secondSender, takenByCancel }
+        public enum Kind: Sendable { case secondSender, takenByCancel, takenByTimeout }
         public var universe: UniverseID
         public var kind: Kind
         /// The universe's source text after it: "10.0.0.1 (10.0.0.2 standby)".
         public var source: String
+        /// `takenByTimeout`: how long the old owner was silent.
+        public var silence: TimeInterval = 0
+        /// What the store rate-limits a notice's log line by.
+        public struct Key: Hashable, Sendable {
+            public var universe: UniverseID
+            public var kind: Kind
+            public init(universe: UniverseID, kind: Kind) {
+                self.universe = universe
+                self.kind = kind
+            }
+        }
     }
     private var notices: [Notice] = []
 
@@ -430,13 +471,20 @@ public struct UniverseTable: Sendable {
         return notices
     }
 
-    /// ArtAddress AcCancelMerge from `host`: every universe with two Art-Net senders lets its next ArtDmx decide.
+    /// How long a cancel waits for its sender's next packet; tests on the real clock widen it.
+    public var cancelLapse = ArtNetUniverseState.cancelLapse
+
+    /// Whether `host` is an Art-Net universe's standby.
+    public func isStandby(_ id: UniverseID, _ host: String) -> Bool { entries[id]?.artnet.isStandby(host) ?? false }
+
+    /// ArtAddress AcCancelMerge from `host`: every universe where it is one of the two Art-Net senders takes its next
+    /// ArtDmx as a claim of control. (The interface filter is passed by definition: the host is a sender there.)
     public mutating func cancelMerge(from host: String, at time: TimeInterval) {
         ids.removeAll(keepingCapacity: true)
         ids.append(contentsOf: entries.keys)
         for id in ids {
             guard let i = entries.index(forKey: id) else { continue }
-            entries.values[i].artnet.cancelMerge(from: host, at: time)
+            entries.values[i].artnet.cancelMerge(from: host, at: time, lapse: cancelLapse)
         }
     }
 
@@ -570,6 +618,7 @@ public struct UniverseTable: Sendable {
                 continue
             }
             entries.values[i].sacn.expire(at: time)
+            entries.values[i].artnet.expire(at: time, timeout: settings(for: id).lossTimeout)
             refresh(id, at: time)
         }
     }

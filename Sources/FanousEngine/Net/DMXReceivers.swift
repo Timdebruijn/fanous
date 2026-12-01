@@ -8,7 +8,8 @@ import Logging
 import Network
 import Synchronization
 
-/// Art-Net 4 on UDP 6454: ArtDmx into the store, ArtPoll answered with ArtPollReply (unicast to the poller).
+/// Art-Net 4 on UDP 6454: ArtDmx into the store, ArtPoll and ArtAddress answered with ArtPollReply (unicast to the
+/// sender); of ArtAddress only AcCancelMerge acts (B306).
 public final class ArtNetReceiver: @unchecked Sendable {
     private let store: DMXStore
     private let logger: Logger

@@ -172,20 +172,32 @@ public final class DMXStore: @unchecked Sendable {
         table.cancelMerge(from: source, at: now)
     }
 
-    /// When a universe last warned of a second Art-Net sender: once a minute per universe at most.
-    private var conflictWarned: [UniverseID: TimeInterval] = [:]
+    /// When a universe last logged each kind of Art-Net notice: once a minute per universe and kind at most (logging
+    /// takes a lock and writes, on the DMX queue).
+    private var noticeLogged: [UniverseTable.Notice.Key: TimeInterval] = [:]
 
     private func tell(_ notice: UniverseTable.Notice, at now: TimeInterval) {
+        let key = UniverseTable.Notice.Key(universe: notice.universe, kind: notice.kind)
+        if let last = noticeLogged[key], now - last < 60 { return }
+        noticeLogged[key] = now
         switch notice.kind {
         case .secondSender:
-            if let last = conflictWarned[notice.universe], now - last < 60 { return }
-            conflictWarned[notice.universe] = now
             logger.warning(
                 "two Art-Net senders on one universe; Art-Net has no priority: the first is in control, the other standby",
                 metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)"])
         case .takenByCancel:
             logger.info("Art-Net control of a universe taken (AcCancelMerge)", metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)"])
+        case .takenByTimeout:
+            logger.info(
+                "Art-Net control of a universe passed to the standby: the sender in control was silent for \(String(format: "%.1f", notice.silence)) s",
+                metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)"])
         }
+    }
+
+    /// The lapse of an Art-Net cancel (tests on the real clock widen it).
+    var artnetCancelLapse: TimeInterval {
+        get { table.cancelLapse }
+        set { table.cancelLapse = newValue }
     }
 
     /// `receivedAt`: when the packet reached the socket (the kernel's time, B311), where dmxToPhoton starts; `now`, the
@@ -359,7 +371,8 @@ public final class DMXStore: @unchecked Sendable {
             }
             lines -= 1
             announced.insert(pair)
-            let what = priority.map { "\(universe) from \(source) (priority \($0))" } ?? "\(universe) from \(source)"
+            let what = priority.map { "\(universe) from \(source) (priority \($0))" }
+                ?? (table.isStandby(universe, source) ? "\(universe) from \(source) (standby)" : "\(universe) from \(source)")
             logger.info("DMX receiving", metadata: ["universe": "\(what)"])
         }
         lastAnnounced = pair

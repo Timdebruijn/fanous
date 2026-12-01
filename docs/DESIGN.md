@@ -767,22 +767,27 @@ three existing modes and their footprints alone.
   universe's `conflict` flag in the live document, its source text
   "10.0.0.1 (10.0.0.2 standby)", and one warning per universe per minute
   ("two Art-Net senders on one universe …"). Art-Net has no priority, and
-  the specification ranks no sender, so the first one heard is in control;
+  the specification ranks no sender; its error condition awaits the user.
+  Ours: the first one heard is in control, and the standby takes over by
+  itself after the owner's silence;
   this is decided again at every engine start and every change of the
   universe's protocol or pair (`configure` resets the state). The rule is
   one function, `ArtNetUniverseState.owner(of:current:at:takeover:)`. The
   standby takes over when the owner has been silent for
   `max(lossTimeout, 4.5 s)` (`ArtNetUniverseState.refreshFloor`: the
   specification lets an unchanged input repeat its frame only about every
-  4 s, page 63), and keeps it (no hand-back). AcCancelMerge (ArtAddress
-  command 0x01, pages 38–41; the specification's way for a backup console
-  to take control) is honoured with our reading: on every universe with two
-  senders, the asking console's next ArtDmx makes it the owner, also while
-  the other keeps sending; a cancel from an address that is neither sender
-  lets the next ArtDmx of either take control (the specification's letter:
-  the next ArtDmx ends the merge); a pending cancel lapses after
-  `ArtNetUniverseState.cancelLapse` (3 s) or when the universe has no second
-  sender. The other sender stays standby (the specification discards it; we
+  4 s, page 63), and keeps it (no hand-back); that takeover is logged at
+  most once a minute per universe. AcCancelMerge (ArtAddress command 0x01,
+  pages 38–41; the specification's way for a backup console to take
+  control) is honoured with our reading: only on the universes where the
+  asking console is itself one of the two senders, its own next ArtDmx makes
+  it the owner, also while the other keeps sending. The specification lets
+  the next ArtDmx from anyone end a merge; we do not: honoured from a third
+  address, a cancel would hand control to whichever sender came next, so a
+  host repeating it could swap control several times a second, and one
+  cancel from a backup would move universes where that backup is not a
+  sender. A pending cancel lapses after `ArtNetUniverseState.cancelLapse`
+  (3 s) or when its pair changes. The other sender stays standby (the specification discards it; we
   keep it as the timeout takeover). ArtAddress is otherwise ignored (names,
   switches, merge modes, AcnPriority, every other command: Fanous is not
   programmed over Art-Net) and answered with an ArtPollReply, as the
@@ -793,7 +798,8 @@ three existing modes and their footprints alone.
   behind one address and Physical value are one sender. Before B306 the
   latest `ArtDmx` won and two senders flickered per packet. Each sender's
   frame is 512 bytes written in place (no allocation per packet once both
-  are known); the universe reads the owner's frame without copying it.
+  are known); the universe fills its own buffer from the owner's frame in
+  place, without allocating.
 - Loss of signal: after 2.5 s without packets on a universe, its fixtures
   **hold last values** (Catalyst behaviour) and the universe turns red in the
   status bar. Hold-vs-release is a project setting (per universe, §6.5a). An
@@ -855,8 +861,9 @@ three existing modes and their footprints alone.
   at the top priority: a 17th at that priority is refused, so it neither joins
   an HTP merge nor wins `highest` by arriving last. Art-Net holds at most an
   owner and a standby per universe (B306); a third sender's packets are
-  ignored and counted. A standby silent for the loss timeout leaves, which
-  frees its place.
+  ignored and counted. A standby silent for the takeover time (the loss
+  timeout, at least 4.5 s) leaves, at a packet or at the 0.5 s tick, which
+  frees its place and clears the universe's `conflict`.
   "DMX receiving" logs each (universe, source) once, not again for a new
   priority, out of one budget for the engine: 512 lines that refill one per
   15 s, then one "held back" line until it is full again. A pair whose source

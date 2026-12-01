@@ -309,7 +309,7 @@ import Testing
         var third = two()
         third.cancelMerge(from: "10.0.0.9", at: 0.2)
         _ = third.apply(ArtDmx(portAddress: 0, data: [50]), from: "10.0.0.2", at: 0.3)
-        #expect(third.slots?[0] == 50, "a cancel from neither: the next packet's sender")
+        #expect(third.slots?[0] == 100, "a cancel from neither sender: nothing")
 
         var one = ArtNetUniverseState()
         _ = one.apply(ArtDmx(portAddress: 0, data: [100]), from: "10.0.0.1", at: 0)
@@ -322,6 +322,66 @@ import Testing
         _ = lapsed.apply(ArtDmx(portAddress: 0, data: [100]), from: "10.0.0.1", at: 3.0)
         _ = lapsed.apply(ArtDmx(portAddress: 0, data: [50]), from: "10.0.0.2", at: 3.3)
         #expect(lapsed.slots?[0] == 100, "3.1 s after the cancel it has lapsed")
+    }
+
+    /// A host that is neither sender repeating AcCancelMerge every 100 ms, while both senders stream at 44 Hz: control
+    /// never moves (honoured, it handed control to whichever sender came next: about five swaps a second).
+    @Test func cancelsFromAThirdHostDoNotFlapControl() {
+        var table = UniverseTable()
+        let a0 = UniverseID(.artnet, 0)
+        var looks: Set<UInt8> = []
+        var cancels = 0
+        for step in 0..<132 {  // 3 s at 44 Hz; a cancel every fourth step (about 100 ms), between the two packets or after
+            let t = Double(step) / 44
+            _ = table.apply(artnet: ArtDmx(portAddress: 0, data: [100]), from: "10.0.0.1", at: t)
+            if step % 8 == 0 { table.cancelMerge(from: "10.0.0.9", at: t + 0.005); cancels += 1 }
+            _ = table.apply(artnet: ArtDmx(portAddress: 0, data: [50]), from: "10.0.0.2", at: t + 0.011)
+            if step % 8 == 4 { table.cancelMerge(from: "10.0.0.9", at: t + 0.015); cancels += 1 }
+            looks.insert(table.slots(for: a0)?[0] ?? 0)
+        }
+        #expect(cancels == 33)
+        #expect(looks == [100])
+        #expect(!table.takeNotices().contains { $0.kind == .takenByCancel })
+    }
+
+    /// One AcCancelMerge from a backup that is the standby on universe 1 and sends nothing on universe 11: it takes
+    /// universe 1 at its next packet; universe 11, where D is the standby, stays A's however D's packets fall.
+    @Test func aBackupsCancelTakesOnlyItsOwnUniverses() {
+        var table = UniverseTable()
+        let u1 = UniverseID(.artnet, 1), u11 = UniverseID(.artnet, 11)
+        _ = table.apply(artnet: ArtDmx(portAddress: 1, data: [100]), from: "10.0.0.1", at: 0)
+        _ = table.apply(artnet: ArtDmx(portAddress: 1, data: [50]), from: "10.0.0.2", at: 0.01)
+        _ = table.apply(artnet: ArtDmx(portAddress: 11, data: [100]), from: "10.0.0.1", at: 0)
+        _ = table.apply(artnet: ArtDmx(portAddress: 11, data: [70]), from: "10.0.0.4", at: 0.01)
+        table.cancelMerge(from: "10.0.0.2", at: 0.1)
+        for step in 1...20 {
+            let t = 0.1 + Double(step) * 0.0227
+            _ = table.apply(artnet: ArtDmx(portAddress: 11, data: [70]), from: "10.0.0.4", at: t)  // D first, every time
+            _ = table.apply(artnet: ArtDmx(portAddress: 11, data: [100]), from: "10.0.0.1", at: t + 0.001)
+            _ = table.apply(artnet: ArtDmx(portAddress: 1, data: [50]), from: "10.0.0.2", at: t + 0.002)
+            _ = table.apply(artnet: ArtDmx(portAddress: 1, data: [100]), from: "10.0.0.1", at: t + 0.003)
+        }
+        #expect(table.slots(for: u1)?[0] == 50 && table.slots(for: u11)?[0] == 100)
+    }
+
+    /// Both consoles stop: at the tick past the takeover time the standby leaves, so the universe no longer reports two
+    /// senders. The owner's silence handing control over is a notice with how long it was.
+    @Test func aStoppedPairClearsTheConflictAndATimeoutTakeoverIsANotice() {
+        var table = UniverseTable()
+        let a0 = UniverseID(.artnet, 0)
+        _ = table.apply(artnet: ArtDmx(portAddress: 0, data: [100]), from: "10.0.0.1", at: 0)
+        _ = table.apply(artnet: ArtDmx(portAddress: 0, data: [50]), from: "10.0.0.2", at: 0.1)
+        _ = table.takeNotices()
+        table.expire(at: 4)
+        #expect(table.status(for: a0, at: 4).conflict)
+        table.expire(at: 5)
+        #expect(!table.status(for: a0, at: 5).conflict && table.status(for: a0, at: 5).source == "10.0.0.1")
+
+        // the second sender back while the owner has been silent 6 s: it joins and takes over at once
+        _ = table.apply(artnet: ArtDmx(portAddress: 0, data: [50]), from: "10.0.0.2", at: 6)
+        let notices = table.takeNotices()
+        #expect(notices.map(\.kind) == [.takenByTimeout] && notices.first?.source == "10.0.0.2" && abs((notices.first?.silence ?? 0) - 6) < 1e-9)
+        #expect(table.slots(for: a0)?[0] == 50)
     }
 
     /// The second sender's arrival is a notice once; the universe reports the conflict while both are there.

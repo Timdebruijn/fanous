@@ -176,6 +176,7 @@ struct DMXQueueTests {
             ("Art-Net two universes", perPacket(.artnet) { artnet(100, UInt16($0 % 2)) }),
             // B306: an owner and a standby that disagree, alternating: the table path (gates, frames, source text, notices)
             ("Art-Net owner + standby", perPacket(.artnet, hosts: ["10.0.0.5", "10.0.0.6"]) { artnet($0 % 2 == 0 ? 100 : 200, 0) }),
+            ("Art-Net owner, standby and a flooding third", perPacket(.artnet, hosts: ["10.0.0.5", "10.0.0.6", "10.0.0.7", "10.0.0.7"]) { artnet(UInt8(100 + $0 % 4), 0) }),
             ("sACN steady", perPacket(.sacn) { sacn(100, 1, UInt8($0 & 0xFF)) }),
             ("sACN changing", perPacket(.sacn) { sacn($0 % 2 == 0 ? 100 : 200, 1, UInt8($0 & 0xFF)) }),
             ("sACN two universes", perPacket(.sacn) { sacn(100, UInt16($0 % 2 + 1), UInt8(($0 / 2) & 0xFF)) }),

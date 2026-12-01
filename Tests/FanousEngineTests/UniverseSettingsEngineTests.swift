@@ -297,6 +297,32 @@ struct UniverseSettingsEngineTests {
         #expect(levels.last?.1 == 0x8080 && levels.filter { $0.0 < 4.95 }.allSatisfy { $0.1 == 0x4040 })
     }
 
+    /// B306 at the default Signal lost after (2.5 s) with Go to zero: the owner silent 3 s while the standby streams is
+    /// past the loss timeout but not the takeover time (4.5 s): the owner's frame, never zero; the standby's after it.
+    /// The takeover is logged once (and only once a minute per universe).
+    @Test func aStreamingStandbyAtTheDefaultLossTimeout() {
+        let lines = HTTPSServerLogTests.Lines()
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
+        var settings = UniverseSettings(for: Self.a0)
+        settings.holdOnLoss = .zero
+        store.setUniverseSettings([Self.a0: settings])
+        store.queue.sync { store.receive(artnet: Self.frame(0x40), from: "10.0.0.1", at: 0) }
+        var levels: [(Double, UInt16?)] = []
+        for step in 1..<60 {
+            let t = Double(step) / 10
+            store.queue.sync {
+                store.receive(artnet: Self.frame(0x80), from: "10.0.0.2", at: t)
+                if step % 5 == 0 { store.tick(at: t) }
+            }
+            levels.append((t, Self.intensity(store, at: t)?.raw))
+        }
+        #expect(levels.allSatisfy { $0.1 == 0x4040 || $0.1 == 0x8080 })
+        #expect(levels.first { abs($0.0 - 3) < 0.05 }?.1 == 0x4040)
+        #expect(levels.last?.1 == 0x8080)
+        #expect(lines.all.withLock { $0.filter { $0.hasPrefix("Art-Net control of a universe passed to the standby") }.count } == 1)
+        #expect(lines.all.withLock { $0.contains { $0.contains("artnet:0.0.0 from 10.0.0.2 (standby)") } })
+    }
+
     static func frame(_ level: UInt8) -> ArtDmx { ArtDmx(portAddress: 0, data: [UInt8](repeating: level, count: 512)) }
 
     /// B306 over the wire: ArtAddress is answered with an ArtPollReply; AcLedNormal changes nothing; AcCancelMerge from
@@ -305,6 +331,7 @@ struct UniverseSettingsEngineTests {
     @Test func artAddressCancelMergeOverTheWire() async throws {
         let lines = HTTPSServerLogTests.Lines()
         let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
+        store.queue.sync { store.artnetCancelLapse = 60 }  // the real clock: a loaded Mac must not decide the 3 s lapse
         let artnet = ArtNetReceiver(store: store, logger: testLogger, nodeName: "test", port: 0)
         try artnet.start()
         defer { artnet.stop() }

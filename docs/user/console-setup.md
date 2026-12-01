@@ -185,7 +185,7 @@ thumbnails ([Remote control](remote-control.md#citpmsex)).
 | Universe in Fanous | `A net.subnet.universe`, port-address 0 and up | `S 1` to `S 63999` |
 | Two senders on one universe | not merged (Art-Net has no priority): the first sender heard after the engine starts (an address, or one physical input of a node) is in control and only its levels apply; the second is standby, with a warning in the log, and takes over once the first has been silent for the universe's Signal lost after, but at least 4.5 s, or at once when it sends ArtAddress AcCancelMerge. A third sender is ignored. The universe's source reads "10.0.0.1 (10.0.0.2 standby)" | the highest priority wins; at equal priority the latest packet, or a per-channel merge by highest value when the universe is set to Merge equal (HTP). A source silent for 2.5 s drops out; a source that sends the stream-terminated flag (a clean shutdown) drops out at once |
 | Not honoured | ArtSync; ArtAddress other than AcCancelMerge (names, switches, merge modes: answered with an ArtPollReply, nothing changes); a packet with a sequence number 0 to 19 behind the last one from the same sender is dropped (sequence 0 switches the check off) | per-address priority (start code 0xDD), sACN sync, and packets flagged as preview or with another start code; the same 0 to 19 sequence check applies per source |
-| What Fanous answers | ArtPoll, with an ArtPollReply as a media server node naming its patched port-addresses, sent back to the poller | nothing; it only listens |
+| What Fanous answers | ArtPoll and ArtAddress, with an ArtPollReply as a media server node naming its patched port-addresses, sent back to the sender | nothing; it only listens |
 | Port conflicts | a program that holds it exclusively is named by the readiness item **Art-Net port 6454 available** (`sudo lsof -nP -iUDP:6454` shows who) | the port is shared with other receivers on the Mac (sACNView, a second engine); unicast reaches only the one that opened it last; a program that holds it exclusively is named by the readiness item **sACN port 5568 available** (`sudo lsof -nP -iUDP:5568` shows who) |
 
 The ArtPollReply names the Mac's first network address, which on a Mac with
@@ -409,9 +409,11 @@ flowchart TD
   universe's Signal lost after, but at least 4.5 s (an idle Art-Net desk
   repeats its levels only about every 4 s: give such a desk 5 s or more), or
   at once when the backup sends ArtAddress AcCancelMerge, the Art-Net
-  command for taking control; whether a given console sends it on a
+  command for taking control (Fanous takes it only from a console that
+  itself sends the universe); whether a given console sends it on a
   takeover is that console's behaviour and was not checked with a real
-  desk. When the main comes back, the backup keeps the universe. After an
+  desk. Two consoles that both send AcCancelMerge take control from each
+  other each time. When the main comes back, the backup keeps the universe. After an
   engine restart with both consoles sending, the first packet decides again:
   AcCancelMerge from the right console, or stopping the other one for that
   long, puts the right one in control. For a main and a backup, sACN with
