@@ -19,7 +19,7 @@ next to the installed one.
 | Path | What |
 |---|---|
 | `~/Movies/Fanous Library/` | The media library: numbered folders with numbered files. Change it under System › Machine › Library |
-| `…/_incoming/` | Uploads on their way in; emptied when the ingest finishes |
+| `…/_incoming/` | Uploads on their way in; emptied when the ingest finishes. The folder belongs to the engine: keep nothing of your own there. At each start, a file there that no ingest job holds is moved to the Trash, for example an upload the engine stopped or crashed during. On an external volume that is the volume's own Trash: Finder shows it as the Trash, it frees no space until it is emptied, and it is not there while the volume is unplugged. Hidden files stay. Nothing is moved while the ingest queue could not be read, nor while a set-aside queue (`ingest-queue.json.corrupt-…` in Application Support, next to `ingest-queue.json`) is still there: move that file away to let the cleanup run again |
 | `…/NNN_name/_originals/` | The files a transcode replaced |
 
 ### Application Support
@@ -37,6 +37,7 @@ Everything below is in `~/Library/Application Support/Fanous/` (mode 0700).
 | `show-state.json`, `restart-pending` | Show mode across a crash or restart | The first is written every 30 s while show mode is on, and when the current cue or the values the cues hold change (a cue fires, the cue list is edited): show mode resumes, on that cue (or, when the project no longer has it, the nearest cue numbered before it) with those values, when the engine starts within two hours of the last write, after a crash, a Force Quit or a power cut (an ordinary quit of `fanousd` leaves show mode); an older file is ignored and removed; a planned Restart or Shut Down of the Mac removes it. The second is written by the app right before Engine › Restart Engine and honoured for 60 s. |
 | `display-modes.json` | The display modes to put back after show mode | Only while modes are switched |
 | `ingest-queue.json` | The ingest queue | Survives an engine restart; done jobs leave the list after a minute |
+| `ingest-queue.json.corrupt-<time>` | An ingest queue the engine could not read, set aside | Its jobs are not restored. While one is here, the start leaves `_incoming/` as it is; move it away once its uploads are dealt with |
 | `cache/library-index.json`, `cache/thumbnails/*.jpg` | Media metadata and thumbnails | Keyed by path, size and modification time; a changed file is probed again, and after an update that rewords the reasons so is every file that is not playable, once. Written every 200 files or 2 s while files are read and when the engine stops, not in show mode; entries and thumbnails of files that left the library are removed |
 | `tls/` | The engine's certificate and `fingerprint.sha256` | An ad-hoc build keeps the private key here (mode 0600); a signed build keeps it in the keychain. `fanousd reset-tls` makes a new one |
 

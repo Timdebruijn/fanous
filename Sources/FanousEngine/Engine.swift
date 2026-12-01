@@ -372,6 +372,7 @@ public final class Engine: @unchecked Sendable {
         // exists: a root change holds its enqueues.
         let ingestAPI = IngestAPI(library: { self.library! }, queue: ingest, encoder: encoder, logger: logger)
         self.ingestAPI = ingestAPI
+        ingestAPI.removeUnheldUploads()  // B158: the server below does not listen yet
 
         var sceneWithOutputs = options.scene ?? Self.defaultScene(canvas: startCanvas, layerCount: layerCount, policy: policy, library: libraryRoot)
         sceneWithOutputs.managedOutputs = true  // the coordinator below owns displays and drivers (DESIGN.md §9.6)

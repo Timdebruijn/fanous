@@ -58,6 +58,11 @@ temporary directory and removes it afterwards, so a test engine never writes the
 real install's files (B240, B260). A `FANOUS_HOME` already set is kept, and
 not removed.
 
+Give a test instance its own library root. Two engines on one root (a test
+instance started from a copied `project.json` keeps that project's
+`library.root`) each move the other's uploads in `_incoming/` to the Trash at
+start (B158).
+
 Swift Testing runs every test on the cooperative pool, one thread per core (three
 on a hosted runner). A test that blocks (a `recv` with a timeout, a semaphore, a
 gate) or computes for more than a fraction of a second without suspending runs

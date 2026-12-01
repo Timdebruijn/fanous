@@ -96,20 +96,61 @@ public final class IngestQueue: @unchecked Sendable {
     private let state = Mutex(State())
     private let wake = DispatchSemaphore(value: 0)
     private let exited = DispatchSemaphore(value: 0)
+    /// B158: the job list is the one saved: the file was read and decoded, or there was none, and no earlier queue was set
+    /// aside as `<file>.corrupt…`. False after a read error or an undecodable file (the queue then starts empty), and at
+    /// every start after that until someone moves every `.corrupt…` file away, so nothing may conclude from the list that
+    /// a file is no job's.
+    public let loadedCleanly: Bool
+    /// A queue file that could not be read or decoded and could not be renamed aside: never saved over (B158).
+    private let savesBlocked: Bool
+
+    /// The queue files set aside next to `file` (`<name>.corrupt`, `<name>.corrupt-<time>`, …).
+    static func setAsideFiles(next file: URL) -> [URL] {
+        let prefix = file.lastPathComponent + ".corrupt"
+        let siblings = (try? FileManager.default.contentsOfDirectory(at: file.deletingLastPathComponent(), includingPropertiesForKeys: nil)) ?? []
+        return siblings.filter { $0.lastPathComponent.hasPrefix(prefix) }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
 
     /// Loads the queue persisted at `persistenceURL` (if any); every later change is saved there.
     public init(persistenceURL: URL, logger: Logger = Logger(label: "fanous.ingest")) {
         url = persistenceURL
         self.logger = logger
         var jobs: [IngestJob] = []
-        if let data = try? Data(contentsOf: persistenceURL) {
+        let files = FileManager.default
+        var clean = Self.setAsideFiles(next: persistenceURL).isEmpty
+        var blocked = false
+        // the jobs of a file that cannot be read or decoded are unknown: it goes aside under a name of its own (kept, and
+        // the next starts stay unclean while any is there), and only where that rename fails is it never saved over
+        let setAside = { (problem: String, error: Error) in
+            clean = false
+            logger.error("ingest queue file \(problem), starting empty", metadata: ["file": "\(persistenceURL.path)", "error": "\(error)"])
+            let stamp = ISO8601DateFormatter.string(from: Date(), timeZone: .gmt, formatOptions: [.withYear, .withMonth, .withDay, .withTime, .withTimeZone])
+            var aside = persistenceURL.appendingPathExtension("corrupt-\(stamp)")
+            var counter = 1
+            while files.fileExists(atPath: aside.path) {
+                counter += 1
+                aside = persistenceURL.appendingPathExtension("corrupt-\(stamp)-\(counter)")
+            }
             do {
-                jobs = try Self.decoder.decode([IngestJob].self, from: data)
-            } catch {
-                logger.error("ingest queue file unreadable, starting empty", metadata: ["file": "\(persistenceURL.path)", "error": "\(error)"])
-                try? FileManager.default.moveItem(at: persistenceURL, to: persistenceURL.appendingPathExtension("corrupt"))
+                try files.moveItem(at: persistenceURL, to: aside)
+            } catch let moveError {
+                blocked = true
+                logger.error("ingest queue file cannot be set aside: the queue is not saved until its file can be read or set aside", metadata: ["file": "\(persistenceURL.path)", "error": "\(moveError)"])
             }
         }
+        do {
+            let data = try Data(contentsOf: persistenceURL)
+            do { jobs = try Self.decoder.decode([IngestJob].self, from: data) } catch let decodeError { setAside("unreadable", decodeError) }
+        } catch CocoaError.fileReadNoSuchFile {
+            // no queue saved yet: clean and empty, unless a set-aside one is still there
+        } catch let readError {
+            setAside("cannot be read", readError)
+        }
+        for aside in Self.setAsideFiles(next: persistenceURL) {
+            logger.warning("an ingest queue was set aside: its jobs are not restored; move it away to let the engine clean up _incoming again", metadata: ["file": "\(aside.path)"])
+        }
+        loadedCleanly = clean
+        savesBlocked = blocked
         var changed = false
         for index in jobs.indices {
             if case .running = jobs[index].state {
@@ -432,6 +473,10 @@ public final class IngestQueue: @unchecked Sendable {
     /// False (logged) when the file could not be written.
     @discardableResult
     private func save(_ jobs: [IngestJob]) -> Bool {
+        guard !savesBlocked else {
+            logger.error("ingest queue not saved: its file could not be read or set aside", metadata: ["file": "\(url.path)"])
+            return false
+        }
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Self.encoder.encode(jobs).write(to: url, options: .atomic)
