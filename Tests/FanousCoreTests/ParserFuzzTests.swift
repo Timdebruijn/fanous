@@ -54,7 +54,7 @@ import Testing
             case .sync:
                 {
                     var buffer: [UInt8] = []
-                    SyncPacket(machineID: SyncPacketTests.machine, tick: 1, sendTime: 2, layers: (0..<3).map(SyncPacketTests.layer)).encode(into: &buffer)
+                    SyncPacket(machineID: SyncPacketTests.machine, tick: 1, sendTime: 2, layers: (0..<3).map { SyncPacketTests.layer($0) }).encode(into: &buffer)
                     return [buffer]
                 }()
             case .midi:

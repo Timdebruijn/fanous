@@ -106,7 +106,8 @@ public struct LayerClock: Sendable, Equatable {
         return frame(lo: Int(lo), hi: Int(hi))
     }
 
-    static func range(_ inFrame: Int, _ outFrame: Int, _ frameCount: Int) -> (Double, Double) {
+    /// The frames `advance` keeps the clock within: in and out clamped to the file, out not before in.
+    public static func range(_ inFrame: Int, _ outFrame: Int, _ frameCount: Int) -> (Double, Double) {
         let last = frameCount - 1
         let lo = max(0, min(inFrame, last))
         let hi = max(lo, min(outFrame, last))

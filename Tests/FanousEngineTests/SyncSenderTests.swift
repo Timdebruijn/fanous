@@ -24,7 +24,7 @@ struct SyncSenderTests {
                 SyncPacket.Layer(
                     group: group, layer: layer, mediaKey: 0x0101, fps: 50, position: position, direction: 1,
                     finished: false,
-                    rate: 50))
+                    rate: 50, range: SyncPacket.Range(inFrame: 0, outFrame: 99, playMode: 0)))
         }
         return clocks
     }()

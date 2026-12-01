@@ -32,6 +32,21 @@ import Testing
         }
     }
 
+    /// B426: packets of a master before the range block (main a7bbc384): they decode without a range, and encode again
+    /// byte for byte.
+    @Test func syncCapturesParse() throws {
+        let files = Self.files("sync")
+        #expect(!files.isEmpty, "no sync captures found")
+        for file in files {
+            let bytes = Array(try Data(contentsOf: file))
+            let packet = try SyncPacket.decode(bytes)
+            #expect(!packet.layers.isEmpty && packet.layers.allSatisfy { $0.range == nil }, Comment(rawValue: file.lastPathComponent))
+            var encoded: [UInt8] = []
+            packet.encode(into: &encoded)
+            #expect(encoded == bytes, Comment(rawValue: "re-encoding \(file.lastPathComponent) is byte-identical"))
+        }
+    }
+
     @Test func sacnCapturesParse() throws {
         var merger = SACNUniverseMerger()
         let files = Self.files("sacn")

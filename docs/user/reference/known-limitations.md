@@ -39,8 +39,8 @@ link here. Back to the [index](../README.md).
 | Cue fades are measured up to the engine's published state (first step 1.2 to 1.4 ms, full after about 1 s for a 1 s fade), not up to the photons on the screen. | B43 |
 | The OSC feedback target for a controller that cannot subscribe can only be set in `settings.json`, not on the System screen. OSC listens on port 8000 on every interface; neither can be changed. | — |
 | The OSC panel's address list shows `/fanous/cue/goto` with `i` although any number works. | — |
+| A sync slave that gets no packets while its master is in Bounce stays at the frame where the master turns until the next packet arrives; in a loop it runs on, and in a once mode it holds, inside the master's In and Out points. | B426 |
 | A slave layer's freewheel before it reads lost is 2 s and cannot be changed. Two Macs with the same machine id (a cloned install) throw each other's packets away with no warning. | B179 |
-| A sync slave can show the frame past the seam for one tick at the wrap of a loop with in and out points, and at a once end or a bounce turn when the master steps more than one frame per tick (speed above 100 %, or content faster than the output). | B426 |
 | An MTC locate holds the clock, Locked, at the locate position; when the MTC source is unplugged while it holds, the Timecode panel and the status bar go on reading Locked. | B409 |
 
 ## Media and inputs

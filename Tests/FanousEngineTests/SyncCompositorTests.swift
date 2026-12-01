@@ -252,7 +252,7 @@ struct SyncCompositorTests {
             clock
                 == SyncPacket.Layer(
                     group: 2, layer: 1, mediaKey: 0x0101, fps: 10, position: rig.position(0), direction: 1,
-                    finished: false, rate: 10))
+                    finished: false, rate: 10, range: SyncPacket.Range(inFrame: 0, outFrame: 19, playMode: 0)))
         #expect(rig.position(1) == rig.position(0), "zero offset inside one machine")
         #expect(rig.status(1).state == .locked)
         #expect(rig.status(1).master?.machine == Self.own)
@@ -267,6 +267,12 @@ struct SyncCompositorTests {
         rig.publish()
         rig.tick()
         #expect(rig.sender.slots.read().packet.layers.first?.rate == 0)
+        // B426: the range as the clock applies it (in and out of 20 frames: 0.25 × 19 and 0.75 × 19, rounded) and the play mode
+        rig.inOut = (0.25, 0.75)
+        rig.playMode = .bounce
+        rig.publish()
+        rig.tick()
+        #expect(rig.sender.slots.read().packet.layers.first?.range == SyncPacket.Range(inFrame: 5, outFrame: 14, playMode: UInt8(PlayMode.bounce.rawValue)))
     }
 
     /// B383: a once master sends rate 0 from the tick its clock shows the out frame, before it finishes, so a remote

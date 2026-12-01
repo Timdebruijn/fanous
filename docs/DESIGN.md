@@ -5358,8 +5358,9 @@ the packet codec) is built (PR #31), and so are step 3 (the engine, §23.8) and 
 ### 23.2 The clock packet
 
 The master machine sends one UDP packet per compositor tick (only while at
-least one of its layers is a master; a 1 Hz keepalive otherwise), 22 B per
-master layer plus a 34 B header (738 B for 32 layers), little-endian:
+least one of its layers is a master; a 1 Hz keepalive otherwise), 31 B per
+master layer (a 22 B record and a 9 B range) plus a 34 B header (1026 B for
+32 layers), little-endian:
 
 ```
 FanousSync v1
@@ -5371,7 +5372,23 @@ FanousSync v1
       u16 mediaKey (packed folder/file), f32 fps
       f64 position (media frames), i8 direction, u8 finished
       f32 rate (media frames per second as the clock really advances: speed × master speed × fps × direction; 0 when frozen, finished or paused, and while a once mode or a bounce shows the end frame it moves towards, B383)
+  then per master layer, in the same order (B426):
+      u32 inFrame, u32 outFrame (the master's range in its media frames: in and out as its clock applies them, clamped to the file, out not before in)
+      u8 playMode (PlayMode raw value: 0 loop, 1 loop reverse, 6 bounce, …)
 ```
+
+- **The range block (B426)** comes after the last layer record, so the bytes
+  before it are the packet as it was, and a receiver before B426 (which
+  ignores trailing bytes) reads the same records and nothing else: it keeps
+  the old behaviour at a seam (below). A receiver since B426 reads the block
+  when the packet is long enough for it, else takes the layers without a
+  range (a sender before B426). The block is found by its length alone, so
+  a later block goes after this one, and a sender that sends a later block
+  always sends this one. The version stays 1: the two directions mix,
+  each slave doing what its own version does. A range with its in frame after
+  its out frame, or an out frame beyond 1e9, is no range: that layer follows
+  as before B426 (no sender makes one; it leaves the value free for a later
+  "no range for this layer").
 
 - **Where it goes:** the subnet broadcast address of the sync interface
   (default: the interface of universe 1, or the first non-loopback one), UDP
@@ -5429,9 +5446,16 @@ not call `LayerClock.advance`. With a fresh table entry for its group
 
 ```
 age      = now − receivedAt                         (local clock only; no clock sync between machines)
-position = (entry.position + entry.rate × age) × slaveFps / entry.fps, clamped to the slave file's range
+position = range(entry.position + entry.rate × age) × slaveFps / entry.fps, clamped to the slave file's range
 direction, finished = entry's
 ```
+
+`range` keeps the extrapolated position within the master's range as the
+master's own clock keeps it (B426): looped in a loop mode, turned at the ends
+of a bounce, held at the in and out frame in every other mode; without a range
+in the entry (a master before B426) it is the position itself. A freewheeling
+slave keeps to the range too; through a bounce's turn it has no direction to
+turn with and hovers at the turning frame until the next packet.
 
 The position is copied every tick, never integrated, so no error can
 accumulate: the difference between master and slave is bounded by packet
@@ -5603,10 +5627,18 @@ differs from the text above:
   25p on 25 Hz for entries 1.7–8 ms old, in general about 40 ms minus the
   age); `jumped` fires at most once per seam at 100 %, with the audio already
   silent at rate 0. A two-frame bounce range is all end frames: the slave
-  follows it frame by frame with ±20 ms `offsetMs` per tick, audio silent. A
-  loop's wrap with in and out points, and a
-  master stepping more than one frame per tick, can still show the frame past
-  the seam for a tick: that needs the in and out points in the packet (B426).
+  follows it frame by frame with ±20 ms `offsetMs` per tick, audio silent.
+  That rate 0 is what a slave before B426 still relies on; it shows the frame
+  past the seam for a tick at a loop's wrap with in and out points, and at an
+  end when the master steps more than one frame per tick. Since B426 the
+  packet carries the master's range and a slave keeps its extrapolation within
+  it (§23.3). Measured on two engines on one Mac with the slave's entries
+  16 ms old: 25p on 60 Hz looping frames 20–39 showed frame 40 (19 in reverse)
+  at 19–25 of 24–25 wraps before, and 60p at 250 % showed 80 or 39 at 55 of 56
+  loop wraps, 26 ticks of bounce turns and 30 ticks over 29 once ends; with the
+  range none in the same runs at 3 ms and at 12 ms of age. Each side of a
+  mixed pair decodes the other's packets (no decode errors) and keeps the
+  behaviour of its own version as a slave.
 - `live.sync` carries packet totals (`packetsIn`, `packetsOut`,
   `packetsDropped` since B123, `decodeErrors`) and the machine id instead of `packetsPerSecond`; the UI
   shows the totals. A master's `name` is shown for masters on this machine only.
