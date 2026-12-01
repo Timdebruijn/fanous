@@ -801,7 +801,11 @@ struct ShowControlTests {
         #expect(running.status.withLock { $0.error } != nil, "the input runs, waiting for its source")
         engine.stop()
         #expect(running.status.withLock { $0.error } == nil, "stop() stopped the running input")
-        try set("/device", "B360 other")  // what opens the input changed after the stop
+        // what opens the input changed after the stop: a command is refused there (B244), so the change reaches the apply
+        // as one committed just before the store closed would
+        var changed = store.project
+        try changed.set("B360 other", at: "/timecode/device")
+        engine.projectChanged(changed)
         #expect(engine.mtc == nil, "an input was started after the stop")
     }
 
