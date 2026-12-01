@@ -1991,9 +1991,10 @@ card. If it drops, the fallback is a blit of the taken frame into the
 source's own pool of three textures on the tick's command buffer: one more
 encoder and three allocations per live layer per tick, no retention.
 Headless ticking is bounded the same way since B314 (two buffers behind).
-The capture queues allocate, the compositor thread does not. Latency, engine-side and before the card's own, is one
-capture frame plus one tick: about 33 ms from a 30 fps camera, 16 ms from a
-60 fps one, one or two frames for a display.
+The capture queues allocate, the compositor thread does not. Latency,
+engine-side and before the card's own, is one capture frame plus one tick:
+about 33 ms from a 30 fps camera, 16 ms from a 60 fps one, one or two frames
+for a display.
 
 Colour: a camera's frame is read as Rec.709 video range (the shader's only
 matrix); SD sources tagged Rec.601 and HDR cameras are read wrong until the

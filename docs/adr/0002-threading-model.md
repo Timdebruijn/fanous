@@ -74,12 +74,12 @@ DESIGN.md §4.6 lists what each feature adds.
 
 The compositor registers no completion handler any more (it cost 1 for
 `addCompletedHandler` and 2 for its closure per tick). It keeps each committed
-command buffer in a fixed ring of 8, and later ticks poll their status and book
+command buffer in a fixed ring of 8 (2 since B314), and later ticks poll their status and book
 GPU time, late flags and the counters on the compositor thread, with 0
 allocations. The minimum is now 4 per tick (headless, one canvas, no output
 pass, no previews).
 
-When the ring is full (the GPU 8 ticks behind), the compositor thread blocks in
+When the ring is full (the GPU 8 ticks behind; 2 since B314), the compositor thread blocks in
 `waitUntilCompleted` on the oldest buffer, and `/metrics` counts it as
 `completionWaits`. Only headless or offscreen ticking can get there: the
 display paths cap at 3 drawables in flight.
@@ -97,7 +97,7 @@ Shutdown order: join every driver that ticks the compositor, drain the render
 queue's completed handlers, then stop the Syphon canvas server. Its
 `publishFrameTexture:` reads the server's renderer without retaining it, and
 each publish adds a completed handler that uses the server's connection manager
-and surface on Metal's completion thread, up to 8 buffers after the tick;
+and surface on Metal's completion thread, up to 8 buffers after the tick (2 since B314);
 `stop()` releases all three without a lock. The drain commits an empty command
 buffer on `context.queue` and waits (≤ 1 s) for its completed handler, which
 runs after those of the buffers committed before it (a buffer's completed
