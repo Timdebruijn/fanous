@@ -5,6 +5,7 @@
 import FanousCore
 import Foundation
 import Logging
+import QuartzCore
 import Testing
 
 @testable import FanousEngine
@@ -69,17 +70,26 @@ struct SyncSenderTests {
         let sender = Self.sender(port: catcher.port)
         sender.start()
         defer { sender.stop() }
+        // B425: the slot holds the tick's positions and time; the packet carries them moved on to when it left, so a
+        // slave aging it from its arrival is not behind by the time the master took to send it. A tick 50 ms ago at
+        // 50 frames a second: at least 2.5 frames on. On main the positions left as the tick had them.
+        let tickTime = CACurrentMediaTime() - 0.05
         sender.slots.write { slot in
             slot.packet.tick = 77
-            slot.packet.sendTime = 1234.5
+            slot.packet.sendTime = tickTime
             slot.packet.layers.append(contentsOf: Self.clocks.prefix(3))
         }
         sender.wake.signal()
         let packet = try SyncPacket.decode(try #require(catcher.receive()))
-        #expect(
-            packet
-                == SyncPacket(machineID: Self.machine, tick: 77, sendTime: 1234.5, layers: Array(Self.clocks.prefix(3)))
-        )
+        let late = packet.sendTime - tickTime
+        #expect(late >= 0.05 && late < 1, "\(late)")
+        #expect(packet.machineID == Self.machine && packet.tick == 77 && packet.layers.count == 3)
+        for (sent, clock) in zip(packet.layers, Self.clocks) {
+            var moved = clock
+            moved.position = sent.position
+            #expect(sent == moved, "only the position moves")
+            #expect(abs(sent.position - (clock.position + 50 * late)) < 1e-6, "\(sent.position) for \(clock.position) after \(late) s")
+        }
         // the same tick again is not sent again
         sender.wake.signal()
         let again = catcher.receive().flatMap { try? SyncPacket.decode($0) }

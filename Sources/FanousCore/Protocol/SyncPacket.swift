@@ -60,7 +60,7 @@ public struct SyncPacket: Equatable, Sendable {
     /// Install UUID of the sending machine.
     public var machineID: UUID
     public var tick: UInt32
-    /// Sender's host time (informational).
+    /// Sender's host time when the packet left, which the positions are for (B425); informational for a receiver.
     public var sendTime: Double
     public var layers: [Layer]
 
