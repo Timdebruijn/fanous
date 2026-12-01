@@ -13,6 +13,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Engine: a layer whose file selection has not come keeps saying so through the shown clip's own errors, says when a selection waits for a free open, and reopens a live input it still shows when that comes back (B380, B366) (PR #531)
 - Web: a test pins that the client reconnects when the engine drops it instead of sending a snapshot; B304 struck as done by #480 (PR #534)
 - Docs: show-day checklist items that keep the output displays black while the engine restarts or after a crash, a troubleshooting section "An output shows the desktop" and a known limitation; B327 keeps the engine part (PR #544)
+- Tests (B403): the CITP cap test prints the server's log when a console within the cap gets nothing; 630 loaded runs did not fail (PR #529)
 - Web: vite 8.3.8 → 8.4.0 (rolldown 1.3.4); same bundle size, smaller source map (PR #505)
 - Engine: a layer's file stays marked until its first frames decode, and while one decode call runs past a second, so a file that stops the engine there twice is listed as unreadable (B440) (PR #522)
 - Engine: at most 8 preview streamers of either codec (the canvas one counted); past it a new target and size shares the nearest stream of its target or its canvas, else is refused with `tooManyStreams` (B301) (PR #520)
