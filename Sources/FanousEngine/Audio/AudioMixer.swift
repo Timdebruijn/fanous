@@ -179,7 +179,7 @@ public final class AudioMixer: @unchecked Sendable {
             // before the graph is connected, so the main mixer takes the device's format
             if let deviceID { try engine.outputNode.auAudioUnit.setDeviceID(deviceID) }
             engine.attach(node)
-            // The main mixer feeds the default output device. `connect(_:to:format:)` is deprecated since macOS 27, but its
+            // The main mixer feeds the output device. `connect(_:to:format:)` is deprecated since macOS 27, but its
             // successor `connectNode` exists only in the macOS 27 SDK and CI builds with an older one; the floor is 15.
             // ponytail: switch to connectNode when the minimum SDK for building is 27
             engine.connect(node, to: engine.mainMixerNode, format: format)
