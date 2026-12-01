@@ -173,7 +173,7 @@ public final class MovieSource: @unchecked Sendable {
 
     private var session: VTDecompressionSession?
     private var surfaceTextures: [IOSurfaceID: (MTLTexture, MTLTexture?)] = [:]
-    /// B297: at most twice the frames a layer holds at once (`poolSize`). The decoder's pool kept that many surfaces
+    /// B297: at most twice the frames a layer holds at once (`poolSize`). The decoder's pool kept `poolSize` surfaces
     /// across pauses (measured up to 15 s), so the cache stays at `poolSize`; the bound is for a pool that turns its
     /// surfaces over, whose old ids would otherwise each keep a surface alive. Emptied when full, as a capture's views.
     private let surfaceTextureLimit: Int
