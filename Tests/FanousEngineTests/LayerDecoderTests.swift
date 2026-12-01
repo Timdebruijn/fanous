@@ -2,8 +2,10 @@
 // Copyright (c) 2026 Tim de Bruijn
 // Additional terms under GPLv3 §7 apply: see LICENSE-ADDITIONAL-TERMS.md
 
+import CoreVideo
 import FanousCore
 import Foundation
+import IOSurface
 import Logging
 import Metal
 import QuartzCore
@@ -243,5 +245,25 @@ import Testing
         #expect(back1 == [8, 9, 10])
         let (back3, _) = await play(playback, decoder, [7, 8, 9], direction: 1)
         #expect(back3 == [10, 8, 9], "\(back3)")
+    }
+
+    /// B297: the texture cache for packed decoder output (v216, y416) is bounded. The decoder's pool kept `poolSize`
+    /// surfaces in use (9 at a ring of 8, across pauses up to 15 s), so the cache stayed there; here the frames are kept
+    /// past their slot, which makes the pool hand out a new surface per frame, and the cache grew by one per frame (27 for
+    /// 27 frames at a pool of 3).
+    @Test func thePackedSurfaceCacheIsBounded() async throws {
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let url = try tempDir("fanous-decoder").appending(path: "surfaces.mov")
+        try await writePatternMovie(to: url, size: (256, 64), fps: 25, frames: 30, codec: .proRes4444)
+        let source = try await MovieSource.open(url: url, device: device, poolSize: 3)
+        let slot = DecodedFrame(poolIndex: 0)
+        var kept: [CVPixelBuffer] = []
+        for frame in 0..<27 {
+            try source.decode(frame: frame, into: slot)
+            try #require(slot.kind == .y416 || slot.kind == .v216, "packed output: \(slot.kind)")
+            kept.append(try #require(slot.pixelBuffer))
+        }
+        #expect(Set(kept.map { IOSurfaceGetID(CVPixelBufferGetIOSurface($0)!.takeUnretainedValue()) }).count == 27, "a surface per frame")
+        #expect(source.surfaceTextureCount <= 6, "at most twice the pool: \(source.surfaceTextureCount)")
     }
 }

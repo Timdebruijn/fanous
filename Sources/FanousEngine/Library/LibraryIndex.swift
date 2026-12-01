@@ -216,8 +216,9 @@ public final class LibraryIndex: @unchecked Sendable {
     /// `probe` (still, movie, sequence and unknown-type reasons) and in `openFailureText` (the movie open failure, also
     /// used by the ingest queue), and in `loadCache` (`stoppedTwice`). An entry with `stoppedTwice` is never stale (B267): a
     /// re-probe after an update would cost two more stops of the engine per such file; it goes when the file changes.
-    /// Rewording `stoppedTwice` itself makes the old entries stale, with that cost.
-    static let reasonsVersion = 1
+    /// Rewording `stoppedTwice` itself makes the old entries stale, with that cost. BUMP IT ALSO when `playableCodecs`
+    /// changes: a file cached as needing a transcode keeps that reason until it is probed again (2: `Hap7`, B341).
+    static let reasonsVersion = 2
     static let stoppedTwice = "the engine stopped twice while reading it: replace or re-save the file to try again"
 
     struct CacheEntry: Codable {

@@ -267,6 +267,7 @@ public final class Engine: @unchecked Sendable {
         projectNotice = ProjectVersions.noticeFile(for: AppPaths.projectFile)
         projectProblem.withLock { $0 = start.problem }
         for issue in ProjectDocument.wallEntries(from: loadedProject ?? .null).issues { logger.warning("projector wall skipped", metadata: ["entry": "\(issue)"]) }
+        for issue in ProjectDocument.numberKeyIssues(in: loadedProject ?? .null) { logger.warning("project key skipped", metadata: ["entry": "\(issue)"]) }
         let startCanvas = Self.startCanvas(project: loadedProject, scene: options.scene)
         if options.scene != nil, var project = loadedProject {
             try? ProjectDocument.setCanvasFormat(startCanvas, in: &project)
@@ -735,6 +736,10 @@ public final class Engine: @unchecked Sendable {
                     m["freezeMisses"] = .number(Double(render.compositor.freezePool.misses.load(ordering: .relaxed)))
                     m["drawablesMissed"] = .number(Double(render.compositor.missedDrawables.load(ordering: .relaxed)))  // display ticks that ran without a drawable (B275)
                     m["gpuErrors"] = .number(Double(render.compositor.gpuErrors.load(ordering: .relaxed)))  // the compositor's tick buffers that ended in error, booked a few ticks late (B99)
+                    // ticks skipped since start (B276): another thread was inside the tick (a driver that did not stop within 1 s), or
+                    // the target was a whole interval or more behind the last tick's (such a driver's late tick)
+                    m["overlappingTicks"] = .number(Double(render.compositor.overlappingTicks.load(ordering: .relaxed)))
+                    m["staleTargets"] = .number(Double(render.compositor.staleTargets.load(ordering: .relaxed)))
                 }
                 if let audio = self.render?.mixer?.statistics {
                     m["audio"] = ["callbacks": .number(Double(audio.callbacks)), "underruns": .number(Double(audio.underruns)), "corrections": .number(Double(audio.corrections)), "landings": .number(Double(audio.landings)), "maxDriftMs": .number(audio.maxDriftMillis)]

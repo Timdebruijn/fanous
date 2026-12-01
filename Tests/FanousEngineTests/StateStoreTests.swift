@@ -57,6 +57,66 @@ struct StateStoreTests {
         #expect(client.patches.count == 3)
     }
 
+    /// B323: a drag (one client, one path, inside the coalescing window) is one undo step of one op. It grew by one op
+    /// per step and was copied whole at each: 10 000 steps took about 4 s on the control queue, their undo 12 ms.
+    @Test func aLongDragIsOneUndoStepOfOneOp() throws {
+        let store = StateStore(project: ["x": 0], logger: testLogger)
+        store.register(CommandSpec(name: "x.set", role: .programmer, summary: "") { project, args in
+            try project.set(args["value"] ?? .null, at: "/x")
+            return nil
+        })
+        let client = RecordingClient(role: .programmer)
+        store.admit(client, role: client.role, caps: [:]) {}
+        for i in 1...1000 { _ = try store.execute("x.set", args: ["path": "/x", "value": .number(Double(i))], role: .programmer, from: client).get() }
+        #expect(store.historyDepth.undo == 1)
+        _ = try store.execute("undo", role: .programmer).get()
+        #expect(store.project["x"] == 0)
+        #expect(client.patches.last?["ops"]?.array?.count == 1, "the undo is one op")
+        _ = try store.execute("redo", role: .programmer).get()
+        #expect(store.project["x"] == 1000)
+        #expect(client.patches.last?["ops"]?.array?.count == 1, "and so is the redo")
+    }
+
+    /// B323: folding a coalesced run keeps undo and redo exact. Random runs of sets and removes on a small tree (keys that
+    /// appear, change and go, parents replaced over their children), all one undo step: undo gives the document before
+    /// the run, redo the one after it, and the step holds at most one op per path.
+    @Test(arguments: 0..<20) func aFoldedRunUndoesAndRedoesExactly(_ seed: Int) throws {
+        var state = UInt64(seed)
+        func next() -> UInt64 {  // SplitMix64
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ z >> 30) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ z >> 27) &* 0x94D0_49BB_1331_11EB
+            return z ^ z >> 31
+        }
+        let paths: [JSONPointer] = ["/a", "/a/x", "/a/y", "/b", "/b/x", "/c"]
+        let start: JSONValue = ["a": ["x": 1], "b": 2]
+        let store = StateStore(project: start, logger: testLogger)
+        store.register(CommandSpec(name: "t.edit", role: .programmer, summary: "", coalesceKey: { _ in "run" }) { project, args in
+            let pointer = try JSONPointer(args["at"]?.string ?? "")
+            if let value = args["value"] { try? project.set(value, at: pointer) } else { try? JSONPatch(operations: [.remove(pointer)]).apply(to: &project) }
+            return nil
+        })
+        let client = RecordingClient(role: .programmer)
+        store.admit(client, role: client.role, caps: [:]) {}
+        for _ in 0..<60 {
+            let pointer = paths[Int(next() % UInt64(paths.count))]
+            let roll = next() % 4
+            let value: JSONValue? = roll == 0 ? nil : roll == 1 ? ["x": .number(Double(next() % 9))] : .number(Double(next() % 9))
+            var args: JSONValue = ["at": .string(pointer.description)]
+            if let value { try args.set(value, at: "/value") }
+            _ = store.execute("t.edit", args: args, role: .programmer, from: client)
+        }
+        let end = store.project
+        #expect(store.historyDepth.undo <= 1)
+        guard store.historyDepth.undo == 1 else { return }
+        _ = try store.execute("undo", role: .programmer).get()
+        #expect(store.project == start)
+        #expect((client.patches.last?["ops"]?.array?.count ?? 0) <= paths.count)
+        _ = try store.execute("redo", role: .programmer).get()
+        #expect(store.project == end)
+    }
+
     @Test func showLockRefusesConfigCommandsOnly() throws {
         let (store, _) = testStore(outputs: 0)
         _ = try store.execute("show.lock", role: .programmer).get()

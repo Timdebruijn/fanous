@@ -115,6 +115,7 @@ describe('codecLabel', () => {
     expect(codecLabel('Hap5')).toBe('HAP Alpha');
     expect(codecLabel('HapY')).toBe('HAP Q');
     expect(codecLabel('HapM')).toBe('HAP Q Alpha');
+    expect(codecLabel('Hap7')).toBe('HAP R');
     expect(codecLabel('avc1')).toBe('H.264');
     expect(codecLabel('hvc1')).toBe('HEVC');
     expect(codecLabel('hev1')).toBe('HEVC');
