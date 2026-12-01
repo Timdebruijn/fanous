@@ -5381,7 +5381,9 @@ direction, finished = entry's
 `range` keeps the extrapolated position within the master's range as the
 master's own clock keeps it (B426): looped in a loop mode, turned at the ends
 of a bounce, held at the in and out frame in every other mode; without a range
-in the entry (a master before B426) it is the position itself.
+in the entry (a master before B426) it is the position itself. A freewheeling
+slave keeps to the range too; through a bounce's turn it has no direction to
+turn with and hovers at the turning frame until the next packet.
 
 The position is copied every tick, never integrated, so no error can
 accumulate: the difference between master and slave is bounded by packet
@@ -5513,9 +5515,7 @@ differs from the text above:
   own clock. A layer that stops following gets direction forward and
   "not finished" back (the master's were never its own).
 - **Freewheel wraps like a loop, lock clamps**: a shorter slave file holds its
-  last frame while locked and loops while freewheeling. A freewheel runs within
-  the master's range first (B426); through a bounce's turn it has no direction
-  to turn with and hovers at the turning frame until the next packet.
+  last frame while locked and loops while freewheeling.
 - The slave's black end (`finished` with a once-black mode) comes from its
   own play mode; the packet has no such flag.
 - **Local masters** go into the compositor's copy of the table right after
