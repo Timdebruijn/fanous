@@ -235,8 +235,11 @@ struct ShowControlTests {
         #expect(zip(seen, seen.dropFirst()).allSatisfy { $1 <= $0 }, "\(policy): not going down from what showed")
     }
 
+    /// The pause of `underHTPAFadeDoesNotStartFromAConsoleAboveTheCue` before its check; 5 s must not change its result.
+    static let beforeTheFadeCheck: Duration = .zero
+
     /// B446 under htp: a console above the cue is no level of the cue list's. Cue 1 at 0 %, the console at 80 %, cue 2
-    /// fades to 20 % over 3 s from the cue's 0 %, not from the console's 80 %: when the console is pulled down right after
+    /// fades to 20 % over 30 s from the cue's 0 %, not from the console's 80 %: when the console is pulled down right after
     /// the GO, the layer shows the cue's low fade, not a level near 80 % that the cue list never had.
     @Test func underHTPAFadeDoesNotStartFromAConsoleAboveTheCue() async throws {
         let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
@@ -250,15 +253,18 @@ struct ShowControlTests {
             (data[0], data[1]) = (UInt8(raw >> 8), UInt8(raw & 0xFF))
             try await offPool { store.queue.sync { store.receive(artnet: ArtDmx(portAddress: 0, data: data), from: "desk", at: DMXStore.now) } }
         }
-        runner.replace(list: CueList(cues: [Cue(number: 1, fadeTime: 0, values: [value(0)]), Cue(number: 2, fadeTime: 3, values: [value(13107)])]))
+        runner.replace(list: CueList(cues: [Cue(number: 1, fadeTime: 0, values: [value(0)]), Cue(number: 2, fadeTime: 30, values: [value(13107)])]))
         runner.go()
         try await console(52428)  // 80 %
         #expect(await waitUntil { abs(intensity() - 0.8) < 0.001 })
         runner.go()
         try await Task.sleep(for: .milliseconds(100))
         try await console(0)
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(intensity() < 0.2, "the fade started from the console's level: \(intensity())")
+        try await Task.sleep(for: Self.beforeTheFadeCheck)
+        // The cue's own fade stays below 19 % for 28 s; a fade from the console's 80 % stays above 20 % all the way. With
+        // the 3 s fade this test had, its two sleeps ran past the fade's end on a loaded Mac (the test took 10 s) and the
+        // check read the end value, exactly 20 %, which is not below 20 %
+        #expect(await waitUntil { intensity() < 0.19 }, "the fade started from the console's level: \(intensity())")
     }
 
     /// B288: Release of a UI value that replaced a held cue value gives the parameter back to the cue, under internal
