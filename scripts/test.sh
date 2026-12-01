@@ -30,7 +30,7 @@ if [[ "${1:-}" == "--hosted" ]]; then
   hosted+='|MIDIControlTests|MovieWriterTests|OSCFeedbackServerTests|OSCReceiverTests|OSLogHandlerTests|PresetCommandsTests|ProjectVersionsTests'
   hosted+='|ReferenceSwapTests|RESTAuthTests|RoleAuthTests|ShowControlTests|SlaveClockTests|StateServerTests|StateStoreRedactionTests|StateStoreTests'
   hosted+='|SyncReceiverTests|SyncSenderTests|TLSIdentityTests|TripleBufferTests|UDPFlowTests|UDPSendTests|UIExpiryTests'
-  hosted+='|UniverseSettingsEngineTests|WallCommandsTests|WebSocketHandshakeTests|WebSocketSessionTests'
+  hosted+='|UniverseSettingsEngineTests|WallCommandsTests|WatchdogTests|WebSocketHandshakeTests|WebSocketSessionTests'
   set -- --no-parallel --filter "FanousCoreTests|FanousEngineTests\.($hosted)/" "$@"
 fi
 # Test engines get a throwaway FANOUS_HOME, so an AppPaths write lands there and not in the real install (B240); a

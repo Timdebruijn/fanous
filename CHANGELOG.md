@@ -22,6 +22,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Web: a browser asks for the role it last logged in as and says "Logged out" when an engine restart or an expired session left it a lower one; a login as operator stays operator while programmer is open (B184) (PR #601)
 - Web: two Art-Net senders on a universe keep its pill green with "2 senders"; only a refused or replaced sACN source or a third Art-Net sender turns it yellow (owner decision 2026-12-01 on PR #538) (PR #603)
 - The show lock covers the library: New folder, Import, upload and Transcode are refused while the show is locked (REST 409 with the WebSocket's text); jobs already queued or running go on, and cancel and remove of an ingest job are not refused (B171) (PR #602)
+- Engine: a watchdog logs a frame loop or control queue that has not moved for 2 s, every 10 s while it lasts and once when it moves again; ending the engine after a stall, so launchd restarts it, is off unless settings.json sets `watchdog.exitAfterSeconds` (B283) (PR #605)
 - Docs: backlog rows B231, B247, B89 and B108 keep the five-cell table layout (a sixth cell, bare or escaped pipes in cells), and the finished rows B19 and B62 are struck (PR #570)
 - Docs: backlog rows B274 and B359 struck as done by PR #560 and PR #532, B276 narrowed to what is still open (PR #571)
 - Docs: DESIGN §4.2 describes the decoder request, the frame selection and the ring depth as the code has them (B374) (PR #572)

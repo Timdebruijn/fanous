@@ -295,6 +295,19 @@ copy (normally within milliseconds). `/metrics` counts those frames as
 `freezeMisses`. A still image, or a live input that
 lost its signal, holds its last frame by design.
 
+A picture that froze on every output at once, while the UI may still load,
+is the engine itself stuck. The log says `watchdog: the frame loop has not
+moved for 2.0 s` (or `the control queue`: the UI and the console then get
+no answers either), every 10 seconds while it lasts, and `moves again
+after … s` when it is over. Still stuck: at the Mac, Engine › **Restart
+Engine**, and keep the log. The engine can end itself after a stall of a
+length you choose, so macOS restarts it, at the cost of a crash:
+`watchdog.exitAfterSeconds` in [`settings.json`](reference/files-and-ports.md);
+it is off by default. After such an exit the log ends with the warnings and
+`fanousd watchdog: the frame loop has not moved for 30 s: abort` (your
+number), and a crash report of `fanousd` is in
+`~/Library/Logs/DiagnosticReports`.
+
 A movie whose frames do not decode holds the last good frame. A bad frame
 in the middle of a clip is skipped: the frame before it stays up a moment
 longer. The log says `decode failed, frame skipped` with the frame number

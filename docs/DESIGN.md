@@ -57,7 +57,9 @@ so no offline Metal toolchain is needed to build or run.
 - `fanousd` is registered as a **LaunchAgent** via `SMAppService.agent(plistName:)`
   from the shell's first launch. It runs in the logged-in user's session (a
   LaunchDaemon cannot reach the WindowServer, so it cannot drive displays).
-  `KeepAlive` restarts it within ~1 s after a crash; `RunAtLoad` starts it at
+  `KeepAlive` restarts it after a crash: at once, or 10 s after its last start
+  when it ran less than that (launchd's default `ThrottleInterval`; the plist
+  sets none, not measured here); `RunAtLoad` starts it at
   login. Auto-login is a deployment choice for unattended machines, not a
   requirement: the user starts `Fanous.app` like any app, the app starts the
   agent if it is not running. macOS asks once to allow the agent under
@@ -145,6 +147,23 @@ on every display link. Budgets are measured, not assumed (§13).
   mapping/output state) → outputs back within the boot time of the engine
   (target < 3 s on the reference machine; measured in Phase 8 soak tests).
   Playback positions are not restored; DMX re-establishes state immediately.
+- A stuck engine (B283): a watchdog thread looks every 0.5 s at the frame
+  loop (the compositor's tick count: while a driver runs it ticks at least
+  once a second, a display that gives no drawable included, B275) and at the
+  control queue (a block it posts when the last one ran). The frame loop is
+  watched from its first tick, and not while `OutputCoordinator` stops and
+  starts drivers (`driversChanging`); after that the new drawable loop ticks
+  within one period plus `nextDrawable()`'s 1 s. Time the watchdog did not
+  observe (a look later than one period: a debugger, SIGSTOP, a starved
+  thread; it runs at `.userInteractive`) is moved out of every count, so a
+  pause is no stall and a late look keeps what was seen. A loop that stands
+  still is logged at 2 s and every 10 s after, and once when it moves again.
+  Ending the engine (a prepared line written with `write(2)` to stderr and
+  appended to `fanousd.log`, then `abort()`, so launchd starts it again and a
+  crash report holds every thread's stack) is off unless
+  `settings.json` sets `watchdog.exitAfterSeconds` (5 s or more): ending the
+  engine during a show is the owner's call. Armed from the end of `start()`
+  until `stop()` begins.
 
 ### 2.4 Phase 8 as built (2026-10-24)
 

@@ -791,6 +791,34 @@ public final class Engine: @unchecked Sendable {
         logger.info("engine start", metadata: ["step": "https listener"])
         server.start()
         self.server = server
+        startWatchdog(compositor: render?.compositor, control: store.queue)
+    }
+
+    /// B283: logs a frame loop or control queue that stopped moving; ends the engine only when settings.json sets
+    /// `watchdog.exitAfterSeconds` (5 s or more). Armed until `stop()` begins, which ends its thread.
+    private func startWatchdog(compositor: Compositor?, control: DispatchQueue) {
+        var exitAfter = MachineSettings.load(from: AppPaths.settingsFile).watchdog?.exitAfterSeconds  // RoleAuth logs the file's problems
+        if let seconds = exitAfter, !(seconds >= 5 && seconds.isFinite) {
+            logger.warning("settings.json: watchdog.exitAfterSeconds below 5 s ignored; the watchdog only logs", metadata: ["value": "\(seconds)"])
+            exitAfter = nil
+        }
+        var loops: [(name: String, beat: () -> UInt64?)] = [("control queue", Watchdog.beat(of: control))]
+        // While a driver runs it ticks at least once a second, also with no bound output (headless) and on a display that
+        // gives no drawable (B275), so a still tick count is a stuck loop. Not watched before the first tick (the drivers
+        // start after `start()` returns) nor while the coordinator stops and starts them; after that the new drawable
+        // loop's first tick comes within one period plus `nextDrawable()`'s 1 s, under the 2 s warning.
+        if let compositor {
+            loops.insert(
+                ("frame loop", {
+                    let ticks = compositor.ticks.load(ordering: .relaxed)
+                    return ticks == 0 || compositor.driversChanging.load(ordering: .relaxed) > 0 ? nil : UInt64(truncatingIfNeeded: ticks)
+                }), at: 0)
+        }
+        Watchdog(
+            loops: loops, exitAfter: exitAfter, armed: { [weak self] in self?.commandsStopped.load(ordering: .relaxed) == false }, logger: logger,
+            logFile: AppPaths.logs.appending(path: "fanousd.log")
+        ).start()
+        logger.info("watchdog", metadata: ["exitAfter": "\(exitAfter.map { "\($0) s" } ?? "off")"])
     }
 
     /// An output's pixels: its region, else its display's size, else 1920×1080 (the UI's `outputSize`).
