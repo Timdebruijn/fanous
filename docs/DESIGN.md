@@ -2318,11 +2318,14 @@ spare if the slot has none (only without a loader, as in tests); otherwise it
 is parked in the slot's `retired` list and the loader drops it, so its last
 release is not on a render thread. Engaging Freeze no longer makes a texture
 on the render thread (18 to 88 µs at 1080p measured, and the call that could
-fail): a repeated engage allocates 21 on the ticking thread instead of 37 (the blit encoder); the
-first engage in a process is dominated by Metal's own first use either way
-(`mallocCounterFreezeEngage`). Render threads take the pool's lock when
-Freeze engages or ends, every frame while a plan is `missed` or `pending`, and
-in the output preview's tap; it only moves references. An edit while frozen recompiles the plans: the new
+fail): a repeated engage allocates 21 on the ticking thread (the blit
+encoder) instead of 37; the first engage in a process is dominated by Metal's
+own first use either way (`mallocCounterFreezeEngage`). Render threads take
+the pool's lock when Freeze engages or ends, every frame while a plan is
+`missed` or `pending`, and in the output preview's tap; it only moves
+references.
+
+An edit while frozen recompiles the plans: the new
 `OutputSet` carries the last set that rendered (`previous`, behind a mutex; a set
 that never rendered drops out, so the chain is one set long), and the thread that
 renders it takes each frozen plan's hold from the replaced plan with its id, once,
