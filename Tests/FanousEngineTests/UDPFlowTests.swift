@@ -170,7 +170,7 @@ import Testing
             _ = withSockaddr(port: port, host: "127.0.0.1") { sendto(console, bytes, bytes.count, 0, $0, $1) }
         }
         send(1)
-        #expect(await waitUntil { seen.list.withLock { $0.count } == 1 })
+        #expect(await waitUntil { seen.list.withLock { $0.contains(1) } })
         let consolePort = try #require(UDPSend.localPort(console))
         let flow = try #require(store.queue.sync {
             receiver.flows.flows.first { if case .hostPort(_, let p) = $0.connection.endpoint { p.rawValue == consolePort } else { false } }
@@ -190,7 +190,8 @@ import Testing
             }
         }
         #expect(await waitUntil { seen.list.withLock { $0.contains(300) } })
-        #expect(seen.list.withLock { $0.filter { $0 < 10_000 } } == (1...300).map(Double.init))
+        // the console's alone: a goto 0 of the start probe (sent every 50 ms until one arrived) may still come in
+        #expect(seen.list.withLock { $0.filter { (1..<10_000).contains($0) } } == (1...300).map(Double.init))
         #expect(await waitUntil { Self.sockets(on: port) - listener == 1 }, "\(Self.sockets(on: port) - listener) flow sockets left")
         #expect(store.queue.sync { receiver.flows.flows.count == 1 && receiver.flows.flows[0] === flow }, "the console's flow was replaced")
     }
