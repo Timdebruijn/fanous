@@ -116,6 +116,42 @@ struct OSCReceiverTests {
         #expect(!seen.withLock { $0.contains { $0.0 == 8 } }, "a held bundle ran after stop()")
     }
 
+    /// B312: held bundles run in timetag order, and in arrival order for equal timetags. One `asyncAfter` per bundle ran
+    /// bundles whose deadlines were microseconds apart out of order (15 of 20 runs of the limit test).
+    @Test func heldBundlesRunInTimetagThenArrivalOrder() async throws {
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        let seen = Mutex<[Double]>([])
+        store.onCommand = { if case .cueGoto(let n) = $0 { seen.withLock { $0.append(n) } } }
+        let receiver = OSCReceiver(store: store, logger: testLogger, port: 0)
+        try receiver.start()
+        defer { receiver.stop() }
+        let port = try await listeningPort { receiver.boundUDPPort }
+        // one socket for probe and bursts, as a console sends: across two new flows the order is not kept (B252)
+        let fd = socket(AF_INET, SOCK_DGRAM, 0)
+        defer { close(fd) }
+        func send(_ datagrams: [[UInt8]]) {
+            for bytes in datagrams { _ = withSockaddr(port: port, host: "127.0.0.1") { sendto(fd, bytes, bytes.count, 0, $0, $1) } }
+        }
+        #expect(await waitUntil(every: .milliseconds(50)) {
+            send([OSCMessage("/fanous/cue/goto", [.int32(0)]).encoded()])
+            return seen.withLock { $0.contains(0) }
+        })
+        seen.withLock { $0 = [] }
+        let same = timetag(0.4)
+        send((1...50).map { OSCPacket.bundle(OSCBundle(timetag: same, elements: [.message(OSCMessage("/fanous/cue/goto", [.int32(Int32($0))]))])).encoded() })
+        #expect(await waitUntil(.seconds(5)) { seen.withLock { $0.filter { $0 != 0 }.count } == 50 })
+        #expect(seen.withLock { $0.filter { $0 != 0 } } == (1...50).map(Double.init), "equal timetags: arrival order")
+
+        seen.withLock { $0 = [] }
+        let base = timetag(0.4)
+        let millisecond = UInt64(4_294_967)  // 1 ms in NTP fraction units
+        send((1...20).reversed().map { n in
+            OSCPacket.bundle(OSCBundle(timetag: base + UInt64(n) * millisecond, elements: [.message(OSCMessage("/fanous/cue/goto", [.int32(Int32(100 + n))]))])).encoded()
+        })
+        #expect(await waitUntil(.seconds(5)) { seen.withLock { $0.filter { $0 > 100 }.count } == 20 })
+        #expect(seen.withLock { $0.filter { $0 > 100 } } == (1...20).map { Double(100 + $0) }, "timetags 1 ms apart, sent last first: timetag order")
+    }
+
     /// B312: at most `heldLimit` future bundles wait at once; the ones over it run at once (counted), the held ones at
     /// their time, so a flood of future bundles holds a bounded number of closures.
     @Test func futureBundlesOverTheLimitRunAtOnce() async throws {

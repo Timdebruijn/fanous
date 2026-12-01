@@ -337,6 +337,11 @@ public final class OSCReceiver: @unchecked Sendable {
 
     public func stop() {
         stopped.store(true, ordering: .relaxed)
+        store.queue.async { [self] in
+            heldTimer?.cancel()
+            heldTimer = nil
+            heldQueue = []
+        }
         udp.stop()
         tcp.stop()
         flows.stop()
@@ -394,13 +399,8 @@ public final class OSCReceiver: @unchecked Sendable {
             let delay = bundle.timetag <= 1 ? 0 : (Double(bundle.timetag >> 32) - 2_208_988_800 + Double(bundle.timetag & 0xFFFF_FFFF) / 4_294_967_296) - Date().timeIntervalSince1970
             if delay > 0.001 {
                 if delay <= horizon, held < heldLimit {
-                    held += 1
                     if delay > Self.noticeable { delayed(by: delay) }
-                    store.queue.asyncAfter(deadline: min(.now() + delay, latest)) { [self] in
-                        held -= 1
-                        guard !stopped.load(ordering: .relaxed) else { return }  // none starts once stop() set the flag
-                        for element in bundle.elements { dispatch(element, from: source, latest: latest) }
-                    }
+                    hold(Held(due: min(.now() + delay, latest), timetag: bundle.timetag, order: heldCount, bundle: bundle, source: source, latest: latest))
                     return
                 }
                 runEarly(ahead: delay)
@@ -419,14 +419,63 @@ public final class OSCReceiver: @unchecked Sendable {
     /// A bundle held longer than this is counted and logged (once a minute): a sender whose clock runs 0.1 to 1 s ahead
     /// delays its commands by that much, which the operator should see.
     static let noticeable: Double = 0.1
+    /// A bundle waiting for its time, its order (timetag, then arrival) and when it is due.
+    private struct Held {
+        var due: DispatchTime
+        var timetag: UInt64
+        var order: UInt64
+        var bundle: OSCBundle
+        var source: OSCSource
+        var latest: DispatchTime
+    }
+    /// DMX queue only: the held bundles in (timetag, arrival) order, and one timer for the next one due (B312). One
+    /// `asyncAfter` per bundle ran bundles whose deadlines were microseconds apart out of order (15 of 20 test runs):
+    /// Dispatch does not order timers that close; and ordering by due alone did not keep equal timetags in order.
+    private var heldQueue: [Held] = []
+    private var heldCount: UInt64 = 0
+    private var heldTimer: DispatchSourceTimer?
     /// DMX queue only: bundles waiting for their time, those run early, and those held longer than `noticeable`, since
     /// the receiver was made.
-    private(set) var held = 0
+    var held: Int { heldQueue.count }
     private let stopped = Atomic(false)
     private(set) var ranEarly = 0
     private(set) var delayedLong = 0
     private var lastEarlyWarning: UInt64 = 0
     private var lastDelayWarning: UInt64 = 0
+
+    private func hold(_ bundle: Held) {
+        heldCount &+= 1
+        let at = heldQueue.firstIndex { ($0.timetag, $0.order) > (bundle.timetag, bundle.order) } ?? heldQueue.endIndex
+        heldQueue.insert(bundle, at: at)
+        armHeldTimer()
+    }
+
+    /// The timer for the first held bundle in order. Bundles run strictly in (timetag, arrival) order: a bundle due
+    /// earlier than one before it (equal timetags give dues a few microseconds apart either way, as the wall clock is
+    /// read per bundle; a nested bundle's due is capped by its packet's horizon) waits for it.
+    private func armHeldTimer() {
+        guard let next = heldQueue.first?.due else { return }
+        if heldTimer == nil {
+            let timer = DispatchSource.makeTimerSource(queue: store.queue)
+            timer.setEventHandler { [weak self] in self?.runHeld() }
+            timer.resume()
+            heldTimer = timer
+        }
+        heldTimer?.schedule(deadline: next, leeway: .never)
+    }
+
+    /// Runs the held bundles from the first in order while they are due; none once `stop()` has set its flag (one
+    /// already running on the DMX queue then finishes).
+    private func runHeld() {
+        let now = DispatchTime.now()
+        let count = heldQueue.prefix { $0.due <= now }.count
+        let due = Array(heldQueue.prefix(count))
+        heldQueue.removeFirst(count)
+        if !stopped.load(ordering: .relaxed) {
+            for held in due { for element in held.bundle.elements { dispatch(element, from: held.source, latest: held.latest) } }
+        }
+        armHeldTimer()
+    }
 
     private func delayed(by delay: Double) {
         delayedLong += 1
