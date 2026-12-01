@@ -604,10 +604,10 @@ Development on such a machine still works for the UI.
 
 Tiers group chips by media-engine count and GPU/bandwidth class. Layer counts
 below are **initial expectations** derived from Apple's published ProRes stream
-counts and bandwidth; they are replaced by measured numbers from
-`fanous-bench` (Phase 2) and stored per machine. The UI shows the measured
-numbers for *this* machine when available, otherwise the tier expectation
-labelled "not yet benchmarked".
+counts and bandwidth, and measured numbers from `fanous-bench` (Phase 2) where
+they exist. They are guidance for the operator: nothing reads them. The layer
+limit is the constant 32 on every Mac for 1.0 (owner, 2026-12-01; B145), and the
+UI does not show per-machine numbers or a "not yet benchmarked" label.
 
 | Tier | Chips | Media engines (Apple spec) | Expected max layers, canvas 1080p60 | Expected max layers, canvas 4K60 | Notes |
 |---|---|---|---|---|---|
