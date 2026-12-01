@@ -200,7 +200,8 @@ While show mode is on:
   times (a console streaming a layer over CITP keeps four);
 - one H.264 preview encoder per canvas: an output or a layer preview shows
   its canvas's stream ("· canvas fallback"), another size the size that
-  encodes; each gets its own preview back when show mode ends;
+  encodes (the one most previews watch); a preview with nothing on its
+  canvas to share keeps its own; each gets its own back when show mode ends;
 - a canvas change, a library root change and a version revert are refused
   or wait; entering saved an automatic version when the project changed.
 

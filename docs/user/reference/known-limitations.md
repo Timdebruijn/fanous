@@ -85,7 +85,7 @@ link here. Back to the [index](../README.md).
 
 | Limitation | Backlog |
 |---|---|
-| In show mode the log holds warnings and errors only: the info lines a later look at the show reads (a new DMX source, a listener back, a decoder recovered, a client that joined) are not written ([Logs](../troubleshooting.md#logs)). | — |
+| In show mode the log holds warnings and errors only: info lines a later look at the show may want (a new DMX source, a client that joined) are not written; the end of every warning or error is ([Logs](../troubleshooting.md#logs)). | — |
 | Readiness probes for Spotlight, automatic updates and Time Machine read macOS tools; when the output changes they show **manual** and you check by hand. Focus (Do Not Disturb) is always manual. | B38 |
 | **Spotlight indexing off for the library volume** reads the volume's indexing switch only: macOS lets only an administrator read Spotlight Privacy, so a library folder added there still fails the item. Turn indexing off for the volume, or acknowledge. | — |
 | A port held by another program (the web UI's 8443) is only logged ("HTTPS listener failed; trying again"): the engine keeps running without that listener until the port is free, and with 8443 taken nothing on screen can say so; Start Engine then restarts that healthy engine. A second engine started by hand refuses on the terminal only, not in the log. | B183 |

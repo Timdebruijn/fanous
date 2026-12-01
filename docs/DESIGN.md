@@ -4947,11 +4947,16 @@ with public APIs:
 - Ingest paused, and library thumbnails wait until show mode ends (B325;
   always; no setting). Log level `warning` on every sink (file, unified log,
   stderr; a level check is one atomic load), back to the configured level on
-  leaving; the lines only show mode writes, and a console's CITP faults, are
-  warnings. Live layer thumbnails at 1 fps, except while a CITP console
-  streams a layer (part of the show). Preview encoders capped at one per
-  canvas, the other H.264 viewers on the limit's fallback and back on
-  leaving (all B42). Not built: library rescans reduced to manual.
+  leaving, and on a resume only at the end of start, so the start steps are
+  logged (B66); every warning or error has its end in the log: a line that
+  ends one is a warning (info at a normal start). Live layer thumbnails at
+  1 fps, except while a CITP console streams a layer (part of the show).
+  Preview encoders capped at one per canvas (the canvas's own stream when it
+  encodes, else the busiest, then largest), the other H.264 viewers on the
+  limit's fallback, starting at a key frame after their description, and
+  back on leaving; a viewer with nothing of its target or canvas to share
+  keeps or gets its own (all B42). Not built: library rescans reduced to
+  manual (B552).
 - The status bar's reds follow the show lock, not show mode (§12): dropped
   frames, a lost timecode and a missing output. A patched universe's DMX loss
   is red with or without either.

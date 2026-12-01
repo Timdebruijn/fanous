@@ -97,8 +97,7 @@ of that program quitting; the readiness items **Art-Net port 6454
 available**, **sACN port 5568 available** and **OSC port 8000 available** warn meanwhile ([known limitations](reference/known-limitations.md#show-mode-and-the-machine)).
 The OSC item covers TCP 8000 too: a program that holds only TCP 8000 (a
 development web server, say) keeps it on a warning while OSC over UDP
-works; "OSC TCP listening" in the log says when TCP is back (not in show
-mode: [Logs](#logs)).
+works; "OSC TCP listening" in the log says when TCP is back.
 
 ## An iPad or browser is refused or dropped
 
@@ -162,7 +161,8 @@ A preview that is a still image updating five times a second is the JPEG
 fallback instead of H.264: the browser cannot decode the stream, or the
 engine's four encoders are taken. In show mode each canvas has one encoder:
 an output or a layer preview shows its canvas's stream, another size the size
-that encodes, until show mode ends. The engine keeps at most 8 preview
+that encodes, until show mode ends; only a preview with nothing on its canvas
+to share gets an encoder of its own. The engine keeps at most 8 preview
 streams across every browser: past that a preview shows the canvas ("·
 canvas fallback") or "no preview · at most 8 preview streams…". Such a
 preview does not come back by itself: open the screen again once another
@@ -228,7 +228,7 @@ The fixtures hold their last values meanwhile, unless the universe's
    a switch restarted, the Mac woke from sleep): the [log](#logs) says
    "Art-Net listener failed; trying again" (or "OSC UDP failed; trying
    again") with the error once, and "Art-Net listening" when it listens
-   again (not in show mode: [Logs](#logs)). The engine makes the listener again 1, 2 and 4 s after the
+   again. The engine makes the listener again 1, 2 and 4 s after the
    failure and then every 5 s, so Art-Net and OSC come back by themselves
    within 5 s of the network; no restart is needed. Meanwhile readiness
    reads "not listening: …" on **Art-Net port 6454 available** or **OSC
@@ -306,8 +306,7 @@ skipped: the layer keeps what it showed before, the frame before the seek
 or the previous clip, until a frame decodes. When no frame decodes for half
 a second, the Layers row shows the decoder error (see above) and the log
 says `decode failing`, then `decode still failing` with a count, and
-`decode recovered` when a frame decodes again (not in show mode:
-[Logs](#logs)). These lines too come at most
+`decode recovered` when a frame decodes again. These lines too come at most
 once every 10 seconds, each with the number of lines held back, so a
 damaged clip that loops does not fill the log.
 
@@ -540,17 +539,23 @@ log show --predicate 'subsystem == "org.fanous"' --last 1h
 ```
 
 In show mode the engine writes warnings and errors only, to the file, the
-unified log and the terminal alike; "show mode entered" and "show mode left"
-are warnings, so they are always there, and leaving brings the info lines
-back. These info lines on this page are not written while show mode is on:
-"HTTPS listening", "Art-Net listening", "OSC listening", "OSC TCP
-listening", "sACN listening" and "CITP listening" (a listener back: for
-Art-Net, sACN and OSC the readiness item turns green on System),
-`decode recovered` (the next "readiness changed in show mode" lists
-`decoders` under `passing`),
-"media open answered after a newer selection, dropped", "OSC/MIDI command
-held until the engine is ready" and "DMX receiving". The readiness lines,
-"CITP client closed: stalled" and "CITP client behind: …" are warnings.
+unified log and the terminal alike, so a quiet log during a show is normal:
+leave show mode when you need the info lines; warnings and errors are always
+there. "show mode entered" and "show mode left" are warnings. So is every
+line that ends a problem logged before it, so each warning or error has its
+end in the log: "… listening" after "… failed; trying again" (at a normal
+start these are info), "sACN multicast joined" after "not joined", `decode
+recovered`, "drawables from the master display back after N missed", "sync
+sending" after "sync not sent", "LTC input running" after a failed input,
+"DMX limits: nothing refused for a minute", and the readiness lines in show
+mode. Also warnings: "CITP client" (a console connects), "CITP client closed:
+stalled", "CITP client behind: …", "WebSocket closed: client silent" and
+"… no hello", the Art-Net hand-overs ("Art-Net control of a universe passed
+to the standby …", "… taken (AcCancelMerge)"), "displays changed" and "no
+bound output: headless compositor". Info lines on this page that are not
+written in show mode: "media open answered after a newer selection,
+dropped", "OSC/MIDI command held until the engine is ready" and "DMX
+receiving".
 
 | Line | Means |
 |---|---|

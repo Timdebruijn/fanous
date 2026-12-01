@@ -144,10 +144,11 @@ public final class PreviewHub: @unchecked Sendable {
         return id == 1 ? "canvas" : "canvas:\(id)"
     }
 
-    /// `nearest` has an encoding stream for `key`: one of its target or of its canvas (canvas 1's own always counts).
+    /// `nearest` has an encoding stream for `key`: one of its target or of its canvas (canvas 1's own streamer too).
     private func sharable(_ key: Key, in all: [Key: PreviewStreamer]) -> Bool {
         let group = canvasTarget(of: key.target)
-        return group == "canvas" || all.contains { k, streamer in (k.target == key.target || k.target == group) && Self.encodes(streamer) }
+        if group == "canvas", Self.encodes(canvas) { return true }
+        return all.contains { k, streamer in (k.target == key.target || k.target == group) && Self.encodes(streamer) }
     }
 
     /// Show mode on (B42): one H.264 encoder per canvas, the rest of their viewers on the fallback `choose` would give

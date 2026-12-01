@@ -97,12 +97,11 @@ the log only.
 In show mode every check that changes something logs one line, "readiness
 changed in show mode": `failing` the items that started failing,
 `acknowledged` those of them that are acknowledged, `passing` the items that
-pass again, and `blocking` what blocks now (`none` for an empty list). It is
-a warning, as are the lines of acknowledging and taking back: show mode
-logs nothing under warning. Acknowledging and
+pass again, and `blocking` what blocks now (`none` for an empty list). Acknowledging and
 taking back log their own line, "readiness acknowledged in show mode" and
 "readiness acknowledgement taken back in show mode", with `item` and
-`blocking`. After a resumed show the acknowledgements are gone, so the first
+`blocking`. All three lines are warnings, because show mode writes nothing
+below warning. After a resumed show the acknowledgements are gone, so the first
 check logs every failing item as blocking.
 
 <img src="../images/banner-readiness.png" width="1396" alt="The yellow banner: readiness: dmx, spotlight, updates, with the line Show mode is blocked by failed readiness checks, and the buttons Recent messages and Dismiss">

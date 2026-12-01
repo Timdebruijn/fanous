@@ -725,6 +725,8 @@ import Testing
         #expect(canvas2At1280.subscriberList.count == 3, "y moved up to the busier 1280 stream")
         #expect(canvas2At1280.subscriberList.first { $0.connection === y }?.fallback == false, "its own target")
         #expect(rig.hub.encoders == 3, "the canvas one counted, and one per canvas")
+        // a new viewer of another size shares canvas 1's encoding 1280 stream
+        #expect(rig.streamer("output:2", width: 960, rig.connection()) === canvas1280)
         rig.hub.capEncoders(false)
 
         let other = try LimitRig(), hub = other.rig.hub
@@ -733,6 +735,9 @@ import Testing
         hub.capEncoders(true)
         let viewer = try #require(other.rig.served("output:5", width: 640, other.rig.connection()))
         #expect(!viewer.jpeg && hub.keys.contains(.init(target: "output:5", width: 640)), "nothing to share on canvas 2: its own encoder")
+        // nor on canvas 1, whose own streamer has no H.264 viewer: a 1280 canvas viewer gets 1280, not the idle 640
+        let lone = try #require(other.rig.served("canvas", width: 1280, other.rig.connection()))
+        #expect(!lone.jpeg && lone.streamer !== hub.canvas && lone.streamer.width == 1280)
     }
 
     /// B96: a viewer put on its canvas's stream at the limit is told so in the `sub` reply and in its subscriber (its

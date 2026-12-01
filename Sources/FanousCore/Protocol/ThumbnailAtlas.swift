@@ -26,7 +26,7 @@ public enum ThumbnailAtlas {
     }
 
     /// Atlas passes every `n`-th compositor tick at `fps`: 4 per second (every 15th tick at 60 fps).
-    public static func everyNth(fps: Double, interval: Double = interval) -> Int { max(1, Int((fps * interval).rounded())) }
+    public static func everyNth(fps: Double, interval: Double = ThumbnailAtlas.interval) -> Int { max(1, Int((fps * interval).rounded())) }
 
     /// Even cell size of a layer on a canvas of `canvas` pixels: 160 wide in the canvas aspect, 2…480 lines.
     public static func cellSize(canvas: (width: Int, height: Int)) -> (width: Int, height: Int) {

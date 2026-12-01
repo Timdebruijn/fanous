@@ -143,8 +143,9 @@ nothing; every layer comes in the one thumbs stream), kind 3 the 512 slot
 bytes received for a DMX universe, every 50 ms, with no universe inside:
 map frames to universes by stream id. At most 4 H.264 encoders run at
 once (in show mode one per canvas: the viewers of the others move to a
-stream of their target or their canvas, with a new `stream` description,
-and back when show mode ends), and at most 8 preview streams of either codec (the canvas one
+stream of their target or their canvas, with a new `stream` description
+before the first frame, a key frame, and back when show mode ends; a viewer
+with no such stream keeps or gets its own), and at most 8 preview streams of either codec (the canvas one
 counted), shared by every viewer of the same target and size; beyond that a
 viewer gets an existing stream of its target or of its canvas (then
 `fallback: true`) or JPEG at 5 fps, and the error `tooManyStreams` when
