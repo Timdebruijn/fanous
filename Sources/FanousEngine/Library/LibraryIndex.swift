@@ -266,33 +266,62 @@ public final class LibraryIndex: @unchecked Sendable {
         }
     }
 
-    /// B348: `body` decodes the library file at `url` outside the library thread (a layer's open, an image mask), with a marker
-    /// written before and removed after, so the next start knows the file was in work when the engine stopped: like a probe
-    /// (B267), the second such stop lists it as unreadable until it changes, and a layer or a mask no longer gets it. A file
-    /// that is not in the library (a scene's own path) is decoded without one.
+    /// B348: `body` decodes the library file at `url` outside the library thread (an image mask), under a marker
+    /// (`beginDecoding`) removed when it returns or throws.
     public func decoding<T>(_ url: URL, _ body: () throws -> T) rethrows -> T {
-        guard let item = state.withLock({ s in s.snapshot.folders.lazy.flatMap(\.items).first { $0.path == url.path } }) else { return try body() }
+        let marker = beginDecoding(url)
+        defer { marker?.end() }
+        return try body()
+    }
+
+    /// B348, B440: a decode of the library file at `url` outside the library thread (a layer's open and its first frames, a
+    /// decode call that runs long, an image mask) begins: a marker is written now and removed by `end()`, so the next start
+    /// knows the file was in work when the engine stopped: like a probe (B267), the second such stop lists it as unreadable
+    /// until it changes, and a layer or a mask no longer gets it. Nil for a file that is not in the library (a scene's own
+    /// path) and after `stop()`.
+    public func beginDecoding(_ url: URL) -> DecodeMarker? {
+        guard let item = state.withLock({ s in s.snapshot.folders.lazy.flatMap(\.items).first { $0.path == url.path } }) else { return nil }
         let key = Self.cacheKey(item)
-        let marker = decodingDirectory.appending(path: "\(UUID().uuidString).json")
-        // the first-stop count holds until a decode of the file comes through (removed below), as the probe's is used once
-        // (B267): decodes at the same time (two layers, a mask and a layer) all carry it, a later one starts from 0 again
+        let file = decodingDirectory.appending(path: "\(UUID().uuidString).json")
+        // the first-stop count holds until a decode of the file comes through (`end`), as the probe's is used once (B267):
+        // decodes at the same time (two layers, a mask and a layer) all carry it, a later one starts from 0 again
         let stops = state.withLock { s -> Int? in
             guard !s.stopped else { return nil }
-            s.decodeMarkers.insert(marker)
+            s.decodeMarkers.insert(file)
             return s.decodeStops[key] ?? 0
         }
-        guard let stops else { return try body() }  // after stop(): a stop of our own follows, no blame
+        guard let stops else { return nil }  // after stop(): a stop of our own follows, no blame
         try? FileManager.default.createDirectory(at: decodingDirectory, withIntermediateDirectories: true)
-        try? JSONEncoder().encode(ProbeMarker(path: item.path, key: key, stops: stops)).write(to: marker)
-        if state.withLock({ $0.stopped }) { try? FileManager.default.removeItem(at: marker) }  // stop()'s sweep ran before the write
-        defer {
-            try? FileManager.default.removeItem(at: marker)
-            state.withLock { s in
-                s.decodeMarkers.remove(marker)
-                s.decodeStops[key] = nil  // came through (or threw): the engine did not stop in it
+        try? JSONEncoder().encode(ProbeMarker(path: item.path, key: key, stops: stops)).write(to: file)
+        if state.withLock({ $0.stopped }) { try? FileManager.default.removeItem(at: file) }  // stop()'s sweep ran before the write
+        return DecodeMarker(index: self, url: url, file: file, key: key)
+    }
+
+    /// A decode in work under a marker file (`beginDecoding`).
+    public final class DecodeMarker: Sendable {
+        let index: LibraryIndex
+        /// The library file decoded.
+        public let url: URL
+        let file: URL
+        let key: String
+        private let ended = Atomic<Bool>(false)
+
+        init(index: LibraryIndex, url: URL, file: URL, key: String) {
+            (self.index, self.url, self.file, self.key) = (index, url, file, key)
+        }
+
+        /// The decode came through (or threw): the engine did not stop in it. Removes the marker; only the first call counts.
+        public func end() {
+            guard !ended.exchange(true, ordering: .relaxed) else { return }
+            try? FileManager.default.removeItem(at: file)
+            index.state.withLock { s in
+                s.decodeMarkers.remove(file)
+                s.decodeStops[key] = nil
             }
         }
-        return try body()
+
+        /// Another marker on the same file (B440: a decode call of the layer that runs long), from the same index.
+        public func again() -> DecodeMarker? { index.beginDecoding(url) }
     }
 
     /// After a scan or a probe pass, on the thread that made it.

@@ -925,6 +925,28 @@ struct LibraryIndexTests {
         #expect(index.decoding(first) { decodeMarkers(index) }.first?.stops == 0)
     }
 
+    /// B440: a decode held across threads (a layer's open until its first frames decoded) keeps its marker until `end()`,
+    /// which clears the stop count like a decode that came through; a second `end()` does nothing, and `again()` marks
+    /// the same file with the count still unread.
+    @Test func aDecodeMarkerIsHeldUntilItEnds() throws {
+        let (root, cache, first, key) = try twoStills()
+        var index = LibraryIndex(root: root, cacheDirectory: cache, logger: testLogger)
+        try leaveDecodeMarker(index, path: first, key: key, stops: 0)
+        index = LibraryIndex(root: root, cacheDirectory: cache, logger: testLogger)
+        index.rescan()
+        let held = try #require(index.beginDecoding(first))
+        #expect(decodeMarkers(index).map(\.stops) == [1], "the retry, held")
+        let hang = try #require(held.again())
+        #expect(decodeMarkers(index).map(\.stops) == [1, 1], "a long decode call of the retry carries the count too")
+        hang.end()
+        #expect(decodeMarkers(index).map(\.stops) == [1])
+        held.end()
+        held.end()
+        #expect(decodeMarkers(index).isEmpty)
+        #expect(index.beginDecoding(first).map { _ in decodeMarkers(index).map(\.stops) } == [0], "came through: the count is used")
+        #expect(index.beginDecoding(try tempDir("fanous-outside").appending(path: "scene.png")) == nil)
+    }
+
     /// Review of B348: a decode that starts after `stop()` (the loader runs on until the process exits) writes no marker,
     /// which would outlive the exit as a false stop.
     @Test func aDecodeAfterStopWritesNoMarker() throws {
