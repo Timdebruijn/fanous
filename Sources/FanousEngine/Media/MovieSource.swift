@@ -234,8 +234,10 @@ public final class MovieSource: @unchecked Sendable {
     }
 
     /// A ProRes decompression session for `description` (at open, and again when one went invalid, B278): the hardware
-    /// decoder, or the software one when the hardware one refuses the frame size (B5); true = software.
-    static func makeSession(_ description: CMFormatDescription, codec: FourCharCode) throws -> (VTDecompressionSession, Bool) {
+    /// decoder, or the software one when the hardware one refuses the frame size (B5); true = software. `callback`: the
+    /// session gets `Output.callback` (B310), and frames must be decoded with a refcon; false for a caller that decodes
+    /// with an output handler (`DecoderWarmUp`), which VideoToolbox refuses on a session with a callback record (-12902).
+    static func makeSession(_ description: CMFormatDescription, codec: FourCharCode, callback: Bool = true) throws -> (VTDecompressionSession, Bool) {
         var session: VTDecompressionSession?
         var software = false
         let specification: [CFString: Any] = [kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder: true]
@@ -247,18 +249,23 @@ public final class MovieSource: @unchecked Sendable {
         if codec == makeFourCC("ap4h") || codec == makeFourCC("ap4x") {
             attributes[kCVPixelBufferPixelFormatTypeKey] = kCVPixelFormatType_4444AYpCbCr16
         }
-        var callback = VTDecompressionOutputCallbackRecord(decompressionOutputCallback: Output.callback, decompressionOutputRefCon: nil)
-        var status = VTDecompressionSessionCreate(
-            allocator: nil, formatDescription: description, decoderSpecification: specification as CFDictionary,
-            imageBufferAttributes: attributes as CFDictionary, outputCallback: &callback, decompressionSessionOut: &session)
+        var record = VTDecompressionOutputCallbackRecord(decompressionOutputCallback: Output.callback, decompressionOutputRefCon: nil)
+        func create(_ specification: CFDictionary?) -> OSStatus {
+            callback
+                ? VTDecompressionSessionCreate(
+                    allocator: nil, formatDescription: description, decoderSpecification: specification,
+                    imageBufferAttributes: attributes as CFDictionary, outputCallback: &record, decompressionSessionOut: &session)
+                : VTDecompressionSessionCreate(
+                    allocator: nil, formatDescription: description, decoderSpecification: specification,
+                    imageBufferAttributes: attributes as CFDictionary, outputCallback: nil, decompressionSessionOut: &session)
+        }
+        var status = create(specification as CFDictionary)
         // B5: the hardware decoder refuses some small frames at creation (−12910: 64×48, 128×96, 160×64, 256×64, 320×16;
         // 144×96, 320×48 and 1280×64 are fine, so no size rule to reject on); the software decoder takes them all, as
         // v216/y416, which decodeProRes reads. Only on that refusal: "busy now" (−12913) or no decoder (−12906) stay
         // errors, so a big file never lands on the CPU for its whole playback.
         if status == kVTVideoDecoderUnsupportedDataFormatErr {
-            status = VTDecompressionSessionCreate(
-                allocator: nil, formatDescription: description, decoderSpecification: nil,
-                imageBufferAttributes: attributes as CFDictionary, outputCallback: &callback, decompressionSessionOut: &session)
+            status = create(nil)
             software = status == noErr
         }
         guard status == noErr, let session else { throw MovieError.decoder(status) }
@@ -328,8 +335,12 @@ public final class MovieSource: @unchecked Sendable {
         defer { output.buffer = nil }  // the slot holds the frame; the box does not keep it past this decode
         func decode(_ session: VTDecompressionSession) -> OSStatus {
             (output.buffer, output.status) = (nil, noErr)
+            var info = VTDecodeInfoFlags()
             let status = VTDecompressionSessionDecodeFrame(
-                session, sampleBuffer: sample, flags: [], frameRefcon: Unmanaged.passUnretained(output).toOpaque(), infoFlagsOut: nil)
+                session, sampleBuffer: sample, flags: [], frameRefcon: Unmanaged.passUnretained(output).toOpaque(), infoFlagsOut: &info)
+            // the one shared box is filled before a synchronous decode returns; a decoder that went asynchronous anyway is
+            // waited for, so the box holds this frame and not a later one
+            if status == noErr, info.contains(.asynchronous) { VTDecompressionSessionWaitForAsynchronousFrames(session) }
             return status != noErr ? status : output.status
         }
         var status = decode(session)

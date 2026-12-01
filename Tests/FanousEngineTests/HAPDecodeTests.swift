@@ -32,8 +32,8 @@ import Testing
     /// decoded in order into two alternating slots, as a layer's ring does). Measured on an M1 Pro, macOS 27.2, release:
     /// ProRes 52.3 (56.3 before B310), HAP 15.0 (17.0). What is left is inside Apple's and hap.c's calls:
     /// `AVSampleBufferGenerator.makeSampleBuffer` 10–11, `VTDecompressionSessionDecodeFrame` 29, the two
-    /// `CVMetalTextureCacheCreateTextureFromImage` wrappers 12, `HapDecode` 5 (its chunk table and the chunk callback's
-    /// `concurrentPerform`). Those move with the OS, so the counts are printed (`scripts/check-mallocs.sh`, name prefix),
+    /// `CVMetalTextureCacheCreateTextureFromImage` wrappers 12, `HapDecode` 5 (hap.c's chunk table and our chunk
+    /// callback's `concurrentPerform`, `MovieSource.decodeCallback`). Those move with the OS, so the counts are printed (`scripts/check-mallocs.sh`, name prefix),
     /// not asserted; the frames are checked.
     @Test(.mallocCounter)
     func mallocCounterDecodePerFrame() async throws {
@@ -54,10 +54,16 @@ import Testing
                 }
             }
             #expect(failure == nil)
-            // the request made once per cursor follows the cursor: forward, back, and after a rebuild from the start
+            // the request made once per cursor follows the cursor: forward and back, then after a step past the end, which
+            // clamps and rebuilds the cursor (and so the request) from the start
             for index in [21, 22, 59, 5, 0, 37] {
                 try source.decode(frame: index, into: slots[0])
                 #expect(try patternBarX(slots[0], size: (640, 360)) == index * 8, "\(codec.name) frame \(index)")
+            }
+            try? source.decode(frame: 60, into: slots[0])
+            for index in [5, 37] {
+                try source.decode(frame: index, into: slots[0])
+                #expect(try patternBarX(slots[0], size: (640, 360)) == index * 8, "\(codec.name) frame \(index) after the rebuild")
             }
             print("decode \(codec.name): \(Double(allocations) / 40) allocations per frame on the decode thread")
         }
