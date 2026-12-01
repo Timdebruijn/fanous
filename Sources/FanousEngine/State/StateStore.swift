@@ -49,7 +49,7 @@ public struct CommandError: Error, Equatable, Sendable {
     public static let showLocked = CommandError("showLocked", "the show is locked; unlock it first (programmer)")
     public static let forbidden = CommandError("forbidden", "your role may not run this command")
     public static let unknownCommand = CommandError("unknownCommand", "no such command")
-    public static let stopping = CommandError("stopping", "the engine is stopping; nothing was changed")
+    public static let stopping = CommandError("stopping", "the engine is stopping; the command was not applied")
     public static func invalidArgs(_ detail: String) -> CommandError { CommandError("invalidArgs", detail) }
 }
 
@@ -151,6 +151,9 @@ public final class StateStore: @unchecked Sendable {
     public func execute(_ name: String, args: JSONValue = [:], role: Role, from client: AnyObject? = nil) -> Result<CommandResult, CommandError> {
         let client = client.map(ObjectIdentifier.init)
         let (done, prepare) = queue.sync { () -> (Result<CommandResult, CommandError>?, (@Sendable (JSONValue) throws -> JSONValue)?) in
+            // B244: refused before a `prepare` runs its side effects (a version file, show-mode checks) for a command
+            // that could not commit anyway
+            if closed { return (refusedStopping(name), nil) }
             if let spec = commands[name], role >= spec.role, let prepare = spec.prepare { return (nil, prepare) }
             return (executeLocked(name, args: args, role: role, client: client), nil)
         }
@@ -183,10 +186,7 @@ public final class StateStore: @unchecked Sendable {
     }
 
     private func executeLocked(_ name: String, args: JSONValue, role: Role, client: ObjectIdentifier? = nil) -> Result<CommandResult, CommandError> {
-        if closed {
-            logger.info("project change refused: the engine stopped", metadata: ["command": "\(name)"])
-            return .failure(.stopping)
-        }
+        if closed { return refusedStopping(name) }  // also after a `prepare` that ran while `close()` came
         guard let spec = commands[name] else { return .failure(.unknownCommand) }
         guard role >= spec.role else { return .failure(.forbidden) }
         let locked = projectDocument["showLock"]?.bool ?? false
@@ -227,6 +227,12 @@ public final class StateStore: @unchecked Sendable {
         }
         logger.debug("command \(name)", metadata: ["role": "\(role)", "rev": "\(revision)", "ops": "\(forward.operations.count)"])
         return .success(CommandResult(rev: revision, value: value))
+    }
+
+    /// Queue only: a command after `close()` (B244), logged.
+    private func refusedStopping(_ name: String) -> Result<CommandResult, CommandError> {
+        logger.info("project change refused: the engine stopped", metadata: ["command": "\(name)"])
+        return .failure(.stopping)
     }
 
     private func step(from source: inout [HistoryEntry], to target: inout [HistoryEntry]) -> Result<CommandResult, CommandError> {

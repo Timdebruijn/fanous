@@ -198,9 +198,10 @@ Error codes in an
 `showLocked` (the command changes the configuration and the show is
 locked), `showMode` (refused in show mode), `notReady` (show mode blocked
 by readiness items), `invalidArgs`, `nothingToUndo`, `historyConflict`,
-`notFound`, `corrupt`, `liveChanged`, `ingestBusy`, `failed`,
-`stopping` (the engine is stopping; nothing was changed), `badMessage`. In a message: `badMessage`, `helloFirst`, `schema`,
-`authRequired`, `badStream`, `noPreview`, `badTarget`, `tooManyStreams`.
+`notFound`, `corrupt`, `liveChanged`, `ingestBusy`, `failed`, `stopping`
+(the engine is stopping; the command was not applied), `badMessage`. In a
+message: `badMessage`, `helloFirst`, `schema`, `authRequired`, `badStream`,
+`noPreview`, `badTarget`, `tooManyStreams`.
 
 Undo and redo are global: 500 steps, and edits of the same path from the
 same connection within a second are one step. Commands marked not undoable

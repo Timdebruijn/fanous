@@ -1598,6 +1598,21 @@ struct ShowControlTests {
         #expect(store4.rev == 0, "the MIDI id correction committed after the stop")
     }
 
+    /// B244 review: a command after `close()` is refused before its `prepare` runs, so no side effect of it (a version
+    /// file, show-mode checks) happens for a command the client is told was not applied.
+    @Test func aClosedStoreRunsNoPrepare() {
+        let store = StateStore(project: [:], logger: testLogger)
+        let prepared = Atomic<Bool>(false)
+        store.register(CommandSpec(name: "project.snapshot", role: .programmer, mutatesConfig: false, undoable: false, summary: "", prepare: { args in
+            prepared.store(true, ordering: .relaxed)
+            return args
+        }) { _, _ in nil })
+        store.close()
+        guard case .failure(let error) = store.execute("project.snapshot", role: .programmer) else { return Issue.record("ran after close") }
+        #expect(error.code == "stopping")
+        #expect(!prepared.load(ordering: .relaxed), "prepare ran after close")
+    }
+
     /// B198: `1, 0, 1` ends on, also when it arrives while an entry runs; a `1` during that entry is dropped (it answers
     /// for it). The store's `show.mode` only records here, so show mode is not really entered.
     @Test func showModeOnOffOnDuringARunningEntryEndsOn() async throws {
