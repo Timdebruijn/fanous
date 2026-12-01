@@ -789,6 +789,7 @@ public final class Compositor: @unchecked Sendable {
         let last = playback.frameCount - 1
         let inFrame = Int((p.inPoint * Float(last)).rounded())
         let outFrame = Int((p.outPoint * Float(last)).rounded())
+        let before = playback.clock.position  // B373: where the position moves from this tick
         // a slave file follows its group's master and ignores its own play mode, speed, in/out, chase and retrigger;
         // only the current file: a dissolve's outgoing picture keeps its own clock
         var master: SyncTable.Entry?
@@ -830,12 +831,34 @@ public final class Compositor: @unchecked Sendable {
         if let master {
             speed = Double(abs(master.clock.rate / master.clock.fps)) * 100
             frameIndex = playback.clock.finished && p.playMode.endsBlack ? nil : playback.clock.frame(lo: 0, hi: last)
-            direction = playback.clock.direction < 0 ? -1 : 1
+            // B373: a master that sends rate 0 (scrub, timecode, freeze, a stopped clip) moves its position from outside, as
+            // a scrub does here: the direction is the one it moves in, the turn measured in the master's frames (a file at
+            // twice its rate sees its jitter twice as large). Otherwise the master's own
+            if master.clock.rate == 0 {
+                direction = playback.followMotion(
+                    from: before, reach: Double(playback.ring?.capacity ?? 0),
+                    // ponytail: a master's retrigger within reach reads as a move (the entry has no retrigger flag; one would be a
+                    // wire change): a retrigger back in Scrub or Freeze can turn the slave until its next moves
+                    turn: LayerPlayback.motionTurnFrames * max(1, playback.frameRate / Double(master.clock.fps)), seekTakesSign: false, retriggered: false)
+            } else {
+                direction = playback.clock.direction < 0 ? -1 : 1
+                playback.moves(direction)
+            }
         } else {
             speed = Double(p.speed * ctx.masterSpeed) * 100
             frameIndex = playback.clock.advance(
                 dt: ctx.dt, fps: playback.frameRate, speed: speed, mode: p.playMode, inFrame: inFrame, outFrame: outFrame, frameCount: playback.frameCount)
-            direction = (p.playMode.isReverse ? -1 : 1) * (playback.clock.direction < 0 ? -1 : 1)
+            if p.playMode == .scrub || p.playMode == .timecode || p.playMode == .freeze {
+                // B373: a position the console or the timecode moves plays in the direction it moves. Always forward, a scrub
+                // or chase going back found every decoded frame ahead of it: the ring drained each tick and the layer held
+                // one picture until the motion stopped (on a short clip it could show one from the other end). A chase's
+                // wrap within in and out is a seek, not a move back
+                let reach = min(Double(playback.ring?.capacity ?? 0), p.playMode == .timecode ? Double(abs(outFrame - inFrame) + 1) / 2 : .infinity)
+                direction = playback.followMotion(from: before, reach: reach, seekTakesSign: p.playMode != .timecode, retriggered: retrigger)
+            } else {
+                direction = (p.playMode.isReverse ? -1 : 1) * (playback.clock.direction < 0 ? -1 : 1)
+                playback.moves(direction)  // a switch to scrub, chase or freeze starts in the direction play had
+            }
         }
         if let channel = playback.audioChannel {
             // audio only at 100 % forward (ADR-0019); freeze/scrub/timecode and once-finished are silent

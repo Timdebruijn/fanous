@@ -54,7 +54,7 @@ struct StaleFrameTests {
             }
         }
 
-        func setInOut(_ i: Float, _ o: Float, mode: PlayMode, speed: Float = 1) {
+        func setInOut(_ i: Float, _ o: Float, mode: PlayMode, speed: Float = 1, control: LayerControl = .idle) {
             sequence += 1
             let sequence = sequence
             parameters.write { slot in
@@ -66,6 +66,7 @@ struct StaleFrameTests {
                 slot.layers[0].playMode = mode
                 slot.layers[0].inPoint = i
                 slot.layers[0].outPoint = o
+                slot.layers[0].control = control
             }
         }
 
@@ -292,6 +293,141 @@ struct StaleFrameTests {
         #expect(await waitUntil(.seconds(3)) { drawn.stage.load(ordering: .acquiring) == 4 })
         for _ in 0..<12 { await rig.tick() }
         #expect(rig.shown == rig.clockFrame, "the layer caught up once the GPU was done")
+    }
+
+    // B373: a scrub going back (In = Out moved down a frame per tick) played forward: every frame the decoder read lay
+    // ahead of it, so the ring drained on each tick and the layer held one picture until the scrub stopped, and a clip
+    // shorter than 2 × capacity + 2 frames could show a frame from its other end instead. The decoder now reads in the
+    // direction the position moves, turned once the position is 2.5 frames back from the furthest point it reached: at most
+    // 4 held ticks where the scrub turns, then each frame on its tick
+    @Test(arguments: [16, 100]) func aScrubGoingBackShowsEachFrame(frames: Int) async throws {
+        let rig = try await Rig(mode: .scrub, frames: frames, inOut: (1, 1))
+        rig.decoder.start(name: "test.decode")
+        rig.decoder.request(frame: frames - 1, direction: 1)
+        defer { rig.decoder.stop() }
+        await rig.tick()
+        var held: [Int] = []
+        for f in stride(from: frames - 2, through: 0, by: -1) {
+            let point = Float(f) / Float(frames - 1)
+            rig.setInOut(point, point, mode: .scrub)
+            await rig.tick()
+            #expect(rig.clockFrame == f)
+            if rig.playback.holdFrameIndex != f { held.append(f) }
+        }
+        #expect(held.count <= 4, "frames not shown on their tick: \(held)")
+        // and forward again: the same at the turn
+        held = []
+        for f in 1..<frames {
+            let point = Float(f) / Float(frames - 1)
+            rig.setInOut(point, point, mode: .scrub)
+            await rig.tick()
+            if rig.playback.holdFrameIndex != f { held.append(f) }
+        }
+        #expect(held.count <= 4, "frames not shown on their tick: \(held)")
+    }
+
+    // B373 review: a scrub moving forward a third of a frame a tick with ±1 frame of noise (a fader's jitter, a chase stepping
+    // back over a frame boundary) must not turn the decoder on every step back: the motion turns only once the position is
+    // 2.5 frames back from the furthest point it reached. Turning on every move back held 28 ticks here where main holds 1
+    @Test func aNoisyScrubForwardKeepsTheDecoderGoingForward() async throws {
+        let rig = try await Rig(mode: .scrub, frames: 100, inOut: (0.1, 0.1))
+        rig.decoder.start(name: "test.decode")
+        rig.decoder.request(frame: 10, direction: 1)
+        defer { rig.decoder.stop() }
+        await rig.tick()
+        var noise: UInt64 = 373
+        for t in 1..<150 {
+            noise = noise &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            let f = min(99, max(0, 10 + t / 3 + Int(noise >> 62 % 3) - 1))
+            rig.setInOut(Float(f) / 99, Float(f) / 99, mode: .scrub)
+            await rig.tick()
+            #expect(rig.decoder.direction.load(ordering: .relaxed) == 1, "tick \(t)")
+        }
+        #expect(rig.stale <= 4, "\(rig.stale) stale ticks")
+    }
+
+    // B373 review: where play leaves the clock is no motion. Loop forward at 35, then Scrub at 30 (In = Out: the position is
+    // the In point) and forward from there: the cut of 5 frames back turned the decoder backward, and the forward scrub after
+    // it paid with drains
+    @Test func aScrubEnteredPastTheInPointThenMovedForwardFetchesForward() async throws {
+        let rig = try await Rig(mode: .loopForward, frames: 100)
+        rig.decoder.start(name: "test.decode")
+        rig.decoder.request(frame: 0, direction: 1)
+        defer { rig.decoder.stop() }
+        for _ in 0..<36 { await rig.tick() }
+        #expect(rig.clockFrame >= 34)
+        let before = rig.stale
+        for f in [30, 30, 31, 32, 33, 34] {
+            rig.setInOut(Float(f) / 99, Float(f) / 99, mode: .scrub)
+            await rig.tick()
+            #expect(rig.decoder.direction.load(ordering: .relaxed) == 1, "In at \(f)")
+        }
+        #expect(rig.stale - before <= 1, "the cut holds one tick, the scrub after it none: \(rig.stale - before)")
+    }
+
+    // B373 review: a retrigger is no motion either. Freeze at about 35, Retrigger (the In point, 30), then Loop forward: the
+    // retrigger's 5 frames back turned the decoder, the ring held 30…23, and frame 31 was never shown (a hitch at a cue's start)
+    @Test func aRetriggerInFreezeThenPlayShowsTheNextFrameOnItsTick() async throws {
+        let rig = try await Rig(mode: .loopForward, frames: 100)
+        rig.decoder.start(name: "test.decode")
+        rig.decoder.request(frame: 0, direction: 1)
+        defer { rig.decoder.stop() }
+        for _ in 0..<36 { await rig.tick() }
+        rig.setInOut(30.0 / 99, 1, mode: .freeze)
+        await rig.tick()
+        rig.setInOut(30.0 / 99, 1, mode: .freeze, control: .retrigger)
+        await rig.tick()
+        #expect(rig.clockFrame == 30)
+        rig.setInOut(30.0 / 99, 1, mode: .loopForward)
+        await rig.tick()
+        #expect(rig.clockFrame == 31 && rig.playback.holdFrameIndex == 31, "shown \(rig.playback.holdFrameIndex) for \(rig.clockFrame)")
+    }
+
+    // B373 review: in Scrub a seek takes its own sign. A scrub back, a flick forward past the ring's reach, then slowly forward:
+    // keeping the backward direction over the flick cost 3 stale ticks on the slow part
+    @Test func aFlickForwardAfterAScrubBackFetchesForward() async throws {
+        let rig = try await Rig(mode: .scrub, frames: 100, inOut: (60.0 / 99, 60.0 / 99))
+        rig.decoder.start(name: "test.decode")
+        rig.decoder.request(frame: 60, direction: 1)
+        defer { rig.decoder.stop() }
+        await rig.tick()
+        for f in stride(from: 59, through: 50, by: -1) {
+            rig.setInOut(Float(f) / 99, Float(f) / 99, mode: .scrub)
+            await rig.tick()
+        }
+        #expect(rig.decoder.direction.load(ordering: .relaxed) == -1)
+        rig.setInOut(70.0 / 99, 70.0 / 99, mode: .scrub)
+        await rig.tick()
+        let before = rig.stale
+        for f in 71...75 {
+            rig.setInOut(Float(f) / 99, Float(f) / 99, mode: .scrub)
+            await rig.tick()
+            #expect(rig.decoder.direction.load(ordering: .relaxed) == 1, "In at \(f)")
+        }
+        #expect(rig.stale == before, "\(rig.stale - before) stale ticks after the flick")
+    }
+
+    // B373 review: the mirror of the flick: a scrub forward, a jump back past the ring's reach, then slowly forward. The first
+    // move after the seek sets the direction outright; waiting for the 2.5-frame turn cost about 3 stale ticks
+    @Test func aJumpBackThenAScrubForwardFetchesForward() async throws {
+        let rig = try await Rig(mode: .scrub, frames: 100, inOut: (40.0 / 99, 40.0 / 99))
+        rig.decoder.start(name: "test.decode")
+        rig.decoder.request(frame: 40, direction: 1)
+        defer { rig.decoder.stop() }
+        await rig.tick()
+        for f in 41...50 {
+            rig.setInOut(Float(f) / 99, Float(f) / 99, mode: .scrub)
+            await rig.tick()
+        }
+        rig.setInOut(30.0 / 99, 30.0 / 99, mode: .scrub)
+        await rig.tick()
+        let before = rig.stale
+        for f in 31...35 {
+            rig.setInOut(Float(f) / 99, Float(f) / 99, mode: .scrub)
+            await rig.tick()
+            #expect(rig.decoder.direction.load(ordering: .relaxed) == 1, "In at \(f)")
+        }
+        #expect(rig.stale - before <= 1, "\(rig.stale - before) stale ticks after the jump")
     }
 
     final class Live: LiveTextureSource, @unchecked Sendable {

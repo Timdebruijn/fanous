@@ -106,10 +106,10 @@ struct SyncCompositorTests {
 
         /// A clock from another machine for `group`, received `age` seconds ago (10 fps, by default playing at 1×).
         func inject(
-            group: Int, position: Double, age: Double = 0, direction: Int8 = 1, finished: Bool = false, rate: Float = 10
+            group: Int, position: Double, age: Double = 0, direction: Int8 = 1, finished: Bool = false, rate: Float = 10, fps: Float = 10
         ) {
             let clock = SyncPacket.Layer(
-                group: UInt8(group), layer: 7, mediaKey: 0x0101, fps: 10, position: position, direction: direction,
+                group: UInt8(group), layer: 7, mediaKey: 0x0101, fps: fps, position: position, direction: direction,
                 finished: finished, rate: rate)
             receiver.table.withLock {
                 $0.offer(clock, from: SyncCompositorTests.remote, at: CACurrentMediaTime() - age)
@@ -322,6 +322,48 @@ struct SyncCompositorTests {
         let clock = rig.layers[0].current!.clock
         #expect(clock.direction == 1 && !clock.finished)
         #expect(abs(clock.position - (4 + 10.0 / 60)) < 1e-9, "forward on its own loop: \(clock.position)")
+    }
+
+    // B373 review: a master that scrubs (rate 0, its position moved from outside) going back: the slave's decoder is asked for
+    // that direction once the position is 2.5 frames back, as a scrub of its own would be, and keeps it over a one-frame step
+    // forward. Before, the slave asked for the entry's direction, +1: every tick drained its ring and held one picture
+    @Test func aSlaveOfAScrubbingMasterFetchesInTheDirectionItMoves() async throws {
+        let rig = try await Rig([.slave(group: 1)])
+        let decoder = try #require(rig.layers[0].current?.decoder)
+        var directions: [Int] = []
+        for position in [15.0, 14, 13, 12, 11, 12, 11, 10] {
+            rig.inject(group: 1, position: position, rate: 0)
+            rig.tick()
+            directions.append(decoder.direction.load(ordering: .relaxed))
+        }
+        #expect(directions == [1, 1, 1, -1, -1, -1, -1, -1], "\(directions)")
+        for position in [11.0, 12, 13] {
+            rig.inject(group: 1, position: position, rate: 10)  // playing again at its own rate: the entry's direction
+            rig.tick()
+        }
+        #expect(decoder.direction.load(ordering: .relaxed) == 1)
+    }
+
+    // B373 review: the turn is measured in the master's frames. A slave whose file runs at twice the master's rate sees a
+    // master's dip of 2 frames (±1 of jitter) as 4 of its own; counted in its own frames that turned it on every dip
+    @Test func aSlaveAtTwiceTheMastersRateTurnsOnTheMastersFrames() async throws {
+        let rig = try await Rig([.slave(group: 1)])
+        let decoder = try #require(rig.layers[0].current?.decoder)
+        var directions: [Int] = []
+        for position in [2.0, 4, 2, 5, 3, 6, 4, 7] {  // a master at 5 fps on the slave's 10 fps file: slave frames twice these
+            rig.inject(group: 1, position: position, rate: 0, fps: 5)
+            rig.tick()
+            directions.append(decoder.direction.load(ordering: .relaxed))
+        }
+        #expect(directions.allSatisfy { $0 == 1 }, "\(directions)")
+        // and from above: a dip of 2.5 master frames (5 of its own, the scaled threshold), in two steps within the ring's
+        // reach, turns it on the second
+        rig.inject(group: 1, position: 5.5, rate: 0, fps: 5)
+        rig.tick()
+        #expect(decoder.direction.load(ordering: .relaxed) == 1, "1.5 master frames back")
+        rig.inject(group: 1, position: 4.5, rate: 0, fps: 5)
+        rig.tick()
+        #expect(decoder.direction.load(ordering: .relaxed) == -1, "2.5 master frames back")
     }
 
     /// Freeze-all holds a locked slave like any other layer; the release relocks it.

@@ -158,6 +158,59 @@ public final class LayerPlayback: @unchecked Sendable {
     var clock = LayerClock()
     /// The clock followed a sync master last tick (DESIGN.md §23.3).
     var following = false
+    /// Scrub, timecode, freeze and a slave whose master sends rate 0: the direction the position moves, the decoder's and
+    /// the selection's (B373); see `followMotion`. Otherwise the play direction.
+    private(set) var motion = 1
+    /// The furthest position reached in `motion`'s direction since it last turned.
+    private var motionTurn = 0.0
+    /// The clock played at its own rate last tick (or this is the first tick): the next move is where play left the clock
+    /// (a cut to the In point on a switch to Scrub), not motion.
+    private var fromPlay = true
+    /// A seek just took its own sign (Scrub, Freeze): the first move after it sets the direction outright, so a jump back
+    /// followed by a slow scrub forward does not wait for the turn.
+    private var signFromNextMove = false
+    /// How far the position must come back from the furthest point it reached before `motion` turns (B373 review): ±1 frame
+    /// of noise on a slow move (a fader's jitter, a chase stepping back over a frame boundary) keeps the decoder going its
+    /// way, a scrub back one frame a tick turns it on its third tick. Measured on the stale-frame rig: at 2 frames that noise
+    /// still turned it again and again (20 stale ticks where main has 1).
+    static let motionTurnFrames = 2.5
+
+    /// The clock plays in `direction` (its own rate): `motion` starts from there when the position is moved from outside.
+    func moves(_ direction: Int) {
+        motion = direction
+        motionTurn = clock.position
+        fromPlay = true
+        signFromNextMove = false
+    }
+
+    /// `motion` after the clock moved from `before` to its position this tick; it turns once the position is `turn` frames
+    /// back from the furthest point it reached. No motion: a retrigger, the first tick after the clock played at its own
+    /// rate, and a seek (a move further than `reach`): the next moves are measured from where they landed. A seek takes its
+    /// own sign when `seekTakesSign` (Scrub, Freeze: a flick forward after a scrub back goes forward), and so does the first
+    /// move after it; else the direction stays (Timecode, whose wraps within in and out are seeks).
+    func followMotion(from before: Double, reach: Double, turn: Double = motionTurnFrames, seekTakesSign: Bool, retriggered: Bool) -> Int {
+        let position = clock.position, moved = position - before
+        defer { fromPlay = false }
+        if fromPlay || retriggered {
+            motionTurn = position
+        } else if !(abs(moved) <= reach) {
+            if seekTakesSign, moved != 0 {
+                motion = moved < 0 ? -1 : 1
+                signFromNextMove = true
+            }
+            motionTurn = position
+        } else if signFromNextMove, moved != 0 {
+            motion = moved < 0 ? -1 : 1
+            motionTurn = position
+            signFromNextMove = false
+        } else if (position - motionTurn) * Double(motion) >= 0 {
+            motionTurn = position
+        } else if abs(position - motionTurn) >= turn {
+            motion = -motion
+            motionTurn = position
+        }
+        return motion
+    }
     var hold = InvisibilityHold()
     var currentShown = -1
     var previousShown = -1

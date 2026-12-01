@@ -17,7 +17,8 @@ public final class LayerDecoder: @unchecked Sendable {
     public let ring: FrameRing
     public let source: MovieSource
     private let wanted = Atomic<Int>(-1)  // -1: no request yet
-    private let direction = Atomic<Int>(1)
+    /// The direction of the last request (tests read it).
+    let direction = Atomic<Int>(1)
     /// The range the compositor plays, as `lo << 32 | hi + 1` (0: none), with bit 63 set for a bounce: the thread reads
     /// across a loop's wrap, or turns at a bounce's ends, itself, so the ring never holds a frame past the range and a
     /// wrap or a turn is not a seek (B293).
