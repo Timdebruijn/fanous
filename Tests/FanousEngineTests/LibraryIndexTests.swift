@@ -142,6 +142,8 @@ struct LibraryIndexTests {
     @Test func writesUnderHiddenOrUnderscoreNamesStartNoRescan() async throws {
         let root = try tempDir("fanous-library")
         try Self.touch(root.appending(path: "001_Show/001_a.mov"))
+        // written long ago: a file written just now is scanned again until it settles (B430), which this test would count
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: root.appending(path: "001_Show/001_a.mov").path)
         let index = LibraryIndex(root: root, cacheDirectory: try tempDir("fanous-library-cache"), logger: testLogger)
         index.start()
         defer { index.stop() }
@@ -179,7 +181,8 @@ struct LibraryIndexTests {
         #expect(!LibraryIndex.ignoredEvent("/elsewhere/_x", watched: "/r"), "a path outside the root rescans")
     }
 
-    /// B329: a rescan that finds the files the last one left keeps `scannedAt` and calls no change hook; a changed file does.
+    /// B329: a rescan that finds the files the last one left keeps `scannedAt` and calls no change hook; a changed file does,
+    /// once it is no longer being written (B430).
     @Test func aRescanOfTheSameFilesKeepsScannedAt() async throws {
         let root = try tempDir("fanous-library")
         try Self.touch(root.appending(path: "001_Show/001_a.mov"))
@@ -195,7 +198,107 @@ struct LibraryIndexTests {
         #expect(index.snapshot.scannedAt == stamp && changes.count.load(ordering: .relaxed) == 1)
         try Self.touch(root.appending(path: "001_Show/001_a.mov"), bytes: 32)
         index.rescan()
-        #expect(index.snapshot.scannedAt > stamp && changes.count.load(ordering: .relaxed) == 2, "a new size is a change")
+        #expect(index.snapshot.scannedAt == stamp && changes.count.load(ordering: .relaxed) == 1, "a file still being written changed")  // B430
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: root.appending(path: "001_Show/001_a.mov").path)
+        index.rescan()
+        #expect(index.snapshot.scannedAt == stamp, "a new date since the last scan: still being written")
+        index.rescan()
+        #expect(index.snapshot.scannedAt > stamp && changes.count.load(ordering: .relaxed) == 2, "settled: a change")
+    }
+
+    /// B430: a file whose date lies in the past but whose size grew since the last scan (a server clock that is off, a date
+    /// set only at close, a 2 s date resolution) is still being written: not queued for a probe until a scan finds it as the
+    /// one before. No probe thread: the queue is read right after each scan.
+    @Test func aFileThatGrewSinceTheLastScanWaitsWhateverItsDate() throws {
+        let root = try tempDir("fanous-library")
+        let file = root.appending(path: "001_Show/001_a.mov")
+        let date = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 - 60).rounded())
+        try Self.touch(file)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        let index = LibraryIndex(root: root, cacheDirectory: try tempDir("fanous-library-cache"), logger: testLogger)
+        index.rescan()
+        #expect(index.pendingProbeCount == 1, "a new file with an old date is queued at once")
+        try Self.touch(file, bytes: 32)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        index.rescan()
+        #expect(index.pendingProbeCount == 0, "queued although it grew since the last scan")
+        #expect(index.snapshot.folders.first?.items.first?.status == .probing)
+        index.rescan()
+        #expect(index.pendingProbeCount == 1, "not queued once settled")
+    }
+
+    /// B430: a queued probe whose file a later scan listed under another key (being written again) reads nothing.
+    @Test func aProbeOfAFileThatChangedSinceItWasQueuedIsSkipped() throws {
+        let root = try tempDir("fanous-library")
+        let file = root.appending(path: "001_Show/001_a.png")
+        try Self.png(file)
+        let index = LibraryIndex(root: root, cacheDirectory: try tempDir("fanous-library-cache"), logger: testLogger)
+        index.rescan()
+        index.probe(file, listedAs: "\(file.path)|0|0|v2")
+        #expect(index.probes.load(ordering: .relaxed) == 0)
+        #expect(index.snapshot.folders.first?.items.first?.status == .probing, "a result landed")
+    }
+
+    /// B430: a pending settle rescan (2 s) is brought forward by a request for a sooner one (an FSEvents burst, Rescan).
+    @Test func aSoonerRescanBringsAPendingOneForward() async throws {
+        let root = try tempDir("fanous-library")
+        try FileManager.default.createDirectory(at: root.appending(path: "001_Show"), withIntermediateDirectories: true)
+        let index = LibraryIndex(root: root, cacheDirectory: try tempDir("fanous-library-cache"), logger: testLogger)
+        index.start()
+        defer { index.stop() }
+        let scans = index.rescans.load(ordering: .relaxed)
+        index.scheduleRescan(after: 30)
+        index.scheduleRescan(after: 0.1)
+        #expect(await waitUntil(.seconds(5), every: .milliseconds(20)) { index.rescans.load(ordering: .relaxed) > scans }, "the sooner request waited for the later one")
+    }
+
+    /// B430: a file copied into a numbered folder (one append every 100 ms, as a copy grows it; on one open file, or opened
+    /// for each append, which gives FSEvents an event and a rescan each time) is not probed while
+    /// it grows, and its growth bumps no `scannedAt` (every client refetches `/api/library` on one); it shows "probing"
+    /// meanwhile and is probed once, after it stopped growing, with a new `scannedAt` for its result; nothing is written to
+    /// the cache while it grows. In show mode too.
+    /// The settle time is shortened to 1 s and the copy to 1.5 s; the measurements in PR #543 used 2 s and 20 s.
+    @Test(arguments: [(false, false), (false, true), (true, true)])
+    func aGrowingFileIsProbedOnceItStopsGrowing(inShow: Bool, reopen: Bool) async throws {
+        let root = try tempDir("fanous-library")
+        try Self.png(root.appending(path: "001_Show/001_a.png"))
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: root.appending(path: "001_Show/001_a.png").path)
+        let index = LibraryIndex(root: root, cacheDirectory: try tempDir("fanous-library-cache"), logger: testLogger)
+        final class Changes: Sendable { let count = Atomic<Int>(0) }
+        let changes = Changes()
+        index.onChange = { changes.count.wrappingAdd(1, ordering: .relaxed) }
+        index.thumbnailer = { _, _, _ in "t.jpg" }
+        index.paused = inShow
+        index.settleTime = 1  // above the 100 ms between appends with margin for a loaded Mac
+        index.start()
+        defer { index.stop() }
+        #expect(await waitUntil(every: .milliseconds(20)) { index.resolve(MediaKey(folder: 1, file: 1)) != nil }, "an old file is probed at once")
+        let (scans, probes, changed) = (index.rescans.load(ordering: .relaxed), index.probes.load(ordering: .relaxed), changes.count.load(ordering: .relaxed))
+        let writes = index.cacheWrites.load(ordering: .relaxed)
+        let copy = root.appending(path: "001_Show/002_copy.mov")
+        FileManager.default.createFile(atPath: copy.path, contents: nil)
+        var handle = try FileHandle(forWritingTo: copy)
+        let seconds = 1.5
+        let chunk = Data(repeating: 7, count: 64 * 1024)
+        var copying: [LibraryItem.Status] = []
+        for _ in 0..<Int(seconds * 10) {
+            if reopen { try handle.close(); handle = try FileHandle(forWritingTo: copy); try handle.seekToEnd() }
+            try handle.write(contentsOf: chunk)
+            try await Task.sleep(for: .milliseconds(100))
+            if let item = index.snapshot.folders.first?.items.first(where: { $0.file == 2 }) { copying.append(item.status) }
+        }
+        try handle.close()
+        let during = (index.rescans.load(ordering: .relaxed) - scans, index.probes.load(ordering: .relaxed) - probes, changes.count.load(ordering: .relaxed) - changed)
+        #expect(index.cacheWrites.load(ordering: .relaxed) == writes, "the cache was written while the file grew")
+        let stamp = index.snapshot.scannedAt
+        #expect(await waitUntil(.seconds(10), every: .milliseconds(50)) { index.snapshot.folders.first?.items.first { $0.file == 2 }?.status == .unreadable }, "not probed after the copy")
+        #expect(await waitUntil(every: .milliseconds(20)) { index.snapshot.scannedAt > stamp }, "the probe's result was not announced")
+        let after = (index.rescans.load(ordering: .relaxed) - scans, index.probes.load(ordering: .relaxed) - probes, changes.count.load(ordering: .relaxed) - changed)
+        print("B430 measure: \(inShow ? "show mode, " : "")\(seconds) s copy\(reopen ? ", reopened per append" : ""): during: \(during.0) rescans, \(during.1) probes, \(during.2) change hooks; until probed: \(after.0) rescans, \(after.1) probes, \(after.2) change hooks; statuses seen \(Set(copying.map(\.rawValue)).sorted())")
+        #expect(during.1 == 0, "probed while it grew")
+        #expect(after.1 == 1, "probed more than once")
+        #expect(Set(copying).isSubset(of: [.probing]), "shown as something else than probing while it grew")
+        #expect(during.2 <= 1, "the growth stamped scannedAt")  // the file appearing is one
     }
 
     /// A 2×2 PNG: enough for the still probe to call it playable.
