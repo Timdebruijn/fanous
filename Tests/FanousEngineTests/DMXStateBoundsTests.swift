@@ -181,7 +181,8 @@ struct DMXStateBoundsTests {
         #expect(lines.all.withLock { $0.contains { $0.contains("sacn:4000 from late") } })
     }
 
-    /// 17 Art-Net senders on the patched A 0.0.0, each sending every tick: every packet still reaches the universe.
+    /// 17 Art-Net senders on the patched A 0.0.0, each sending every tick: the owner and the standby (the first two)
+    /// count every packet, the owner's frame shows; the other 15 are ignored (B306), counted in the bounded warning.
     @Test func tenMinutesOfSeventeenArtNetSendersLogBounded() {
         let lines = HTTPSServerLogTests.Lines()
         let store = Self.store(.standard(layers: 1, outputs: 1), lines)
@@ -189,12 +190,39 @@ struct DMXStateBoundsTests {
         Self.tenMinutes(store) { tick, time in
             for n in 0..<17 {
                 store.receive(artnet: ArtDmx(sequence: UInt8(tick % 255 + 1), portAddress: 0, data: [UInt8(n), 0]), from: "10.0.0.\(n)", at: time)
-                packets += 1
             }
+            packets += 2
         }
         Self.expectBoundedLog(lines, "17 Art-Net senders")
-        #expect(store.snapshot(at: 60).universes.first { $0.id == "artnet:0.0.0" }?.packets == packets, "no packet dropped")
-        #expect(lines.all.withLock { $0.contains { $0.hasPrefix("DMX limits reached") && !$0.contains("; 0 Art-Net senders replaced") } })
+        let universe = store.snapshot(at: 60).universes.first { $0.id == "artnet:0.0.0" }
+        #expect(universe?.packets == packets && universe?.source == "10.0.0.0 (10.0.0.1 standby)", "owner and standby drop nothing")
+        #expect(lines.all.withLock { $0.contains { $0.hasPrefix("DMX limits reached") && $0.contains("packets of a third Art-Net sender ignored (an owner and a standby per universe)") && !$0.contains("; 0 packets of a third") } })
+    }
+
+    /// B306: once the owner and the standby are known, their packets are written into each sender's 512-byte frame in
+    /// place: no allocation per packet (the frame the universe shows is read from the owner, not copied, so the write
+    /// finds it unshared). Runs in scripts/check-mallocs.sh (name prefix).
+    @Test(.mallocCounter)
+    func mallocCounterArtNetOwnerAndStandbyAllocateNothing() throws {
+        try requireMallocCounter()
+        var state = ArtNetUniverseState()
+        let packets = (0..<1000).map { (n: Int) -> ArtDmx in
+            let sequence = UInt8(n / 2 % 255 + 1)
+            return ArtDmx(sequence: sequence, portAddress: 0, data: [UInt8](repeating: UInt8(n % 256), count: 512))
+        }
+        _ = state.apply(packets[0], from: "10.0.0.1", at: 0)
+        _ = state.apply(packets[1], from: "10.0.0.2", at: 0)
+        let count = MallocCounter.count {
+            var i = 2
+            while i < packets.count {
+                _ = state.apply(packets[i], from: i % 2 == 0 ? "10.0.0.1" : "10.0.0.2", at: Double(i) / 100)
+                i += 1
+            }
+        }
+        print("Art-Net owner and standby, 998 packets: \(count) allocations")
+        #if !DEBUG
+            #expect(count == 0)  // a debug build allocates in unspecialised generics (3 per packet measured)
+        #endif
     }
 
     /// A burst over 300 sACN universes (past the 256 held) every second, the same sources each time.
@@ -237,9 +265,10 @@ struct DMXStateBoundsTests {
         #expect(store.snapshot(at: 0.1).universes.contains { $0.id == "sacn:5000" && $0.active })
     }
 
-    /// B347: the live document says what the caps did, on the universe they did it on, with counts since the start and the
-    /// seconds since the last one: a 17th sACN source at a priority not above the others is refused, a higher one replaces
-    /// the weakest, a 17th Art-Net sender replaces the oldest, and universes past the 256 held are refused. A universe the
+    /// B347: the live document says what the source limits did, on the universe they did it on, with counts since the start
+    /// and the seconds since the last one: a 17th sACN source at a priority not above the others is refused, a higher one
+    /// replaces the weakest, the packets of Art-Net senders past the one in control and the standby are ignored (B306), and
+    /// universes past the 256 held are refused. A universe the
     /// caps left alone, and a store that refused nothing, carry no new key (the wire is unchanged for them). Before, only
     /// the log line "DMX limits reached" said any of it.
     @Test func theLiveDocumentSaysWhatTheCapsDid() throws {
@@ -266,8 +295,11 @@ struct DMXStateBoundsTests {
         let snapshot = store.snapshot(at: 3)
         typealias Count = UniverseInfo.Limits.Count
         let s1 = snapshot.universes.first { $0.id == "sacn:1" }?.limits
-        #expect(s1 == UniverseInfo.Limits(sourcesRefused: Count(count: 5, ageSeconds: 2), sourcesReplaced: Count(count: 1, ageSeconds: 2), sendersReplaced: nil))
-        #expect(snapshot.universes.first { $0.id == "artnet:0.0.0" }?.limits == UniverseInfo.Limits(sourcesRefused: nil, sourcesReplaced: nil, sendersReplaced: Count(count: 1, ageSeconds: 2)))
+        #expect(s1 == UniverseInfo.Limits(sourcesRefused: Count(count: 5, ageSeconds: 2), sourcesReplaced: Count(count: 1, ageSeconds: 2), sendersIgnored: nil))
+        // 17 senders, one packet each: one in control, one standby, 15 packets of third senders ignored
+        let a0 = snapshot.universes.first { $0.id == "artnet:0.0.0" }
+        #expect(a0?.limits == UniverseInfo.Limits(sourcesRefused: nil, sourcesReplaced: nil, sendersIgnored: Count(count: 15, ageSeconds: 2)))
+        #expect(a0?.conflict == true)
         #expect(snapshot.universes.first { $0.id == "sacn:2" }?.limits == nil)
         let refused = try #require(snapshot.universesRefused)
         #expect(refused.packets > 0 && refused.ageSeconds == 2.1)
@@ -275,7 +307,7 @@ struct DMXStateBoundsTests {
         #expect(wire["universesRefused"]?["packets"]?.int == refused.packets)
         let s1Wire = wire["universes"]?.array?.first { $0["id"]?.string == "sacn:1" }
         #expect(s1Wire?["limits"]?["sourcesRefused"]?["count"]?.int == 5)
-        #expect(s1Wire?["limits"]?["sendersReplaced"] == nil)
+        #expect(s1Wire?["limits"]?["sendersIgnored"] == nil)
         // review of B347: each kind keeps its own time: a replacement an hour after the refusals is the news, not them
         store.queue.sync {
             store.receive(sacn: SACNData(cid: Self.cid(98), sourceName: "backup desk", priority: 95, universe: 1, slots: [1]), at: 3600.2)

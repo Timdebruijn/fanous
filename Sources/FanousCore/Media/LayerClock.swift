@@ -28,7 +28,7 @@ public struct LayerClock: Sendable, Equatable {
     /// on a half frame every other tick. 11/24 stays 1/24 frame clear of every position a trigger leads to at the rate
     /// ratios with a denominator dividing 8 or 12 (1, 1/2, 1/3, 1/4, 1/8, 5/6 for 50p on 60 Hz, 5/12 for 25p on 60 Hz)
     /// and 0.058 frame clear at 2/5 (24p on 60 Hz); 0.018 at 12/25 (24p on 50 Hz) and none at 5/24 (B382).
-    static let lead = 11.0 / 24
+    public static let lead = 11.0 / 24
 
     /// The frame shown at `position` in `lo…hi`; from `hi` + 13/24 on (a slave's wrap within its file) it is `lo`
     /// again. A NaN or infinite position shows `lo`.
@@ -65,12 +65,16 @@ public struct LayerClock: Sendable, Equatable {
         triggered = false
         guard frameCount > 0, fps > 0 else { return nil }
         let (lo, hi) = Self.range(inFrame, outFrame, frameCount)
+        if mode == .scrub { finished = false }  // a finished once run leaving Scrub plays on from the In point, as any other; also with Out at or below In
         if hi <= lo {
             position = lo
             return Int(lo)
         }
         switch mode {
-        case .freeze, .scrub, .timecode:
+        case .scrub:  // the position is the In point (DESIGN.md §6, channel 5): Out does not hold it when In moves down
+            position = lo
+            return Int(lo)
+        case .freeze, .timecode:
             position = min(hi, max(lo, position))
             return frame(lo: Int(lo), hi: Int(hi))
         default:
@@ -106,7 +110,8 @@ public struct LayerClock: Sendable, Equatable {
         return frame(lo: Int(lo), hi: Int(hi))
     }
 
-    static func range(_ inFrame: Int, _ outFrame: Int, _ frameCount: Int) -> (Double, Double) {
+    /// The frames `advance` keeps the clock within: in and out clamped to the file, out not before in.
+    public static func range(_ inFrame: Int, _ outFrame: Int, _ frameCount: Int) -> (Double, Double) {
         let last = frameCount - 1
         let lo = max(0, min(inFrame, last))
         let hi = max(lo, min(outFrame, last))

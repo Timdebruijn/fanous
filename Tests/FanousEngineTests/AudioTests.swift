@@ -57,7 +57,9 @@ extension LayerAudioChannel {
     }
 }
 
-@Suite(.cleansTempFiles) struct AudioTests {
+// every test at most 2 min: the suite writes ProRes and LPCM movies on the hosted runner too (B379), where a stalled
+// encoder would otherwise hold the run (MovieWriter waits for the writer without a deadline)
+@Suite(.cleansTempFiles, .timeLimit(.minutes(2))) struct AudioTests {
     // MARK: Helpers
 
     /// 320×180 ProRes 422 HQ at 30 fps, `seconds` long, with the `TestTone` track when `audio` is set.
@@ -124,6 +126,16 @@ extension LayerAudioChannel {
         return (samples, n, pts)
     }
 
+    /// A mixer that never opens the output device: a channel turning active calls `ensureRunning`, which without these
+    /// hooks builds a real `AVAudioEngine` whose IO thread then renders this mixer at the same time as the test (and plays
+    /// on the Mac's output).
+    static func mixer(channels: Int) -> AudioMixer {
+        let mixer = AudioMixer(channels: channels)
+        mixer.startHook = {}
+        mixer.stopHook = {}
+        return mixer
+    }
+
     /// Pulls `frames` frames; returns left and right.
     @discardableResult
     static func pull(_ channel: LayerAudioChannel, frames: Int, wanted: Double) -> (left: [Float], right: [Float]) {
@@ -150,6 +162,15 @@ extension LayerAudioChannel {
         }
         for rate in [1.0, 4_000, 7_999, 8_000, 44_100, 48_000, 192_000, 352_800, 384_000, 768_000] { #expect(AudioTrackReader.reads(pcm(rate)), "\(rate)") }
         for rate in [Double.infinity, .nan, 0, 0.5, 768_001, 4_294_967_296] { #expect(!AudioTrackReader.reads(pcm(rate)), "\(rate)") }
+    }
+
+    /// B471: the refusals a layer's status shows read plainly: no Double formatting, no padded four-character code.
+    @Test func theReaderRefusalsReadPlainly() {
+        #expect(AudioError.sampleRate(1_000_000).description == "audio sample rate 1000000 Hz outside 1 Hz–768 kHz")
+        #expect(AudioError.sampleRate(0.5).description == "audio sample rate 0.5 Hz outside 1 Hz–768 kHz")
+        #expect(AudioError.sampleRate(.nan).description == "invalid audio sample rate")
+        #expect(AudioError.sampleRate(.infinity).description == "invalid audio sample rate")
+        #expect(AudioError.unsupportedFormat(kAudioFormatMPEG4AAC).description == "unsupported audio format aac")
     }
 
     @Test func readerSeeksToOneSecondAndFindsTheTestTone() async throws {
@@ -369,7 +390,7 @@ extension LayerAudioChannel {
     /// not take that 150 ms for a jump and reseek to the stamp again (which by then has moved on: silent for ever). The
     /// consumer waits silent, nothing consumed, and plays once its clock reaches the first stamp.
     @Test func aNegativeLeadWaitsForTheStampWithoutReseeking() {
-        let mixer = AudioMixer(channels: 1)
+        let mixer = Self.mixer(channels: 1)
         let channel = mixer.channels[0]
         let source = RampSource()
         var seeks: [Double] = []
@@ -437,6 +458,255 @@ extension LayerAudioChannel {
         #expect(silent <= 1, "silent pulls after the retrigger: \(silent)")
         #expect(held > 2 * 48_000, "the hold plays the old clip (after 2 s): \(held)")
         #expect(last[0] > 0.5 * 48_000 && last[0] < 1 * 48_000, "the new clip by the end: \(last[0])")
+    }
+
+    /// B472: a cut from file A to file B with an A/V offset (the output latency 28 ms, so the callback reads the clock
+    /// `offset − 28` ms behind the picture). The picture shows A until the swap's stamp, so A's channel plays on,
+    /// straight, until the callback's clock reaches it, and B starts at its in point there: on another channel (a plain
+    /// cut) or on the one A just let go of (a cut during a dissolve, where the outgoing holds the other; one silent
+    /// pull while that channel drains). 10 ms pulls, a producer fill before each. On the old code A went silent at
+    /// the swap: 0, 1, 4, 8 and 18 silent pulls at 0, 30, 60, 100 and 200 ms (1 at 0 ms on the same channel).
+    @Test(arguments: [0, 30, 60, 100, 200], [false, true]) func aCutWithAnOffsetPlaysTheOldFileUntilTheSwapsStamp(offsetMillis: Int, sameChannel: Bool) {
+        let channels = [LayerAudioChannel(), LayerAudioChannel()]
+        let lead = Int64(28 - offsetMillis) * 1_000_000
+        let t: UInt64 = 10_000_000_000
+        let a = channels[0], b = sameChannel ? a : channels[1]
+        let tokenA = a.handOver()
+        var tokenB = 0
+        let first = RampSource(), next = RampSource()  // left frame n, right −n
+        var silent = 0
+        var fromA = 0, fromB = 0, overlap = 0
+        for k in 0..<70 {
+            let now = t + UInt64(k) * 10_000_000
+            let stamp = now + 16_700_000  // the tick's target
+            if k < 30 {
+                a.setState(wantedPTS: 2 + Double(k) * 0.01, active: true, volume: 1, pan: sameChannel ? 0 : -1, atHostNanos: stamp)
+            } else {
+                if k == 30 {
+                    a.end(atHostNanos: stamp)  // the swap: A retired (`releaseAudio`), then B handed the channel
+                    tokenB = b.handOver()
+                }
+                b.setState(wantedPTS: 0.5 + Double(k - 30) * 0.01, active: true, volume: 1, pan: sameChannel ? 0 : 1, atHostNanos: stamp)
+            }
+            a.fill(now: now, producer: tokenA, read: { first.read($0, $1) }, seek: { first.seek($0) })
+            if k >= 30 { b.fill(now: now, producer: tokenB, read: { next.read($0, $1) }, seek: { next.seek($0) }) }
+            let (left, right) = Self.render(channels, now: now, lead: lead)
+            guard k >= 30 else { continue }
+            // A's frames are 2 s and later (≥ 96 000), B's from 0.5 s; on two channels A is on the left, B on the right
+            let a = left.contains { $0 >= 96_000 }, b = sameChannel ? left.contains { $0 > 0 && $0 < 96_000 } : right.contains { $0 != 0 }
+            if !a && !b { silent += 1 }
+            if a { fromA += 1 }
+            if b { fromB += 1 }
+            if a && b { overlap += 1 }
+        }
+        // the hold: the callback reaches the stamp (cut + 16.7 ms) after offset − 28 + 16.7 ms
+        let held = max(0, Int(((Double(offsetMillis) - 11.3) / 10).rounded(.up)))
+        #expect(silent <= 1, "silent pulls after the cut: \(silent)")
+        #expect(fromA == held, "A heard in \(fromA) pulls after the cut, \(held) wanted")
+        #expect(overlap <= 1, "A and B together in \(overlap) pulls: the one in which the callback reaches the stamp")
+        #expect(fromB >= 40 - held - 1, "B heard in \(fromB) of 40 pulls")
+    }
+
+    /// B472 review: two cuts 40 ms apart at offset 100 ms (A → B on two channels, then B → C on A's). B's segment is
+    /// still waiting for its landing (the callback reaches B's stamp only 88.7 ms after the first cut) when B stops, so
+    /// nothing of it was heard and its hold must not play it: before the fix the hold played B from its in point at
+    /// once, early and over A. Now B stays silent (a segment that never landed is not held), A plays until the first
+    /// stamp, C starts at its own.
+    @Test func aCutDuringTheNextFilesLandingDoesNotPlayItEarly() {
+        let a = LayerAudioChannel(), b = LayerAudioChannel()
+        let lead: Int64 = -72_000_000
+        let t: UInt64 = 10_000_000_000
+        let tokenA = a.handOver()
+        var tokenB = 0, tokenC = 0
+        let sa = RampSource(), sb = RampSource(), sc = RampSource()
+        var heardA: [Int] = [], heardB: [Int] = [], heardC: [Int] = []
+        for k in 0..<70 {
+            let now = t + UInt64(k) * 10_000_000
+            let stamp = now + 16_700_000
+            if k < 30 { a.setState(wantedPTS: 2 + Double(k) * 0.01, active: true, volume: 1, pan: -1, atHostNanos: stamp) }
+            if k == 30 { a.end(atHostNanos: stamp); tokenB = b.handOver() }
+            if (30..<34).contains(k) { b.setState(wantedPTS: 0.5 + Double(k - 30) * 0.01, active: true, volume: 1, pan: 1, atHostNanos: stamp) }
+            if k == 34 { b.end(atHostNanos: stamp); tokenC = a.handOver() }
+            if k >= 34 { a.setState(wantedPTS: 5 + Double(k - 34) * 0.01, active: true, volume: 1, pan: -1, atHostNanos: stamp) }
+            a.fill(now: now, producer: k < 34 ? tokenA : tokenC, read: { (k < 34 ? sa : sc).read($0, $1) }, seek: { (k < 34 ? sa : sc).seek($0) })
+            if k >= 30 { b.fill(now: now, producer: tokenB, read: { sb.read($0, $1) }, seek: { sb.seek($0) }) }
+            let (left, right) = Self.render([a, b], now: now, lead: lead)
+            if left.contains(where: { $0 > 0 && $0 < 4 * 48_000 }) { heardA.append(k) }  // A's frames: 2 s to 4 s, left
+            if right.contains(where: { $0 != 0 }) { heardB.append(k) }  // B: right only
+            if left.contains(where: { $0 >= 5 * 48_000 }) { heardC.append(k) }  // C's frames: from 5 s, left
+        }
+        #expect(heardB.isEmpty, "B was never heard before it stopped, so it is not held: \(heardB)")
+        #expect(heardA.last == 38, "A until the first cut's stamp: \(heardA.suffix(3))")
+        #expect(heardC.first == 42 || heardC.first == 43, "C from its own stamp: \(heardC.prefix(3))")
+    }
+
+    /// B472 review: a hold that runs the ring dry on a stopped channel (no producer fills it then) is no underrun.
+    @Test func aHoldThatRunsDryOnAStoppedChannelIsNoUnderrun() {
+        let channel = LayerAudioChannel()
+        let source = RampSource()
+        let t = LayerAudioChannel.hostNanos()  // `end` clamps its stamp to a second from the real host time
+        channel.setState(wantedPTS: 2, active: true, volume: 1, pan: 0, atHostNanos: t)
+        channel.fill(now: t, read: { source.read($0, $1) }, seek: { source.seek($0) })
+        _ = Self.render([channel], now: t, lead: 0)
+        channel.end(atHostNanos: t + 900_000_000)  // held 0.9 s: longer than the 250 ms ring
+        for k in 1..<60 { _ = Self.render([channel], now: t + UInt64(k) * 10_000_000, lead: 0) }
+        #expect(channel.bufferedFrames == 0 && channel.statistics.underruns == 0, "\(channel.statistics.underruns) underruns while stopped")
+    }
+
+    /// B472 review: a pause of 30 ms, shorter than the hold (offset 100 ms), is heard as a 30 ms gap at its time. Before
+    /// the fix the hold played straight through it and the sound came back 30 ms ahead of the picture (15 corrections).
+    @Test func aPauseShorterThanTheHoldIsHeardAsAGap() {
+        let channel = LayerAudioChannel()
+        let source = RampSource()
+        let lead: Int64 = -72_000_000
+        let t: UInt64 = 10_000_000_000
+        var silent: [Int] = []
+        for k in 0..<120 {
+            let now = t + UInt64(k) * 10_000_000
+            let stamp = now + 16_700_000
+            let paused = (30..<33).contains(k)
+            let position = k < 30 ? 2 + Double(k) * 0.01 : paused ? 2.30 : 2.30 + Double(k - 33) * 0.01
+            channel.setState(wantedPTS: position, active: !paused, volume: 1, pan: 0, atHostNanos: stamp)
+            channel.fill(now: now, read: { source.read($0, $1) }, seek: { source.seek($0) })
+            let left = Self.render([channel], now: now, lead: lead).left
+            if k >= 30, left.allSatisfy({ $0 == 0 }) { silent.append(k) }
+            if k == 60 { channel.resetPeakDrift() }
+        }
+        #expect(silent == [39, 40, 41], "the pause is heard when the callback reaches it: \(silent)")
+        #expect(channel.statistics.corrections == 0)
+        #expect(channel.statistics.maxDriftMillis < 1, "on the clock after it: \(channel.statistics.maxDriftMillis) ms")
+    }
+
+    /// B472 + B445 second review (the merged tree): a realign during a hold (an offset or device change, or a step in
+    /// the heard time the mixer saw) waits until the hold is over; it used to set `alignNext`, which ends a hold at the
+    /// next pull. Offset 100 ms, 10 ms pulls: a stop's hold plays 9 pulls after the stop (it played 3 after a realign),
+    /// a retrigger's plays the old clip until its stamp (it lost it 5 pulls early, then 4 silent).
+    @Test(arguments: [false, true]) func aRealignDuringAHoldWaitsForItsEnd(retrigger: Bool) {
+        let channel = LayerAudioChannel()
+        let source = RampSource()
+        let lead: Int64 = -72_000_000
+        let t: UInt64 = 10_000_000_000
+        var held: [Int] = [], newFrom: Int?
+        for k in 0..<60 {
+            let now = t + UInt64(k) * 10_000_000
+            let stamp = now + 16_700_000
+            if retrigger {
+                let position = k < 30 ? 2 + Double(k) * 0.01 : 0.5 + Double(k - 30) * 0.01
+                channel.setState(wantedPTS: position, active: true, volume: 1, pan: 0, jumped: k == 30, atHostNanos: stamp)
+            } else if k < 30 {
+                channel.setState(wantedPTS: 2 + Double(k) * 0.01, active: true, volume: 1, pan: 0, atHostNanos: stamp)
+            } else if k == 30 {
+                channel.end(atHostNanos: stamp)
+            }
+            channel.fill(now: now, read: { source.read($0, $1) }, seek: { source.seek($0) })
+            if (31...36).contains(k) { channel.realign() }  // inside the hold, every pull
+            let left = Self.render([channel], now: now, lead: lead).left
+            guard k >= 30 else { continue }
+            if left.contains(where: { $0 >= 2 * 48_000 }) { held.append(k) }  // the old clip (from 2 s)
+            if newFrom == nil, left.contains(where: { $0 > 0 && $0 < 2 * 48_000 }) { newFrom = k }
+        }
+        #expect(held == Array(30...38), "the hold, undisturbed: \(held)")
+        if retrigger { #expect(newFrom == 40, "the new clip after one silent pull (the drain): \(String(describing: newFrom))") }
+    }
+
+    /// The merged tree's `landings` counts steps only: a pause shorter than the hold (offset 100 ms), heard as its own
+    /// gap when the hold ends on the playing channel, is no step and not counted.
+    @Test func thePauseAfterAHoldIsNoLanding() {
+        let channel = LayerAudioChannel()
+        let source = RampSource()
+        let lead: Int64 = -72_000_000
+        let t: UInt64 = 10_000_000_000
+        var silent: [Int] = []
+        for k in 0..<80 {
+            let now = t + UInt64(k) * 10_000_000
+            let paused = (30..<33).contains(k)
+            let position = k < 30 ? 2 + Double(k) * 0.01 : paused ? 2.30 : 2.30 + Double(k - 33) * 0.01
+            channel.setState(wantedPTS: position, active: !paused, volume: 1, pan: 0, atHostNanos: now + 16_700_000)
+            channel.fill(now: now, read: { source.read($0, $1) }, seek: { source.seek($0) })
+            if k >= 30, Self.render([channel], now: now, lead: lead).left.allSatisfy({ $0 == 0 }) { silent.append(k) }
+            if k < 30 { _ = Self.render([channel], now: now, lead: lead) }
+        }
+        #expect(silent == [39, 40, 41], "\(silent)")
+        #expect(channel.statistics.landings == 0, "\(channel.statistics.landings) landings")
+    }
+
+    /// The same with the mixer's own step detection: one callback 6 ms late inside a stop's hold (a step on a host-time
+    /// stamp, so the mixer realigns every channel) does not shorten it (4 pulls instead of 9 before the fix).
+    @Test func aHeardStepDuringAHoldDoesNotEndIt() {
+        let mixer = Self.mixer(channels: 1)
+        let channel = mixer.channels[0]
+        let source = RampSource()
+        let lead: Int64 = -72_000_000
+        let t: UInt64 = 10_000_000_000
+        var held: [Int] = []
+        for k in 0..<60 {
+            let now = t + UInt64(k) * 10_000_000
+            let stamp = now + 16_700_000
+            if k < 30 { channel.setState(wantedPTS: 2 + Double(k) * 0.01, active: true, volume: 1, pan: 0, atHostNanos: stamp) }
+            if k == 30 { channel.end(atHostNanos: stamp) }
+            var heard = UInt64(Int64(now) + lead)
+            if k == 33 { heard += 6_000_000 }
+            if k < 30 { channel.fill(source, wanted: channel.wantedPTS(atHostNanos: heard)) }
+            var left = [Float](repeating: 0, count: 480), right = [Float](repeating: 0, count: 480)
+            left.withUnsafeMutableBufferPointer { l in
+                right.withUnsafeMutableBufferPointer { r in mixer.render(frames: 480, left: l.baseAddress!, right: r.baseAddress!, atHostNanos: heard, hostTimed: true) }
+            }
+            if k >= 30, left.contains(where: { $0 != 0 }) { held.append(k) }
+        }
+        #expect(held == Array(30...38), "\(held)")
+    }
+
+    /// B472: a dissolve is unchanged: both channels sound during the fade at their weights, and the outgoing, retired
+    /// at the fade's end, plays on at its last volume until that tick's stamp (offset 100 ms, lead −72 ms).
+    @Test func aDissolveSoundsBothFilesAtTheirWeights() {
+        let channels = [LayerAudioChannel(), LayerAudioChannel()]
+        let lead: Int64 = -72_000_000
+        let t: UInt64 = 10_000_000_000
+        let a = channels[0], b = channels[1]
+        let tokenA = a.handOver()
+        var tokenB = 0
+        let first = RampSource(), next = RampSource()
+        var lastA: Float = 1
+        for k in 0..<90 {
+            let now = t + UInt64(k) * 10_000_000
+            let stamp = now + 16_700_000
+            let weight = Float(min(max(k - 20, 0), 40)) / 40  // B fades in over 400 ms from k = 20
+            if k == 20 { tokenB = b.handOver() }
+            if k < 60 {
+                lastA = 1 - weight
+                a.setState(wantedPTS: 2 + Double(k) * 0.01, active: true, volume: lastA, pan: -1, atHostNanos: stamp)  // left only
+            } else if k == 60 {
+                a.end(atHostNanos: stamp)  // the fade's end
+            }
+            if k >= 20 { b.setState(wantedPTS: 0.5 + Double(k - 20) * 0.01, active: true, volume: weight, pan: 1, atHostNanos: stamp) }  // right only
+            a.fill(now: now, producer: tokenA, read: { first.read($0, $1) }, seek: { first.seek($0) })
+            if k >= 20 { b.fill(now: now, producer: tokenB, read: { next.read($0, $1) }, seek: { next.seek($0) }) }
+            let (left, right) = Self.render(channels, now: now, lead: lead)
+            if k == 40 {  // mid-fade: A at 1/2 on the left, B at 1/2 on the right (the ramps are frame numbers)
+                let frameA = a.nextFramePTS * 48_000 - 1, frameB = b.nextFramePTS * 48_000 - 1
+                #expect(abs(left[479] - Float(frameA) * 0.5) < 2, "A at half: \(left[479]) for frame \(frameA)")
+                #expect(abs(right[479] + Float(frameB) * 0.5) < 2, "B at half: \(right[479]) for frame \(frameB)")
+            }
+            if k == 61 { #expect(left.contains { $0 != 0 } && left.allSatisfy { abs($0) <= lastA * 4 * 48_000 }, "A plays on at its last volume") }
+            if k >= 72 { #expect(left.allSatisfy { $0 == 0 }, "A silent once the callback is past the fade's end") }
+            if k >= 30 { #expect(right.contains { $0 != 0 }, "B sounds from the fade on (pull \(k))") }
+        }
+    }
+
+    /// One 480-frame callback of `channels` mixed, heard at `now + lead`, as `AudioMixer.render` makes it on synthetic
+    /// host times (the mixer takes the lead from the real host clock).
+    static func render(_ channels: [LayerAudioChannel], now: UInt64, lead: Int64) -> (left: [Float], right: [Float]) {
+        let heard = UInt64(Int64(now) + lead)
+        var left = [Float](repeating: 0, count: 480), right = [Float](repeating: 0, count: 480)
+        left.withUnsafeMutableBufferPointer { l in
+            right.withUnsafeMutableBufferPointer { r in
+                for channel in channels {
+                    channel.outputLeadNanos.store(lead, ordering: .relaxed)
+                    channel.pull(into: l.baseAddress!, right: r.baseAddress!, frames: 480, wantedPTS: channel.wantedPTS(atHostNanos: heard), atHostNanos: heard)
+                }
+            }
+        }
+        return (left, right)
     }
 
     /// One 480-frame pull at the heard time `now + lead`, as the mixer makes it.
@@ -534,8 +804,9 @@ extension LayerAudioChannel {
         #expect(channel.bufferedFrames == LayerAudioChannel.capacity - 960)
     }
 
-    /// A lag of 30 ms during playback (a stall) is nudged out 2 ms per pull until the audio is on the clock: 15
-    /// corrections. The old code stopped at the window's edge after 5 and left 18 to 20 ms for the clip (B394).
+    /// A lag of 30 ms during playback (a stall) is nudged out 3 frames per 480-frame pull (B445) until the audio is on
+    /// the clock: 480 corrections, 4.8 s. The old code stopped at the window's edge (B394); before B445 it took 96
+    /// frames a pull, 15 corrections.
     @Test func dropsFramesWhenAudioIsBehindAndConvergesToTheClock() {
         let source = RampSource()
         let channel = LayerAudioChannel()
@@ -547,15 +818,15 @@ extension LayerAudioChannel {
 
         let lead = 1440  // from here the layer clock runs 30 ms ahead of the audio (a drift during playback)
         var consumedTotal = frames
-        var previous = channel.bufferedFrames
         var firstPeak = 0.0
-        for k in 1..<17 {
+        for k in 1..<482 {
             let wanted = Double(lead + k * frames) / 48_000
             channel.setState(wantedPTS: wanted, active: true, volume: 1, pan: 0)
+            channel.fill(source, wanted: wanted)  // the ring holds 250 ms: topped up, never reseeked (30 ms is inside the threshold)
+            let before = channel.bufferedFrames
             let out = Self.pull(channel, frames: frames, wanted: wanted)
-            let consumed = previous - channel.bufferedFrames
-            previous = channel.bufferedFrames
-            #expect(consumed >= frames && consumed - frames <= LayerAudioChannel.maxCorrectionFrames, "pull \(k) consumed \(consumed)")
+            let consumed = before - channel.bufferedFrames
+            #expect(consumed >= frames && consumed - frames <= 3, "pull \(k) consumed \(consumed)")
             // gain is steady after the first pull: the output is the source ramp, from the frame after the last one
             // heard to the last one consumed (B321: the dropped frames are spread over the callback, not cut at its start)
             #expect(out.left[0] == Float(consumedTotal))
@@ -566,17 +837,50 @@ extension LayerAudioChannel {
             consumedTotal += consumed
         }
         #expect(abs(firstPeak - 30) < 0.01, "first drifted pull saw \(firstPeak) ms")
-        // 30 ms -> 0 at 2 ms per pull: 15 corrections (the last one of the 96 frames left), then no more.
-        #expect(channel.statistics.corrections == 15)
-        #expect(consumedTotal == 17 * frames + lead)
+        // 30 ms -> 0 at 3 frames per pull: 480 corrections, then no more.
+        #expect(channel.statistics.corrections == 480)
+        #expect(consumedTotal == 482 * frames + lead)
         channel.resetPeakDrift()
-        for k in 17..<21 {
+        for k in 482..<486 {
             let wanted = Double(lead + k * frames) / 48_000
             Self.pull(channel, frames: frames, wanted: wanted)
         }
         #expect(channel.statistics.maxDriftMillis < 0.1)
-        #expect(channel.statistics.corrections == 15)
+        #expect(channel.statistics.corrections == 480)
         #expect(channel.statistics.underruns == 0)
+    }
+
+    /// B445: how fast a correction plays and how long it runs, at 512-frame callbacks (this Mac's output), for a lag
+    /// and a lead of just over 20 ms (where a correction starts) and of 50 ms. The rate stays within 0.6 % (3 frames
+    /// in 512, about 10 cents: the old 96 frames were +3 or −3.6 semitones), and the audio ends on the clock: about
+    /// 3.6 s for 21 ms and 8.5 s for 50 ms.
+    @Test(arguments: [21, 50, -21, -50]) func aCorrectionIsSlowAndEndsOnTheClock(clockAheadMillis: Int) {
+        let source = RampSource()
+        let channel = LayerAudioChannel()
+        let frames = 512
+        channel.setState(wantedPTS: 1, active: true, volume: 1, pan: 0)
+        channel.fill(source, wanted: 1)
+        Self.pull(channel, frames: frames, wanted: 1)  // landed
+        var rate = 0.0
+        var pulls = 0
+        for k in 1..<2000 {
+            let wanted = 1 + Double(clockAheadMillis) / 1000 + Double(k * frames) / 48_000
+            channel.setState(wantedPTS: wanted, active: true, volume: 1, pan: 0)
+            channel.fill(source, wanted: wanted)
+            let before = channel.bufferedFrames
+            let corrections = channel.statistics.corrections
+            Self.pull(channel, frames: frames, wanted: wanted)
+            rate = max(rate, abs(Double(before - channel.bufferedFrames - frames)) / Double(frames))
+            if channel.statistics.corrections > corrections { pulls = k }
+        }
+        let seconds = Double(pulls * frames) / 48_000
+        let frameLag = abs(clockAheadMillis) * 48
+        #expect(rate <= 3.0 / 512 + 1e-9, "the fastest pull played \(rate * 100) % off")
+        #expect(abs(seconds - Double(frameLag / 3) * 512 / 48_000) < 0.05, "corrected in \(seconds) s")
+        #expect(channel.statistics.underruns == 0)
+        channel.resetPeakDrift()
+        Self.pull(channel, frames: frames, wanted: 1 + Double(clockAheadMillis) / 1000 + Double(2000 * frames) / 48_000)
+        #expect(channel.statistics.maxDriftMillis < 0.1)
     }
 
     /// B394: a retrigger within 100 ms of a start (the compositor says so with `jumped`) is a new segment: the
@@ -639,25 +943,27 @@ extension LayerAudioChannel {
         channel.fill(source, wanted: 0)
         Self.pull(channel, frames: 480, wanted: 0)
         let lead = 1440  // the clock runs 30 ms ahead: a correction starts
-        var previous = channel.bufferedFrames
-        for k in 1..<14 {
+        for k in 1..<417 {
+            channel.fill(source, wanted: Double(lead + k * 480) / 48_000)
             Self.pull(channel, frames: 480, wanted: Double(lead + k * 480) / 48_000)
-            previous = channel.bufferedFrames
         }
-        #expect(channel.statistics.corrections == 13)  // 192 frames of lag left
+        var previous = channel.bufferedFrames
+        #expect(channel.statistics.corrections == 416)  // 3 frames each: 192 frames of lag left
         // The clock reads 300 frames early on this pull (jitter): the audio is 108 frames ahead now.
-        Self.pull(channel, frames: 480, wanted: Double(lead + 14 * 480 - 300) / 48_000)
+        Self.pull(channel, frames: 480, wanted: Double(lead + 417 * 480 - 300) / 48_000)
         #expect(previous - channel.bufferedFrames == 480)  // neither dropped nor repeated
-        #expect(channel.statistics.corrections == 13)
+        #expect(channel.statistics.corrections == 416)
         previous = channel.bufferedFrames
-        Self.pull(channel, frames: 480, wanted: Double(lead + 15 * 480) / 48_000)  // the clock is back on its line
+        Self.pull(channel, frames: 480, wanted: Double(lead + 418 * 480) / 48_000)  // the clock is back on its line
         #expect(previous - channel.bufferedFrames == 480)  // 192 frames inside the window: left alone
-        #expect(channel.statistics.corrections == 13)
+        #expect(channel.statistics.corrections == 416)
     }
 
     /// B394: a landing that empties the ring (it held the lag plus less than one callback) underruns for the rest of
-    /// that callback, and the frames that were not there are a lag inside the window from then on: nudged out.
-    @Test func theLagLeftByAnUnderrunIsNudgedOut() {
+    /// that callback, and the frames that were not there are a lag inside the window from then on. Nothing of them was
+    /// heard, so the next pull lands on the clock (B445 review): B394 nudged them out, 2 ms a pull, and at B445's 3
+    /// frames a pull that would have taken 94 pulls.
+    @Test func theLagLeftByAnUnderrunIsDroppedAtTheNextPull() {
         let source = RampSource()
         let channel = LayerAudioChannel()
         channel.setState(wantedPTS: 0, active: true, volume: 1, pan: -1)
@@ -679,20 +985,123 @@ extension LayerAudioChannel {
             return source.read(buffer, n)
         }, seek: { source.seek($0) })
         #expect(between?.buffered == 0 && between?.underruns == 2)  // the drained pull counted the first
-        var previous = channel.bufferedFrames
-        for k in 1..<5 {
-            let wanted = 2.0 + Double(100 + k * 480) / 48_000
-            channel.setState(wantedPTS: wanted, active: true, volume: 1, pan: -1)
-            Self.pull(channel, frames: 480, wanted: wanted)
-            let consumed = previous - channel.bufferedFrames
-            previous = channel.bufferedFrames
-            #expect(consumed - 480 <= LayerAudioChannel.maxCorrectionFrames, "pull \(k) consumed \(consumed)")
-        }
-        #expect(channel.statistics.corrections == 3)  // 280 frames: 96, 96, 88
+        var wanted = 2.0 + Double(100 + 480) / 48_000
+        channel.setState(wantedPTS: wanted, active: true, volume: 1, pan: -1)
+        channel.fill(source, wanted: wanted)
+        var before = channel.bufferedFrames
+        let landed = Self.pull(channel, frames: 480, wanted: wanted)
+        #expect(before - channel.bufferedFrames == 480 + 280, "the 280 frames missed are skipped, not heard")
+        #expect(landed.left[0] == Float(96_000 + 580))  // the clock's frame
         channel.resetPeakDrift()
-        Self.pull(channel, frames: 480, wanted: 2.0 + Double(100 + 5 * 480) / 48_000)
+        wanted += 480.0 / 48_000
+        before = channel.bufferedFrames
+        Self.pull(channel, frames: 480, wanted: wanted)
+        #expect(before - channel.bufferedFrames == 480)
         #expect(channel.statistics.maxDriftMillis < 0.1)
-        #expect(channel.statistics.corrections == 3)
+        #expect(channel.statistics.corrections == 0 && channel.statistics.landings == 1, "the underrun's landing is counted, the segment's first is not")
+    }
+
+    /// One 480-frame render of `mixer` at heard time `host` (synthetic), the buffer's own host time or the fallback
+    /// (callback time); returns left. Every channel is filled first at the clock it reads there.
+    static func mixerPull(_ mixer: AudioMixer, source: RampSource, host: UInt64, hostTimed: Bool) -> [Float] {
+        let channel = mixer.channels[0]
+        channel.fill(source, wanted: channel.wantedPTS(atHostNanos: host))
+        var left = [Float](repeating: 0, count: 480), right = [Float](repeating: 0, count: 480)
+        left.withUnsafeMutableBufferPointer { l in
+            right.withUnsafeMutableBufferPointer { r in mixer.render(frames: 480, left: l.baseAddress!, right: r.baseAddress!, atHostNanos: host, hostTimed: hostTimed) }
+        }
+        return left
+    }
+
+    /// B445 review: a step in the heard time while a layer plays (IO cycles missed under load, a rebuilt device) is
+    /// never heard, so the mixer realigns every channel and the next pull lands on the clock. With only the 3-frame
+    /// correction a 40 ms step took 6.2 s and 90 ms 14.2 s (0.19 s and 0.44 s at the old 96 frames).
+    @Test(arguments: [6, 11, 40, 90, -40]) func aStepInTheHeardTimeLandsAtTheNextPull(stepMillis: Int) {
+        let source = RampSource()
+        let mixer = Self.mixer(channels: 1)
+        let channel = mixer.channels[0]
+        let t: UInt64 = 10_000_000_000
+        channel.setState(wantedPTS: 1, active: true, volume: 1, pan: 0, atHostNanos: t)  // the layer clock runs with host time
+        var host = t
+        func pull() -> [Float] {
+            defer { host += 10_000_000 }
+            return Self.mixerPull(mixer, source: source, host: host, hostTimed: true)
+        }
+        for _ in 0..<20 { _ = pull() }
+        host = UInt64(Int64(host) + Int64(stepMillis) * 1_000_000)
+        if stepMillis > 0 {
+            let first = pull()
+            #expect(first[0] == Float(48_000 + 20 * 480 + stepMillis * 48), "on the clock at once: \(first[0])")
+        } else {  // heard earlier: what the clock reads then was played already, so the pulls wait silent for it
+            var silent = 0
+            while pull().allSatisfy({ $0 == 0 }) && silent < 50 { silent += 1 }
+            #expect(silent == -stepMillis / 10, "\(silent) silent pulls")
+        }
+        channel.resetPeakDrift()
+        for _ in 0..<5 { _ = pull() }
+        let s = mixer.statistics
+        #expect(channel.statistics.maxDriftMillis < 0.1 && s.corrections == 0 && s.underruns == 0 && s.landings == 1)
+    }
+
+    /// B445 second review: callback jitter is no step. On the fallback (a stamp without a host time, heard time = the
+    /// callback's time) no step is judged at all; on the buffer's host time a jitter of ±2 ms (4 ms between two
+    /// buffers) stays under the 5 ms tolerance. Each pull then plays on from the frame after the last one: no skip, no
+    /// silent lead. The per-channel check of cd009199 landed at ±3 ms on the fallback (2 to 3 times a second).
+    @Test(arguments: [(2, false), (3, false), (2, true)]) func callbackJitterDoesNotLand(jitterMillis: Int, hostTimed: Bool) {
+        let source = RampSource()
+        let mixer = Self.mixer(channels: 1)
+        let channel = mixer.channels[0]
+        let t: UInt64 = 10_000_000_000
+        channel.setState(wantedPTS: 1, active: true, volume: 1, pan: 0, atHostNanos: t)
+        var last: Float?
+        var breaks = 0
+        for k in 0..<500 {
+            let jitter = Int64(k % 2 == 0 ? jitterMillis : -jitterMillis) * 1_000_000
+            let out = Self.mixerPull(mixer, source: source, host: UInt64(Int64(t) + Int64(k) * 10_000_000 + jitter), hostTimed: hostTimed)
+            if k > 1, let last, out[0] != last + 1 { breaks += 1 }
+            last = out[479]
+        }
+        #expect(breaks == 0, "\(breaks) discontinuities")
+        #expect(mixer.statistics.landings == 0 && mixer.statistics.corrections == 0)
+    }
+
+    /// B445 review: `realign()` (an offset change, a device rebuild) lands the next pull on the clock, also for a step
+    /// inside the ±20 ms window, which would otherwise stay.
+    @Test func realignLandsTheNextPullOnTheClock() {
+        let source = RampSource()
+        let channel = LayerAudioChannel()
+        channel.setState(wantedPTS: 1, active: true, volume: 1, pan: 0)
+        channel.fill(source, wanted: 1)
+        Self.pull(channel, frames: 480, wanted: 1)
+        Self.pull(channel, frames: 480, wanted: 1.010)
+        var out = Self.pull(channel, frames: 480, wanted: 1.020 + 0.015)  // the heard time moved 15 ms: inside the window
+        #expect(out.left[0] == 48_960)  // not corrected
+        channel.realign()
+        out = Self.pull(channel, frames: 480, wanted: 1.030 + 0.015)
+        #expect(out.left[0] == Float(48_000 + 1440 + 720))  // landed
+        #expect(channel.statistics.corrections == 0 && channel.statistics.landings == 1)
+    }
+
+    /// B445 review: a layer at 100.49 % (inside the ±0.5 % that plays sound) is followed by the 3-frame correction:
+    /// no silent pull, no reseek, the drift held near the 20 ms window. Pins the rounding up of the step (2 frames,
+    /// 0.39 %, would fall behind).
+    @Test func aClockAt100Point49PercentIsFollowed() {
+        let source = RampSource()
+        let channel = LayerAudioChannel()
+        let frames = 512
+        let rate = 1.0049
+        var silent = 0
+        for k in 0..<6000 {  // 64 s
+            let wanted = 1 + rate * Double(k * frames) / 48_000
+            channel.setState(wantedPTS: wanted, active: true, volume: 1, pan: 0)
+            channel.fill(source, wanted: wanted)
+            let out = Self.pull(channel, frames: frames, wanted: wanted)
+            if k > 0, out.left.allSatisfy({ $0 == 0 }) { silent += 1 }
+        }
+        let s = channel.statistics
+        #expect(silent == 0 && s.underruns == 0)
+        #expect(s.maxDriftMillis < 21, "drift held near the window: \(s.maxDriftMillis) ms")
+        #expect(s.corrections > 1000, "\(s.corrections) correcting pulls")
     }
 
     /// B394: a segment that starts ahead of the clock (a clock that jumped back less than the window before the
@@ -928,16 +1337,16 @@ extension LayerAudioChannel {
         #expect(landed.left.contains { $0 != 0 })
         #expect(channel.bufferedFrames == LayerAudioChannel.capacity - 4320 - 480)
         #expect(channel.statistics.corrections == 0)
-        // 90 ms off during playback (inside the 100 ms window) is nudged, 2 ms per pull.
+        // 90 ms off during playback (inside the 100 ms window) is nudged, 3 frames per 480-frame pull (B445).
         let nudged = Self.pull(channel, frames: 480, wanted: 0.190)
         #expect(nudged.left.contains { $0 != 0 })
-        #expect(channel.bufferedFrames == LayerAudioChannel.capacity - 4320 - 480 - 480 - LayerAudioChannel.maxCorrectionFrames)
+        #expect(channel.bufferedFrames == LayerAudioChannel.capacity - 4320 - 480 - 480 - 3)
         #expect(channel.statistics.corrections == 1)
     }
 
-    /// The consumer alone (no producer fill, so no reseek): a clock that steps back 30 ms during playback leaves the
-    /// audio ahead; it is repeated 2 ms per pull until it is on the clock, 15 corrections (B394: the old code stopped
-    /// at the window's edge after 5).
+    /// A clock that steps back 30 ms during playback leaves the audio ahead (inside the threshold: topped up, not
+    /// reseeked); it is played slower, 3 frames per 480-frame pull (B445), until it is on the clock: 480 corrections
+    /// (B394: the old code stopped at the window's edge).
     @Test func repeatsFramesWhenAudioIsAheadUntilItIsOnTheClock() {
         let source = RampSource()
         let channel = LayerAudioChannel()
@@ -946,19 +1355,19 @@ extension LayerAudioChannel {
         Self.pull(channel, frames: 480, wanted: 0.050)  // landed; the head is at 60 ms
 
         let frames = 480
-        var previous = channel.bufferedFrames
-        for k in 0..<17 {
+        for k in 0..<482 {
             let wanted = 0.030 + Double(k * frames) / 48_000  // the clock stepped back: 30 ms behind the audio
             channel.setState(wantedPTS: wanted, active: true, volume: 1, pan: -1)
+            channel.fill(source, wanted: wanted)
+            let before = channel.bufferedFrames
             Self.pull(channel, frames: frames, wanted: wanted)
-            let consumed = previous - channel.bufferedFrames
-            previous = channel.bufferedFrames
-            #expect(consumed <= frames && frames - consumed <= LayerAudioChannel.maxCorrectionFrames, "pull \(k) consumed \(consumed)")
-            if k == 7 { #expect(channel.statistics.corrections == 8, "still correcting inside the window") }
+            let consumed = before - channel.bufferedFrames
+            #expect(consumed <= frames && frames - consumed <= 3, "pull \(k) consumed \(consumed)")
+            if k == 400 { #expect(channel.statistics.corrections == 401, "still correcting inside the window") }
         }
-        #expect(channel.statistics.corrections == 15)
+        #expect(channel.statistics.corrections == 480)
         channel.resetPeakDrift()
-        Self.pull(channel, frames: frames, wanted: 0.030 + 17 * Double(frames) / 48_000)
+        Self.pull(channel, frames: frames, wanted: 0.030 + 482 * Double(frames) / 48_000)
         #expect(channel.statistics.maxDriftMillis < 0.1)
     }
 
@@ -967,7 +1376,8 @@ extension LayerAudioChannel {
     /// through a whole 30 ms correction at 512-frame callbacks, from one pull on the clock before it to two after,
     /// at eight phases. The old hard drop jumped by up to twice the amplitude between two samples, the old repeat held
     /// one sample for 2 ms (a kink as steep as the sine's own steepest step). Checked: the largest step between
-    /// adjacent samples stays under the sine's own at the fastest playback rate of a correction (607 frames into 512),
+    /// adjacent samples stays under the sine's own at the fastest playback rate of a correction (515 frames into 512
+    /// since B445, 607 before),
     /// and the largest change of that step (second difference) under half the sine's steepest step.
     @Test(arguments: [30, -30]) func aCorrectionHasNoJumpInTheWaveform(clockAheadMillis: Int) {
         let frames = 512
@@ -980,17 +1390,18 @@ extension LayerAudioChannel {
             channel.fill(wanted: 0.050, read: { source.read($0, $1) }, seek: { source.seek($0) })
             Self.pull(channel, frames: frames, wanted: 0.050)  // landed; the gain ramps from 0 here
             var out: [Float] = []
-            for k in 1..<19 {  // k == 1 on the clock, then the clock is 30 ms ahead (drop) or behind (repeat): 15 corrections, two pulls after
+            for k in 1..<484 {  // k == 1 on the clock, then the clock is 30 ms ahead (drop) or behind (repeat): 480 corrections, two pulls after
                 let wanted = 0.050 + Double(k * frames) / 48_000 + (k > 1 ? Double(clockAheadMillis) / 1000 : 0)
+                channel.fill(wanted: wanted, read: { source.read($0, $1) }, seek: { source.seek($0) })
                 out += Self.pull(channel, frames: frames, wanted: wanted).left
             }
-            #expect(channel.statistics.corrections == 15)
+            #expect(channel.statistics.corrections == 480)
             for i in 2..<out.count {
                 worst.step = max(worst.step, Double(abs(out[i] - out[i - 1])))
                 worst.bend = max(worst.bend, Double(abs(out[i] - 2 * out[i - 1] + out[i - 2])))
             }
         }
-        #expect(worst.step < omega * Double(frames + LayerAudioChannel.maxCorrectionFrames - 1) / Double(frames - 1), "step \(worst.step)")
+        #expect(worst.step < omega * Double(frames + LayerAudioChannel.maxCorrectionFrames(perCallback: frames) - 1) / Double(frames - 1), "step \(worst.step)")
         #expect(worst.bend < omega / 2, "second difference \(worst.bend)")
     }
 
@@ -1003,10 +1414,10 @@ extension LayerAudioChannel {
         channel.fill(source, wanted: 0)  // tail 12 000
         Self.pull(channel, frames: 11_800, wanted: 0)  // landed, the gain ramped: head 11 800
         channel.fill(source, wanted: 11_800.0 / 48_000)  // tail 23 800: the head is 200 frames before the storage end
-        var out = Self.pull(channel, frames: 480, wanted: Double(11_800 + 1440) / 48_000)  // 30 ms behind: drop 96
-        #expect(channel.bufferedFrames == 12_000 - 576 && channel.statistics.corrections == 1)
-        for k in 0..<480 {  // the ramp is linear, so its interpolation is exact: 576 frames at a step of 575/479
-            let expected = 11_800 + Float(k) * 575 / 479
+        var out = Self.pull(channel, frames: 480, wanted: Double(11_800 + 1440) / 48_000)  // 30 ms behind: drop 3
+        #expect(channel.bufferedFrames == 12_000 - 483 && channel.statistics.corrections == 1)
+        for k in 0..<480 {  // the ramp is linear, so its interpolation is exact: 483 frames at a step of 482/479
+            let expected = 11_800 + Float(k) * 482 / 479
             #expect(abs(out.left[k] - expected) < 0.01 && abs(out.right[k] + expected) < 0.01, "frame \(k): \(out.left[k])")
         }
 
@@ -1014,11 +1425,11 @@ extension LayerAudioChannel {
         other.setState(wantedPTS: 0, active: true, volume: 1, pan: 0)
         other.fill(source, wanted: 0)
         Self.pull(other, frames: 480, wanted: 0)  // landed
-        Self.pull(other, frames: 11_000, wanted: 480.0 / 48_000)  // on the clock: 520 frames left
-        out = Self.pull(other, frames: 480, wanted: Double(11_480 + 1440) / 48_000)  // 30 ms behind: drop 96 of 520
+        Self.pull(other, frames: 11_039, wanted: 480.0 / 48_000)  // on the clock: 481 frames left
+        out = Self.pull(other, frames: 480, wanted: Double(11_519 + 1440) / 48_000)  // 30 ms behind: drop 3 of 481
         #expect(other.bufferedFrames == 0 && other.statistics.corrections == 1 && other.statistics.underruns == 1)
-        #expect(out.left[0] == 11_480 && out.left[423] == 11_999 && out.right[423] == -11_999)  // 520 frames into 424
-        #expect(out.left[424...].allSatisfy { $0 == 0 } && out.right[424...].allSatisfy { $0 == 0 })
+        #expect(out.left[0] == 11_519 && out.left[477] == 11_999 && out.right[477] == -11_999)  // 481 frames into 478
+        #expect(out.left[478...].allSatisfy { $0 == 0 } && out.right[478...].allSatisfy { $0 == 0 })
     }
 
     @Test func ringKeepsTheRampContinuousAcrossTheWrap() {
@@ -1176,7 +1587,7 @@ extension LayerAudioChannel {
     // MARK: AudioMixer
 
     @Test func mixerSumsChannels() {
-        let mixer = AudioMixer(channels: 3)
+        let mixer = Self.mixer(channels: 3)
         #expect(mixer.channels.count == 3)
         let a = RampSource()
         let b = RampSource()
@@ -1219,7 +1630,7 @@ extension LayerAudioChannel {
     /// B406: the render callback reads the clocks at the host time its buffer is heard: the stamp's host time plus the
     /// output latency; now when the stamp has no host time.
     @Test func mixerReadsTheClockWhenItsBufferIsHeard() {
-        let mixer = AudioMixer(channels: 1)
+        let mixer = Self.mixer(channels: 1)
         mixer.outputLatencyNanos.store(15_833_333, ordering: .relaxed)
         var stamp = AudioTimeStamp()
         let buffer = LayerAudioChannel.hostNanos() + 12_000_000  // a buffer's host time lies ahead of its callback
@@ -1227,23 +1638,23 @@ extension LayerAudioChannel {
         stamp.mFlags = .hostTimeValid
         let host = AudioConvertHostTimeToNanos(stamp.mHostTime)
         #expect(abs(Int64(host) - Int64(buffer)) < 100, "the round trip: \(host)")
-        #expect(mixer.heard(stamp) == host + 15_833_333)
+        #expect(mixer.heard(stamp).nanos == host + 15_833_333)
         stamp.mFlags = .sampleTimeValid
         let before = LayerAudioChannel.hostNanos()
-        let now = mixer.heard(stamp)
+        let now = mixer.heard(stamp).nanos
         #expect(now >= before + 15_833_333 && now <= LayerAudioChannel.hostNanos() + 15_833_333, "no host time: now plus the latency")
 
         // the A/V offset: positive plays the sound later, so the clock is read that much earlier; both paths
         mixer.offsetMs = 30
         stamp.mFlags = .hostTimeValid
-        #expect(mixer.heard(stamp) == host + 15_833_333 - 30_000_000)
+        #expect(mixer.heard(stamp).nanos == host + 15_833_333 - 30_000_000)
         stamp.mFlags = .sampleTimeValid
         let early = LayerAudioChannel.hostNanos()
-        let offsetNow = mixer.heard(stamp)
+        let offsetNow = mixer.heard(stamp).nanos
         #expect(offsetNow >= early + 15_833_333 - 30_000_000 && offsetNow <= LayerAudioChannel.hostNanos() + 15_833_333 - 30_000_000)
         mixer.offsetMs = -12.5
         stamp.mFlags = .hostTimeValid
-        #expect(mixer.heard(stamp) == host + 15_833_333 + 12_500_000)
+        #expect(mixer.heard(stamp).nanos == host + 15_833_333 + 12_500_000)
         mixer.offsetMs = 500
         #expect(mixer.offsetMs == 200, "clamped to ±200 ms")
         mixer.offsetMs = .nan
@@ -1253,7 +1664,7 @@ extension LayerAudioChannel {
         stamp.mFlags = .hostTimeValid
         stamp.mHostTime = 0
         let bogusBefore = LayerAudioChannel.hostNanos()
-        let bogus = mixer.heard(stamp)
+        let bogus = mixer.heard(stamp).nanos
         #expect(bogus >= bogusBefore + 15_833_333 && bogus <= LayerAudioChannel.hostNanos() + 15_833_333, "\(bogus)")
 
         // the pulls read the clock at the render's host time: on the clock there (1 s at host 1 s), 10 ms play from 1 s
@@ -1276,7 +1687,7 @@ extension LayerAudioChannel {
     /// offset). The producer reads it as far ahead, so its segment starts where the callback reads; at now it would
     /// start 150 ms behind, past the resync threshold, and the callback would stay silent for ever.
     @Test func theProducerReadsTheClockWithTheOutputLead() {
-        let mixer = AudioMixer(channels: 1)
+        let mixer = Self.mixer(channels: 1)
         let channel = mixer.channels[0]
         let source = RampSource()
         let t = LayerAudioChannel.hostNanos()

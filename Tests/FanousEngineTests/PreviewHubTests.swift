@@ -58,7 +58,7 @@ import Testing
         func connection() -> StateServer.Connection { StateServer.Connection(server: server, cookieRole: nil) }
 
         func attach(_ target: String, _ connection: StateServer.Connection, stream: UInt32 = 1, jpeg: Bool = false) -> Bool {
-            hub.attach(target: target, connection: connection, stream: stream, jpeg: jpeg) { _, _, _ in }
+            (try? hub.attach(target: target, connection: connection, stream: stream, jpeg: jpeg) { _, _, _ in }) != nil
         }
 
         /// Subscribes with a wanted width; the streamer it got (nil: refused).
@@ -69,7 +69,7 @@ import Testing
         /// Subscribes to H.264 with a wanted width; the streamer it got and whether it is served as JPEG (nil: refused).
         func served(_ target: String, width: Int?, _ connection: StateServer.Connection, stream: UInt32 = 1) -> (streamer: PreviewStreamer, jpeg: Bool)? {
             var got: (PreviewStreamer, Bool)?
-            _ = hub.attach(target: target, width: width, connection: connection, stream: stream, jpeg: false) { streamer, jpeg, _ in got = (streamer, jpeg) }
+            try? hub.attach(target: target, width: width, connection: connection, stream: stream, jpeg: false) { streamer, jpeg, _ in got = (streamer, jpeg) }
             return got
         }
 
@@ -184,13 +184,13 @@ import Testing
                 // canvas 3 starts rendering and its viewer subscribes while the rebuild makes canvas 2 again
                 rendered.withLock { _ = $0.insert(3) }
                 subscribed.withLock { $0 = false }
-                let attached = ref.hub?.attach(target: "canvas:3", connection: viewer, stream: 3, jpeg: true) { _, _, _ in } ?? false
+                let attached = (try? ref.hub?.attach(target: "canvas:3", connection: viewer, stream: 3, jpeg: true) { _, _, _ in }) != nil
                 subscribed.withLock { $0 = attached }
             }
             return (160, 160)
         }
         ref.hub = hub
-        #expect(hub.attach(target: "canvas:2", connection: rig.connection(), stream: 2, jpeg: true) { _, _, _ in })
+        try hub.attach(target: "canvas:2", connection: rig.connection(), stream: 2, jpeg: true) { _, _, _ in }
         rebuilding.withLock { $0 = true }
         try hub.rebuild()
         #expect(subscribed.withLock { $0 } == true)
@@ -299,7 +299,7 @@ import Testing
         }
 
         func attach(_ target: String, stream: UInt32 = 1) -> Bool {
-            hub.attach(target: target, connection: connections.connection(), stream: stream, jpeg: false) { _, _, _ in }
+            (try? hub.attach(target: target, connection: connections.connection(), stream: stream, jpeg: false) { _, _, _ in }) != nil
         }
 
         func tick(_ n: Int) {
@@ -334,6 +334,55 @@ import Testing
         #expect(try rig.pixel("layer:1", 0.5, 0.5) == Self.red, "layer 2 is absent from layer 1's preview")
         #expect(try rig.pixel("layer:2", 0.5, 0.5) == Self.green, "layer 2 in the middle")
         #expect(try rig.pixel("layer:2", 0.05, 0.05) == Self.black, "layer 1 is absent: black around layer 2")
+    }
+
+    /// B309: a tick never waits on a preview lock a subscribe or unsubscribe holds (the hub's active streamers, a
+    /// streamer's subscribers, the thumbnails' subscribers): `wantsFrames` and `tap` read the list the tick took last and
+    /// the subscriber counts. Before, each was a blocking `withLock` on every tick while a preview was watched.
+    @Test func aTickNeverWaitsOnThePreviewLocks() throws {
+        let rig = try LayerRig()
+        let thumbnails = try ThumbnailStreamer(context: rig.context, compositor: rig.compositor)
+        rig.hub.thumbnails = thumbnails
+        thumbnails.subscribe(connection: rig.connections.connection(), stream: 9)
+        #expect(rig.attach("layer:1"))
+        rig.tick(2)
+        let (hub, streamer) = (rig.hub, try #require(rig.made.withLock { $0["layer:1"] }))
+        let locked = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        Thread {
+            hub.active.withLock { _ in
+                streamer.subscribers.withLock { _ in
+                    thumbnails.subscribers.withLock { _ in
+                        locked.signal()
+                        _ = release.wait(timeout: .now() + 10)
+                    }
+                }
+            }
+        }.start()
+        locked.wait()
+        let framesIn = streamer.framesIn.load(ordering: .relaxed)  // `hub.framesIn` takes the held lock
+        let start = ContinuousClock.now
+        let wanted = hub.wantsFrames
+        rig.compositor.tick(target: 200, drawable: nil)
+        rig.compositor.tick(target: 200 + 1.0 / 60, drawable: nil)
+        let waited = ContinuousClock.now - start
+        release.signal()
+        print("two ticks with the preview locks held: \(waited)")
+        #expect(waited < .seconds(2), "the ticks waited \(waited) on a held lock")
+        #expect(wanted && streamer.framesIn.load(ordering: .relaxed) > framesIn, "the layer streamer still tapped")
+    }
+
+    /// B309 review: a rebuild (canvas change, an output's shape on an edit) replaces streamers whose viewers moved on; the
+    /// compositor's tick list may hold the old one until its next free try, so the old one's encoder session must be gone
+    /// on its own queue first, or its release on the compositor thread tears VideoToolbox down there.
+    @Test func aStreamerReplacedByARebuildClosesItsEncoderOnItsOwnQueue() async throws {
+        let rig = try LayerRig()
+        try rig.hub.attach(target: "canvas", connection: rig.connections.connection(), stream: 1, jpeg: false) { _, _, _ in }  // throws when refused (B301)
+        let old = rig.hub.canvas
+        #expect(await waitUntil { old.queue.sync { old.hasSession } }, "an H.264 viewer opened a session")
+        try rig.hub.rebuild()
+        #expect(rig.hub.canvas !== old && rig.hub.canvas.hasSubscribers, "the viewer moved to the new streamer")
+        old.queue.sync {}  // what the rebuild queued
+        #expect(!old.queue.sync { old.hasSession }, "the replaced streamer's session is closed on its queue, before any tick lets go of it")
     }
 
     /// The preview draws Normal: a Multiply layer is black on the canvas over red × green, but shows its own picture.
@@ -407,8 +456,8 @@ import Testing
         hub.configure = { target, _ in target == "output:1" }
         let rig = try Rig()
         let (a, b) = (rig.connection(), rig.connection())
-        #expect(hub.attach(target: "canvas", connection: a, stream: 1, jpeg: false) { _, _, _ in })
-        #expect(hub.attach(target: "output:1", connection: b, stream: 2, jpeg: true) { _, _, _ in })
+        try hub.attach(target: "canvas", connection: a, stream: 1, jpeg: false) { _, _, _ in }
+        try hub.attach(target: "output:1", connection: b, stream: 2, jpeg: true) { _, _, _ in }
         let oldCanvas = hub.canvas
         shape.withLock { $0 = (160, 120) }
         try hub.rebuild()
@@ -528,6 +577,48 @@ import Testing
         #expect(sessions == 4 && !refused.streamer.hasEncoder, "\(sessions) VideoToolbox sessions")
     }
 
+    /// B301: streamers of either codec are capped at `PreviewSize.maxStreamers`, the canvas one counted. Before, every
+    /// JPEG (target, size) had a streamer of its own, each a render pass, a readback and an encode: 10 outputs at 4 sizes
+    /// made 41. Past the limit a JPEG viewer shares its target's nearest size, else its canvas's, else is refused.
+    @Test func streamersAreCappedAcrossCodecsAndTargets() async throws {
+        let r = try LimitRig(), rig = r.rig
+        func jpeg(_ target: String, _ width: Int, _ connection: StateServer.Connection? = nil) throws(PreviewHub.Refusal) -> (streamer: PreviewStreamer, canvas: Bool) {
+            var got: (PreviewStreamer, Bool)?
+            try rig.hub.attach(target: target, width: width, connection: connection ?? rig.connection(), stream: 1, jpeg: true) { streamer, jpeg, canvas in
+                #expect(jpeg)
+                got = (streamer, canvas)
+            }
+            return got!
+        }
+        let first = rig.connection()
+        for n in 1...10 { for width in PreviewSize.classes { _ = try? jpeg("output:\(n)", width, n == 1 && width == 320 ? first : nil) } }
+        #expect(rig.hub.keys.count + 1 == PreviewSize.maxStreamers, "\(rig.hub.keys.count) streamers besides the canvas one")
+        #expect(Set(rig.hub.keys.map(\.target)) == ["output:1", "output:2"], "made in request order: output:1 at 4 sizes, output:2 at 3")
+        // at the limit: the target's nearest size …
+        let shared = try jpeg("output:2", 1280)
+        #expect(shared.streamer.width == 960 && !shared.canvas)
+        // … else its canvas's (canvas 1: the canvas streamer, flagged) …
+        let onCanvas = try jpeg("output:5", 320)
+        #expect(onCanvas.streamer === rig.hub.canvas && onCanvas.canvas)
+        // … else refused: output:3 is on canvas 2, which has no streamer
+        #expect(throws: PreviewHub.Refusal.tooManyStreams) { try jpeg("output:3", 640) }
+        #expect(throws: PreviewHub.Refusal.tooManyStreams) { try jpeg("canvas:3", 640) }
+        #expect(throws: PreviewHub.Refusal.badTarget) { try jpeg("canvas:9", 640) }
+        // H.264 with encoders free but no room: an encoding stream (the canvas one), never a new streamer
+        let viewer = rig.connection()
+        let h264 = try #require(rig.served("output:6", width: 640, viewer))
+        #expect(h264.streamer === rig.hub.canvas && !h264.jpeg)
+        #expect(rig.hub.keys.count + 1 == PreviewSize.maxStreamers)
+        // a released JPEG streamer makes room: the H.264 viewer on the fallback moves to its own stream (`rebalance`)
+        rig.hub.remove(connection: first)
+        #expect(await waitUntil(.seconds(3)) { rig.hub.keys.contains(.init(target: "output:6", width: 640)) }, "the fallback viewer moved")
+        #expect(rig.hub.fallbackCount == 0)
+        // and once that viewer leaves, a JPEG viewer gets its own
+        rig.hub.remove(connection: viewer)
+        _ = try jpeg("output:3", 640)
+        #expect(rig.hub.keys.contains(.init(target: "output:3", width: 640)), "output:3 has its own streamer now")
+    }
+
     /// B70 review: at the limit with no H.264 viewer on the canvas streamer, a canvas viewer is on its own stream (the
     /// canvas one is always counted), not on a fallback that a release would move (and freeze until a key frame).
     @Test func aCanvasViewerAtTheLimitIsNeverAFallback() throws {
@@ -600,7 +691,7 @@ import Testing
         _ = try #require(rig.streamer("canvas:2", width: 640, d))
         func flagged(_ target: String, _ width: Int, _ connection: StateServer.Connection) -> Bool? {
             var told: Bool?
-            _ = rig.hub.attach(target: target, width: width, connection: connection, stream: 1, jpeg: false) { _, _, fallback in told = fallback }
+            try? rig.hub.attach(target: target, width: width, connection: connection, stream: 1, jpeg: false) { _, _, fallback in told = fallback }
             return told
         }
         #expect(flagged("output:1", 320, e) == false, "its own target at another size")

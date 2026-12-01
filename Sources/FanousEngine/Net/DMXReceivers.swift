@@ -8,7 +8,8 @@ import Logging
 import Network
 import Synchronization
 
-/// Art-Net 4 on UDP 6454: ArtDmx into the store, ArtPoll answered with ArtPollReply (unicast to the poller).
+/// Art-Net 4 on UDP 6454: ArtDmx into the store, ArtPoll and ArtAddress answered with ArtPollReply (unicast to the
+/// sender); of ArtAddress only AcCancelMerge acts (B306).
 public final class ArtNetReceiver: @unchecked Sendable {
     private let store: DMXStore
     private let logger: Logger
@@ -31,7 +32,7 @@ public final class ArtNetReceiver: @unchecked Sendable {
             listener.newConnectionHandler = { [weak self] connection in
                 guard let self else { return connection.cancel() }
                 connection.start(queue: store.queue)
-                receive(on: flows.adopt(connection))
+                receive(on: flows.adopt(connection), from: Self.host(of: connection.endpoint))
             }
             return listener
         } onState: { [logger, port, flows] state, listener in
@@ -55,20 +56,24 @@ public final class ArtNetReceiver: @unchecked Sendable {
         flows.stop()
     }
 
-    private func receive(on flow: UDPFlows.Flow) {
+    /// `source`: the flow's sender as text, made once per flow (B307: per packet before).
+    private func receive(on flow: UDPFlows.Flow, from source: String) {
         let connection = flow.connection
         connection.receiveMessage { [self] data, _, _, error in
             flows.touch(flow)
             if let data, let packet = try? ArtNet.parse(Array(data)) {
-                let source = Self.host(of: connection.endpoint)
                 switch packet {
                 case .dmx(let dmx): store.receive(artnet: dmx, from: source)
                 case .poll: reply(to: connection)
+                case .address(let address):
+                    // a node answers ArtAddress with an ArtPollReply (Art-Net 4); only AcCancelMerge acts (B306)
+                    reply(to: connection)
+                    if address.command == ArtAddress.cancelMerge { store.cancelMerge(from: source) }
                 case .timeCode: break  // the Art-Net timecode source (docs/timecode-out.md §4) reads it; nothing yet
                 }
             }
             if error != nil { return flows.release(flow) }
-            receive(on: flow)
+            receive(on: flow, from: source)
         }
     }
 
@@ -92,7 +97,9 @@ public final class ArtNetReceiver: @unchecked Sendable {
 /// Changing a universe adds or drops only its own memberships; the socket is never rebound. Memberships are re-asserted
 /// on every path change and every 5 s, so an adapter that is replugged (the kernel drops its memberships) or comes up
 /// later is joined again (B28). SO_REUSEPORT lets another receiver (sACNView, a second Fanous) bind the port too: both
-/// get multicast, but unicast goes to only one of them, the later one.
+/// get multicast, but unicast goes to only one of them, the later one. A program that holds the port exclusively fails
+/// the bind: the receiver keeps why (`failure`, readiness) and binds again after 1, 2, 4, then every 5 s, as
+/// `RecoveringListener` does for the `NWListener`s (B355).
 public final class SACNReceiver: @unchecked Sendable {
     private let store: DMXStore
     private let logger: Logger
@@ -112,8 +119,23 @@ public final class SACNReceiver: @unchecked Sendable {
     private var failed: [String: [Int]] = [:]
     /// Universe 1 joined only because no universe asks for sACN: not worth a readiness warning.
     private var placeholder = false
+    /// `read`'s buffers and each sender's address as text, reused from packet to packet (B307); DMX queue only. A flood
+    /// of new source addresses empties the table at `sendersKept`.
+    private var buffer = [UInt8](repeating: 0, count: 1500)
+    private var control = [UInt8](repeating: 0, count: 64)  // the receive time's control message (B311)
+    private var host = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+    private var senders: [in_addr_t: String] = [:]
+    static let sendersKept = 64
     private let monitor = NWPathMonitor()
     static let reassertInterval: TimeInterval = 5
+    /// Seconds before bind attempt n (from 0), as `RecoveringListener.backoff`: 1, 2, 4, then every 5 s. Tests set it
+    /// before `start`.
+    var backoff = (first: 1.0, max: 5.0)
+    private let problem = Mutex<String?>(nil)
+    /// DMX queue only.
+    private var attempts = 0
+    private var retry: DispatchWorkItem?
+    private var stopped = false
 
     public init(store: DMXStore, logger: Logger, port: UInt16 = SACN.port) {
         self.store = store
@@ -122,39 +144,76 @@ public final class SACNReceiver: @unchecked Sendable {
     }
 
     /// Binds the port (shared with other receivers, SO_REUSEPORT) and joins `groups` (interface → universes); returns
-    /// the port bound, which differs only for port 0 (tests only: the kernel picks one).
+    /// the port bound, which differs only for port 0 (tests only: the kernel picks one), or nil when the bind failed
+    /// and is tried again (`failure`).
     @discardableResult
-    public func start(groups: [String: [Int]]) throws -> UInt16 {
-        // 32 universes at 44 Hz while the DMX queue is busy for a moment: 4 MB holds several seconds of packets
-        let fd = try UDPSend.bound(port: port, address: INADDR_ANY, receiveBuffer: 4 << 20)
-        let port = UDPSend.localPort(fd) ?? port
-        let reader = DispatchSource.makeReadSource(fileDescriptor: fd, queue: store.queue)
-        reader.setEventHandler { [weak self] in self?.read() }
-        reader.setCancelHandler { close(fd) }
+    public func start(groups: [String: [Int]]) -> UInt16? {
         let timer = DispatchSource.makeTimerSource(queue: store.queue)
         timer.schedule(deadline: .now() + Self.reassertInterval, repeating: Self.reassertInterval)
         timer.setEventHandler { [weak self] in self?.apply() }
-        store.queue.sync {
-            self.fd = fd
-            self.reader = reader
-            self.timer = timer
-        }
-        reader.resume()
         timer.resume()
         monitor.pathUpdateHandler = { [weak self] _ in self?.apply() }
         monitor.start(queue: store.queue)
+        return store.queue.sync {
+            self.timer = timer
+            want(groups)
+            return open()
+        }
+    }
+
+    /// Why the port is not bound ("…, trying again"), for readiness; nil while it is.
+    public var failure: String? { problem.withLock { $0 } }
+
+    /// On the DMX queue: binds the port and reads it, or keeps why it failed and tries again after the backoff. One log
+    /// line per change of outcome, not one per attempt.
+    private func open() -> UInt16? {
+        retry = nil
+        guard !stopped else { return nil }
+        let fd: Int32
+        do {
+            // 32 universes at 44 Hz while the DMX queue is busy for a moment: 4 MB holds several seconds of packets
+            fd = try UDPSend.bound(port: port, address: INADDR_ANY, receiveBuffer: 4 << 20)
+        } catch {
+            let reason = (error as? POSIXError).map { String(cString: strerror($0.code.rawValue)) } ?? "\(error)"
+            let text = "\(reason), trying again"
+            if problem.withLock({ $0 }) != text {
+                logger.error("sACN port not bound: \(reason); trying again", metadata: ["port": "\(port)", "error": "\(reason)", "retry": "\(String(format: "every %g s at most", backoff.max))"])
+            }
+            problem.withLock { $0 = text }
+            let item = DispatchWorkItem { [weak self] in _ = self?.open() }
+            retry = item
+            store.queue.asyncAfter(deadline: .now() + min(backoff.first * pow(2, Double(attempts)), backoff.max), execute: item)
+            attempts = min(attempts + 1, 30)
+            return nil
+        }
+        attempts = 0
+        problem.withLock { $0 = nil }
+        var on: Int32 = 1  // each datagram carries the mach time the kernel queued it at (B311, as sync does since B317)
+        setsockopt(fd, SOL_SOCKET, SO_TIMESTAMP_MONOTONIC, &on, socklen_t(MemoryLayout<Int32>.size))
+        let reader = DispatchSource.makeReadSource(fileDescriptor: fd, queue: store.queue)
+        reader.setEventHandler { [weak self] in self?.read() }
+        reader.setCancelHandler { close(fd) }
+        self.fd = fd
+        self.reader = reader
+        reader.resume()
+        let port = UDPSend.localPort(fd) ?? port
         logger.info("sACN listening", metadata: ["port": "\(port)"])
-        update(groups: groups)
+        joined = []  // a new socket has no memberships
+        apply()
         return port
     }
 
     /// Patch or universe settings changed. Without sACN universes, universe 1 is joined on any interface (as before B28).
     public func update(groups: [String: [Int]]) {
         store.queue.async { [self] in
-            placeholder = groups.isEmpty
-            wanted = placeholder ? [UniverseSettings.anyInterface: [1]] : groups
+            want(groups)
             apply()
         }
+    }
+
+    private func want(_ groups: [String: [Int]]) {
+        placeholder = groups.isEmpty
+        wanted = placeholder ? [UniverseSettings.anyInterface: [1]] : groups
     }
 
     /// Interfaces whose universes are not joined, for readiness: a named interface, "any" (no multicast interface at
@@ -164,18 +223,26 @@ public final class SACNReceiver: @unchecked Sendable {
     /// A path update or the periodic re-assert (tests).
     func pathUpdated() { store.queue.sync { apply() } }
 
-    /// Drops every membership behind the receiver's back, as the kernel does when an adapter goes away (tests).
-    func dropMembershipsBehindItsBack() { store.queue.sync { for m in joined { _ = setMembership(m, IP_DROP_MEMBERSHIP) } } }
-
-    /// Whether the socket is a member of `universe`'s group on `interface` (an IPv4 address, "0.0.0.0" = default), asked
-    /// of the kernel: adding a membership it already has fails with EADDRINUSE (tests).
-    func isMember(_ universe: Int, on interface: String) -> Bool {
+    /// Drops every membership behind the receiver's back, as the kernel does when an adapter goes away, and returns
+    /// whether the kernel then holds none of them, asked in the same block: the path monitor's first update comes at a
+    /// moment of its own and re-joins, so a separate `isMember` after this may already see them back (B369) (tests).
+    func dropMembershipsBehindItsBack() -> Bool {
         store.queue.sync {
-            let m = Membership(universe: universe, interface: inet_addr(interface))
-            let error = setMembership(m, IP_ADD_MEMBERSHIP)
-            if error == 0 { _ = setMembership(m, IP_DROP_MEMBERSHIP) }
-            return error == EADDRINUSE
+            for m in joined { _ = setMembership(m, IP_DROP_MEMBERSHIP) }
+            return !joined.contains { member($0) }
         }
+    }
+
+    /// Whether the socket is a member of `universe`'s group on `interface` (an IPv4 address, "0.0.0.0" = default) (tests).
+    func isMember(_ universe: Int, on interface: String) -> Bool {
+        store.queue.sync { member(Membership(universe: universe, interface: inet_addr(interface))) }
+    }
+
+    /// Asked of the kernel: adding a membership it already has fails with EADDRINUSE. DMX queue (tests).
+    private func member(_ m: Membership) -> Bool {
+        let error = setMembership(m, IP_ADD_MEMBERSHIP)
+        if error == 0 { _ = setMembership(m, IP_DROP_MEMBERSHIP) }
+        return error == EADDRINUSE
     }
 
     private func setMembership(_ m: Membership, _ option: Int32) -> Int32 {
@@ -232,24 +299,30 @@ public final class SACNReceiver: @unchecked Sendable {
     static let drainLimit = 256
 
     private func read() {
-        var buffer = [UInt8](repeating: 0, count: 1500)
-        var host = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
         var sender = sockaddr_in()
         for _ in 0..<Self.drainLimit {
-            var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-            let count = withUnsafeMutablePointer(to: &sender) { p in
-                p.withMemoryRebound(to: sockaddr.self, capacity: 1) { recvfrom(fd, &buffer, buffer.count, 0, $0, &length) }
-            }
+            var stamp: UInt64 = 0
+            let count = UDPSend.receive(fd, into: &buffer, control: &control, stamp: &stamp, sender: &sender)
             guard count > 0 else { return }  // EAGAIN: drained
             guard case .data(let packet)? = try? SACN.parse(Array(buffer[0..<count])) else { continue }
-            let from = inet_ntop(AF_INET, &sender.sin_addr, &host, socklen_t(host.count)) != nil ? String(decoding: host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) : ""
-            store.receive(sacn: packet, from: from)
+            let from: String
+            if let known = senders[sender.sin_addr.s_addr] {
+                from = known
+            } else {
+                from = inet_ntop(AF_INET, &sender.sin_addr, &host, socklen_t(INET_ADDRSTRLEN)) != nil ? String(decoding: host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) : ""
+                if senders.count >= Self.sendersKept { senders.removeAll(keepingCapacity: true) }
+                senders[sender.sin_addr.s_addr] = from
+            }
+            // the kernel's time, where dmxToPhoton starts (B311): the wait for the DMX queue counts
+            store.receive(sacn: packet, from: from, receivedAt: stamp > 0 ? Double(stamp) / PacedThread.ticksPerSecond : nil)
         }
     }
 
     public func stop() {
         monitor.cancel()
         store.queue.async { [self] in
+            stopped = true
+            retry?.cancel()
             timer?.cancel()
             reader?.cancel()  // closes the socket, which drops its memberships
             fd = -1
@@ -336,6 +409,12 @@ public final class OSCReceiver: @unchecked Sendable {
     }
 
     public func stop() {
+        stopped.store(true, ordering: .relaxed)
+        store.queue.async { [self] in
+            heldTimer?.cancel()
+            heldTimer = nil
+            heldQueue = []
+        }
         udp.stop()
         tcp.stop()
         flows.stop()
@@ -375,10 +454,11 @@ public final class OSCReceiver: @unchecked Sendable {
 
     private func handle(_ bytes: [UInt8], from source: OSCSource) {
         guard let packet = try? OSCPacket.parse(bytes) else { return }
-        dispatch(packet, from: source)
+        dispatch(packet, from: source, latest: .now() + horizon)
     }
 
-    private func dispatch(_ packet: OSCPacket, from source: OSCSource) {
+    /// `latest`: the packet's arrival plus `horizon`; a nested bundle is held no later than that (B312), however deep.
+    private func dispatch(_ packet: OSCPacket, from source: OSCSource, latest: DispatchTime) {
         switch packet {
         case .message(let message):
             if let request = OSCFeedback.request(for: message) {
@@ -390,12 +470,106 @@ public final class OSCReceiver: @unchecked Sendable {
         case .bundle(let bundle):
             // NTP timetag: seconds since 1900 in the high word, fraction in the low word; 1 = immediately
             let delay = bundle.timetag <= 1 ? 0 : (Double(bundle.timetag >> 32) - 2_208_988_800 + Double(bundle.timetag & 0xFFFF_FFFF) / 4_294_967_296) - Date().timeIntervalSince1970
-            if delay > 0.001, delay < 3600 {
-                store.queue.asyncAfter(deadline: .now() + delay) { [self] in for element in bundle.elements { dispatch(element, from: source) } }
-            } else {
-                for element in bundle.elements { dispatch(element, from: source) }
+            if delay > 0.001 {
+                if delay <= horizon, held < heldLimit {
+                    if delay > Self.noticeable { delayed(by: delay) }
+                    hold(Held(due: min(.now() + delay, latest), timetag: bundle.timetag, order: heldCount, bundle: bundle, source: source, latest: latest))
+                    return
+                }
+                runEarly(ahead: delay)
             }
+            for element in bundle.elements { dispatch(element, from: source, latest: latest) }
         }
+    }
+
+    /// B312: a bundle timetag at most this many seconds ahead of the Mac's clock delays its contents; further ahead (a
+    /// sender whose clock runs ahead: its GO must not wait for it) they run at once and are counted. At most `heldLimit`
+    /// bundles wait at once (a flood of future bundles holds no more memory); over it they run at once too. Tests set
+    /// both before the receiver starts. A held bundle runs at most `horizon` after its packet arrived, nested ones too, and
+    /// none starts once `stop()` has set its flag (one already running on the DMX queue then finishes).
+    var horizon: Double = 1
+    var heldLimit = 256
+    /// A bundle held longer than this is counted and logged (once a minute): a sender whose clock runs 0.1 to 1 s ahead
+    /// delays its commands by that much, which the operator should see.
+    static let noticeable: Double = 0.1
+    /// A bundle waiting for its time, its order (timetag, then arrival) and when it is due.
+    private struct Held {
+        var due: DispatchTime
+        var timetag: UInt64
+        var order: UInt64
+        var bundle: OSCBundle
+        var source: OSCSource
+        var latest: DispatchTime
+    }
+    /// DMX queue only: the held bundles in (timetag, arrival) order, and one timer for the next one due (B312). One
+    /// `asyncAfter` per bundle ran bundles whose deadlines were microseconds apart out of order (15 of 20 test runs):
+    /// Dispatch does not order timers that close; and ordering by due alone did not keep equal timetags in order.
+    private var heldQueue: [Held] = []
+    private var heldCount: UInt64 = 0
+    private var heldTimer: DispatchSourceTimer?
+    /// DMX queue only: bundles waiting for their time, those run early, and those held longer than `noticeable`, since
+    /// the receiver was made.
+    var held: Int { heldQueue.count }
+    private let stopped = Atomic(false)
+    private(set) var ranEarly = 0
+    private(set) var delayedLong = 0
+    private var lastEarlyWarning: UInt64 = 0
+    private var lastDelayWarning: UInt64 = 0
+
+    private func hold(_ bundle: Held) {
+        heldCount &+= 1
+        let at = heldQueue.firstIndex { ($0.timetag, $0.order) > (bundle.timetag, bundle.order) } ?? heldQueue.endIndex
+        heldQueue.insert(bundle, at: at)
+        armHeldTimer()
+    }
+
+    /// The timer for the first held bundle in order. Bundles run strictly in (timetag, arrival) order: a bundle due
+    /// earlier than one before it (equal timetags give dues a few microseconds apart either way, as the wall clock is
+    /// read per bundle; a nested bundle's due is capped by its packet's horizon) waits for it.
+    private func armHeldTimer() {
+        guard let next = heldQueue.first?.due else { return }
+        if heldTimer == nil {
+            let timer = DispatchSource.makeTimerSource(queue: store.queue)
+            timer.setEventHandler { [weak self] in self?.runHeld() }
+            timer.resume()
+            heldTimer = timer
+        }
+        heldTimer?.schedule(deadline: next, leeway: .never)
+    }
+
+    /// Runs the held bundles from the first in order while they are due; none once `stop()` has set its flag (one
+    /// already running on the DMX queue then finishes).
+    private func runHeld() {
+        let now = DispatchTime.now()
+        let count = heldQueue.prefix { $0.due <= now }.count
+        let due = Array(heldQueue.prefix(count))
+        heldQueue.removeFirst(count)
+        if !stopped.load(ordering: .relaxed) {
+            for held in due { for element in held.bundle.elements { dispatch(element, from: held.source, latest: held.latest) } }
+        }
+        armHeldTimer()
+    }
+
+    private func delayed(by delay: Double) {
+        delayedLong += 1
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard lastDelayWarning == 0 || now - lastDelayWarning > 60_000_000_000 else { return }
+        lastDelayWarning = now
+        logger.warning(
+            "OSC bundle delayed by its timetag: the sender's clock may run ahead", metadata: [
+                "delay": "\(String(format: "%.3f", delay)) s", "total": "\(delayedLong)",
+            ])
+    }
+
+    private func runEarly(ahead: Double) {
+        ranEarly += 1
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard lastEarlyWarning == 0 || now - lastEarlyWarning > 60_000_000_000 else { return }
+        lastEarlyWarning = now
+        logger.warning(
+            "OSC bundle timetag ignored: run at once", metadata: [
+                "ahead": "\(String(format: "%.3f", ahead)) s", "horizon": "\(horizon) s", "waiting": "\(held)", "limit": "\(heldLimit)", "total": "\(ranEarly)",
+            ])
     }
 }
 
@@ -532,7 +706,8 @@ final class UDPFlows: @unchecked Sendable {
 
     private func isPinned(_ flow: Flow) -> Bool { flow.pinned || flow.key.map(pinnedKeys.contains) == true }
 
-    private func sweep() {
+    /// Every `idle / 4` on the timer; tests run it themselves after setting the flows' times back (B378).
+    func sweep() {
         let now = DispatchTime.now().uptimeNanoseconds
         var swept = false
         for flow in flows where !isPinned(flow) && now - flow.lastSeen > idle { swept = cancel(flow) || swept }

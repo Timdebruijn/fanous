@@ -13,7 +13,9 @@ import Testing
 /// B268: the UDP receivers keep one `NWConnection`, and one descriptor, per source address and port. Silent flows are
 /// cancelled and their number is capped, so senders that come and go cannot use up the process's open-file limit.
 /// Descriptors are counted from the kernel: the sockets of this process bound to the receiver's port (its listener's
-/// and one per live flow), which other tests running at the same time do not touch.
+/// and one per live flow), which other tests running at the same time do not touch. The idle time passes without
+/// waiting for it (B378): a test sets the flows' last datagram back and runs the sweep, as the timer would after that
+/// time; `theSweepTimerRunsOnItsOwn` covers the timer itself.
 @Suite(.serialized) struct UDPFlowTests {
     final class Seen: Sendable { let list = Mutex<[Double]>([]) }
 
@@ -33,12 +35,11 @@ import Testing
 
     /// An OSC receiver on a kernel-picked port that records every `cue/goto` in arrival order, with the flow rules
     /// given; returns it with its store, its port and the listener's own socket count.
-    static func osc(idle: Double = UDPFlows.idle, floor: Double = UDPFlows.floor, cap: Int = UDPFlows.cap) async throws -> (OSCReceiver, DMXStore, UInt16, Int, Seen) {
+    static func osc(floor: Double = UDPFlows.floor, cap: Int = UDPFlows.cap) async throws -> (OSCReceiver, DMXStore, UInt16, Int, Seen) {
         let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
         let seen = Seen()
         store.onCommand = { if case .cueGoto(let n) = $0 { seen.list.withLock { $0.append(n) } } }
         let receiver = OSCReceiver(store: store, logger: testLogger, port: 0)
-        receiver.flows.idle = UInt64(idle * 1e9)
         receiver.flows.floor = UInt64(floor * 1e9)
         receiver.flows.cap = cap
         try receiver.start()
@@ -54,14 +55,31 @@ import Testing
 
     static func goto(_ n: Int) -> [UInt8] { OSCMessage("/fanous/cue/goto", [.float32(Float(n))]).encoded() }
 
+    /// Every flow's last datagram `nanoseconds` earlier (never before boot). On the flows' queue.
+    static func setBack(_ flows: UDPFlows, by nanoseconds: UInt64) {
+        for flow in flows.flows { flow.lastSeen = flow.lastSeen > nanoseconds ? flow.lastSeen - nanoseconds : 0 }
+    }
+
+    /// The idle time passes for every flow and the sweep runs, as its timer would then.
+    static func idleTimePasses(_ flows: UDPFlows, on queue: DispatchQueue) {
+        queue.sync {
+            setBack(flows, by: flows.idle + 1)
+            flows.sweep()
+        }
+    }
+
     /// 200 senders that each send one datagram from a port of their own (an OSC app that rebinds its socket): no flow
     /// and no descriptor of theirs is left once they have been silent for the idle time.
     @Test func silentOSCFlowsAreReleased() async throws {
-        let (receiver, _, port, listener, seen) = try await Self.osc(idle: 3)
+        let (receiver, store, port, listener, seen) = try await Self.osc()
         defer { receiver.stop() }
         for n in 1...200 { sendUDP(Self.goto(n), to: port) }
         #expect(await waitUntil { seen.list.withLock { Set($0).isSuperset(of: (1...200).map(Double.init)) } })
-        #expect(await waitUntil { Self.sockets(on: port) == listener }, "\(Self.sockets(on: port) - listener) flow sockets left")
+        #expect(
+            await waitUntil {
+                Self.idleTimePasses(receiver.flows, on: store.queue)
+                return Self.sockets(on: port) == listener
+            }, "\(Self.sockets(on: port) - listener) flow sockets left")
     }
 
     /// A burst of 300 new source ports against a cap of 16 loses nothing: every sender has just delivered (inside the
@@ -133,13 +151,17 @@ import Testing
     }
 
     /// A console on one socket keeps its flow while others are swept around it: it sends one datagram, 50 senders send
-    /// one each and fall silent, then the console sends 299 more 10 ms apart. With a flow idle after 2 s (a sweep every
-    /// 0.5 s) the 50 are swept in the middle of the stream; every datagram of the console arrives in the order sent, on
-    /// the flow it had at the start.
+    /// one each and fall silent, then the console sends 299 more. Time passes in two steps, all but a second of the idle
+    /// time after its 100th datagram and two seconds after its 199th has been read, with a sweep: the 50 are swept in
+    /// the middle of the stream, the console, heard from in between, is not; every datagram of the console arrives in
+    /// the order sent, on the flow it had at the start.
     @Test func aSenderThatKeepsSendingKeepsItsFlow() async throws {
-        let (receiver, store, port, listener, seen) = try await Self.osc(idle: 2)
+        let (receiver, store, port, listener, seen) = try await Self.osc()
         defer { receiver.stop() }
-        #expect(await waitUntil { Self.sockets(on: port) == listener })  // the probe's flows are gone
+        #expect(await waitUntil {  // the probe's flows are gone
+            Self.idleTimePasses(receiver.flows, on: store.queue)
+            return Self.sockets(on: port) == listener
+        })
         seen.list.withLock { $0 = [] }
         let console = socket(AF_INET, SOCK_DGRAM, 0)
         defer { close(console) }
@@ -148,18 +170,28 @@ import Testing
             _ = withSockaddr(port: port, host: "127.0.0.1") { sendto(console, bytes, bytes.count, 0, $0, $1) }
         }
         send(1)
-        #expect(await waitUntil { seen.list.withLock { $0.count } == 1 })
+        #expect(await waitUntil { seen.list.withLock { $0.contains(1) } })
         let consolePort = try #require(UDPSend.localPort(console))
         let flow = try #require(store.queue.sync {
             receiver.flows.flows.first { if case .hostPort(_, let p) = $0.connection.endpoint { p.rawValue == consolePort } else { false } }
         })
         for n in 1...50 { sendUDP(Self.goto(10_000 + n), to: port) }  // the silent ones
+        #expect(await waitUntil { seen.list.withLock { $0.count { $0 > 10_000 } } == 50 })  // their flows are in the table
+        let second: UInt64 = 1_000_000_000
         for n in 2...300 {
             send(n)
-            try await Task.sleep(for: .milliseconds(10))
+            if n == 100 { store.queue.sync { Self.setBack(receiver.flows, by: receiver.flows.idle - second) } }
+            if n == 200 {
+                #expect(await waitUntil { seen.list.withLock { $0.contains(199) } })  // heard from since the first step
+                store.queue.sync {
+                    Self.setBack(receiver.flows, by: 2 * second)
+                    receiver.flows.sweep()
+                }
+            }
         }
         #expect(await waitUntil { seen.list.withLock { $0.contains(300) } })
-        #expect(seen.list.withLock { $0.filter { $0 < 10_000 } } == (1...300).map(Double.init))
+        // the console's alone: a goto 0 of the start probe (sent every 50 ms until one arrived) may still come in
+        #expect(seen.list.withLock { $0.filter { (1..<10_000).contains($0) } } == (1...300).map(Double.init))
         #expect(await waitUntil { Self.sockets(on: port) - listener == 1 }, "\(Self.sockets(on: port) - listener) flow sockets left")
         #expect(store.queue.sync { receiver.flows.flows.count == 1 && receiver.flows.flows[0] === flow }, "the console's flow was replaced")
     }
@@ -175,11 +207,11 @@ import Testing
     }
 
     /// Art-Net has the same flows: 100 senders of one ArtDmx frame each from ports of their own leave no flow once the
-    /// idle time has passed (only the end state is asserted: a slow machine may sweep some before a count sees them). (Not ArtPoll: the reply to a socket that is closed already ends the flow with a receive error.)
+    /// idle time has passed (only the end state is asserted: flows that come after a sweep go at the next). (Not
+    /// ArtPoll: the reply to a socket that is closed already ends the flow with a receive error.)
     @Test func silentArtNetFlowsAreReleased() async throws {
         let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
         let receiver = ArtNetReceiver(store: store, logger: testLogger, nodeName: "test", port: 0)
-        receiver.flows.idle = 3_000_000_000
         try receiver.start()
         defer { receiver.stop() }
         let port = try await listeningPort { receiver.boundPort }
@@ -187,7 +219,21 @@ import Testing
         #expect(await waitUntil { sendUDP([ArtPoll().encoded()], to: port, reply: 0.1).replied })
         for _ in 1...100 { sendUDP(UniverseSettingsEngineTests.artnet(255), to: port) }
         #expect(await waitUntil { store.queue.sync { receiver.flows.flows.count } >= 1 })
-        #expect(await waitUntil { Self.sockets(on: port) == listener }, "\(Self.sockets(on: port) - listener) flow sockets left")
+        #expect(
+            await waitUntil {
+                Self.idleTimePasses(receiver.flows, on: store.queue)
+                return Self.sockets(on: port) == listener
+            }, "\(Self.sockets(on: port) - listener) flow sockets left")
+    }
+
+    /// The sweep's own timer, in real time with a short idle time: a flow silent for longer is cancelled without a call.
+    @Test func theSweepTimerRunsOnItsOwn() async throws {
+        let queue = DispatchQueue(label: "test.flows")
+        let flows = UDPFlows(queue: queue, logger: testLogger, name: "test")
+        flows.idle = 100_000_000  // a sweep every 25 ms
+        defer { flows.stop() }
+        _ = queue.sync { Self.flow(1, in: flows) }  // the first flow starts the timer
+        #expect(await waitUntil { queue.sync { flows.flows.isEmpty } })
     }
 
     /// The Art-Net receiver keeps to its cap: 100 senders against a cap of 16 with no floor settle at 16 flows.
@@ -218,7 +264,7 @@ import Testing
         defer { client.close() }
         let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
         let (receiver, feedback, port) = try await OSCFeedbackServerTests.start(
-            store: store, fixed: OSCFeedbackTarget(host: "127.0.0.1", port: client.port), flowIdle: 0.2
+            store: store, fixed: OSCFeedbackTarget(host: "127.0.0.1", port: client.port)
         ) {
             box.state.withLock { $0 }
         }
@@ -230,8 +276,12 @@ import Testing
         client.send(OSCMessage("/fanous/show/mode/get"), to: port)  // from now on its own flow carries its feedback
         #expect(client.messages(for: 0.3) == [OSCMessage("/fanous/show/mode", [.int32(0)])])
         // the probe's flows go; the target's stays
-        #expect(await waitUntil { store.queue.sync { receiver.flows.flows.count } == 1 })
-        try await Task.sleep(for: .milliseconds(500))  // silent for more than two idle times, about ten sweeps
+        #expect(await waitUntil {
+            Self.idleTimePasses(receiver.flows, on: store.queue)
+            return store.queue.sync { receiver.flows.flows.count } == 1
+        })
+        Self.idleTimePasses(receiver.flows, on: store.queue)  // silent for more than two idle times
+        Self.idleTimePasses(receiver.flows, on: store.queue)
         #expect(store.queue.sync { receiver.flows.flows.count } == 1)
         box.state.withLock { $0["/fanous/show/mode"] = [.int32(1)] }
         #expect(client.messages(for: 0.3) == [OSCMessage("/fanous/show/mode", [.int32(1)])])
@@ -245,8 +295,7 @@ import Testing
         let box = OSCFeedbackServerTests.StateBox()
         box.state.withLock { $0 = ["/fanous/cue/current": [.float32(1)]] }
         let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
-        // idle 3 s: longer than subscribe plus ack take (about 0.6 s) and than the pin's way to the DMX queue
-        let (receiver, feedback, port) = try await OSCFeedbackServerTests.start(store: store, flowIdle: 3) { box.state.withLock { $0 } }
+        let (receiver, feedback, port) = try await OSCFeedbackServerTests.start(store: store) { box.state.withLock { $0 } }
         defer {
             receiver.stop()
             feedback.stop()
@@ -268,21 +317,24 @@ import Testing
         }
         q.send(OSCMessage("/fanous/ping"), to: port)  // the host renews from Q
         #expect(q.messages(for: 0.3) == [OSCMessage("/fanous/pong")])
-        try await Task.sleep(for: .seconds(7))  // P silent for more than two idle times, about ten sweeps
+        Self.idleTimePasses(receiver.flows, on: store.queue)  // P silent for more than two idle times
+        Self.idleTimePasses(receiver.flows, on: store.queue)
         #expect(flowOf(p))
         box.state.withLock { $0["/fanous/cue/current"] = [.float32(2)] }
         #expect(p.messages(for: 0.3) == [OSCMessage("/fanous/cue/current", [.float32(2)])])
 
         q.send(OSCMessage("/fanous/unsubscribe", [.string("127.0.0.1"), .int32(Int32(p.port))]), to: port)
         #expect(await waitUntil { store.queue.sync { receiver.flows.pinnedKeys.isEmpty } })
-        #expect(await waitUntil { !flowOf(p) }, "the flow stayed after the subscription went")
+        Self.idleTimePasses(receiver.flows, on: store.queue)
+        #expect(!flowOf(p), "the flow stayed after the subscription went")
     }
 
     /// Pins are bounded by the subscription table: 20 controllers ask, 16 (`OSCSubscriptions.limit`) are confirmed and
-    /// pinned, the rest are refused and pin nothing.
+    /// pinned, the rest are refused and pin nothing. The per-host rate limit is raised: 36 requests from one host would
+    /// otherwise have to be paced over seconds.
     @Test func pinsStayWithinTheSubscriptionLimit() async throws {
         let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
-        let (receiver, feedback, port) = try await OSCFeedbackServerTests.start(store: store) { [:] }
+        let (receiver, feedback, port) = try await OSCFeedbackServerTests.start(store: store, hostLimit: (rate: 1000, burst: 1000)) { [:] }
         defer {
             receiver.stop()
             feedback.stop()
@@ -290,13 +342,10 @@ import Testing
         let clients = try (0..<20).map { _ in try OSCFeedbackServerTests.Client() }
         defer { for c in clients { c.close() } }
         for c in clients {
-            // 10 requests a second per host at most (OSCRateLimiter): two per controller, paced
             c.send(OSCMessage("/fanous/subscribe", [.string("127.0.0.1"), .int32(Int32(c.port)), .string("/fanous/cue")]), to: port)
-            if let reply = c.messages(for: 0.05, first: 1).first, reply.address == "/fanous/subscribe/confirm", case .string(let cookie)? = reply.arguments.first {
-                try await Task.sleep(for: .milliseconds(120))
+            if let reply = c.messages(for: 0, first: 1).first, reply.address == "/fanous/subscribe/confirm", case .string(let cookie)? = reply.arguments.first {
                 c.send(OSCMessage("/fanous/subscribe/ack", [.string(cookie)]), to: port)
             }
-            try await Task.sleep(for: .milliseconds(120))
         }
         #expect(await waitUntil { store.queue.sync { receiver.flows.pinnedKeys.count } == OSCSubscriptions.limit })
         #expect(store.queue.sync { receiver.flows.pinnedKeys.count } == OSCSubscriptions.limit)

@@ -93,13 +93,24 @@ describe('universe naming and lists', () => {
     expect(universeLimit({ ...base, limits })).toEqual({
       text: 'sACN source refused',
       short: 'refused',
-      title: 'At most 16 sources per universe; since the engine started: 4985 packets of new sACN sources refused, the last one 3 s ago; 1 sACN source replaced by a higher priority, the last one 20 s ago',
+      title: 'sACN: 16 sources per universe; Art-Net: one sender in control and one standby. Since the engine started: 4985 packets of new sACN sources refused, the last one 3 s ago; 1 sACN source replaced by a higher priority, the last one 20 s ago',
     });
     // each kind by its own time: refusals an hour ago, a replacement now, reads "replaced"
     expect(universeLimit({ ...base, limits: { ...limits, sourcesRefused: { count: 4985, ageSeconds: 3600 } } })).toMatchObject({ text: 'sACN source replaced', short: 'replaced' });
-    expect(universeLimit({ ...base, limits: { sendersReplaced: { count: 2, ageSeconds: 0 } } })).toEqual({
-      text: 'over 16 Art-Net senders', short: '17+ senders', title: 'At most 16 sources per universe; since the engine started: 2 Art-Net senders replaced, the last one 0 s ago',
+    expect(universeLimit({ ...base, conflict: true, limits: { sendersIgnored: { count: 88, ageSeconds: 0 } } })).toEqual({
+      text: 'packets of a third Art-Net sender ignored', short: '3rd sender',
+      title: 'sACN: 16 sources per universe; Art-Net: one sender in control and one standby. Since the engine started: 88 packets of a third Art-Net sender ignored, the last one 0 s ago',
     });
+    // two Art-Net senders (B306): for as long as both send, named from the source text, with what to do
+    const two = { ...base, id: 'artnet:0.0.0', source: '10.0.0.1 (10.0.0.2 standby)', conflict: true };
+    expect(universeLimit(two)).toEqual({
+      text: 'two Art-Net senders: 10.0.0.1 in control, 10.0.0.2 standby', short: '2 senders',
+      title: 'Art-Net has no priority: stop one console, send AcCancelMerge from the one that should be in control, or use sACN with priorities',
+    });
+    expect(universeLimit({ ...two, source: 'odd' })?.text).toBe('two Art-Net senders: one in control, one standby');
+    expect(universeLimit({ ...two, conflict: false })).toBeNull();
+    // an old third-sender count does not hide the two senders that still send
+    expect(universeLimit({ ...two, limits: { sendersIgnored: { count: 9, ageSeconds: 300 } } })?.short).toBe('2 senders');
     expect(universeLimit({ ...base, limits: { sourcesRefused: { count: 1, ageSeconds: 61 } } })).toBeNull();
     expect(universeLimit(base)).toBeNull();
     // receiving, but a console was refused: yellow with the refusal; a lost universe stays red

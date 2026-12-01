@@ -194,6 +194,79 @@ struct ShowControlTests {
         #expect(await waitUntil { abs(layer().intensity - intensity(released)) < 0.001 }, "\(policy): \(layer().intensity)")
     }
 
+    /// B446: a fade starts from what the layer shows, not from the cue's own last value. Cue 1 at 100 %, a console (ltp)
+    /// or a UI fader (htp, internal) takes intensity to 50 %, cue 2 fades it to 0 over 3 s: the first fade step is the 50 %
+    /// that showed and the fade only goes down from there. Before, the layer jumped to 100 % and faded from there.
+    @Test(arguments: [SourcePolicy.ltp, .htp, .internal])
+    func aFadeStartsFromWhatTheLayerShows(policy: SourcePolicy) async throws {
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        store.setPolicy(policy)
+        let runner = CueRunner(dmx: store)
+        defer { runner.stop() }
+        let intensity = { @Sendable in store.snapshots.withLatest { $0.layers[0].intensity } }
+        let faderRaw: UInt16 = 32768, fader = Float(32768) / 65535
+        func value(_ raw: UInt16) -> CueValue { CueValue(fixture: .layer(1), parameter: .layer(.intensity), raw: raw) }
+        runner.replace(list: CueList(cues: [Cue(number: 1, fadeTime: 0, values: [value(65535)]), Cue(number: 2, fadeTime: 3, values: [value(0)])]))
+        runner.go()
+        #expect(await waitUntil { intensity() == 1 })
+        if policy == .ltp {
+            var data = [UInt8](repeating: 0, count: 512)
+            (data[0], data[1]) = (UInt8(faderRaw >> 8), UInt8(faderRaw & 0xFF))
+            try await offPool { store.queue.sync { store.receive(artnet: ArtDmx(portAddress: 0, data: data), from: "desk", at: DMXStore.now) } }
+        } else {
+            store.setUI(.layer(1), .layer(.intensity), raw: faderRaw)
+        }
+        #expect(await waitUntil { abs(intensity() - fader) < 0.001 })
+        // sampled on a thread of its own, as the fade timing test: every value the layer shows in the fade's first 0.5 s
+        let seen = try await offPool {
+            var seen: [Float] = []
+            let t0 = ContinuousClock.now
+            runner.go()
+            while ContinuousClock.now - t0 < .milliseconds(500) {
+                let now = intensity()
+                if now != seen.last { seen.append(now) }
+                usleep(1000)
+            }
+            return seen
+        }
+        let after = seen.drop { abs($0 - fader) < 0.001 }  // what showed until the first step
+        #expect(after.first.map { $0 < fader && $0 > fader - 0.05 } == true, "\(policy): the first step is not just below 50 %: \(seen.prefix(4))")
+        #expect(seen.allSatisfy { $0 <= fader + 0.001 }, "\(policy): the fade jumped above what showed: max \(seen.max() ?? 0)")
+        #expect(zip(seen, seen.dropFirst()).allSatisfy { $1 <= $0 }, "\(policy): not going down from what showed")
+    }
+
+    /// The pause of `underHTPAFadeDoesNotStartFromAConsoleAboveTheCue` before its check; 5 s must not change its result.
+    static let beforeTheFadeCheck: Duration = .zero
+
+    /// B446 under htp: a console above the cue is no level of the cue list's. Cue 1 at 0 %, the console at 80 %, cue 2
+    /// fades to 20 % over 30 s from the cue's 0 %, not from the console's 80 %: when the console is pulled down right after
+    /// the GO, the layer shows the cue's low fade, not a level near 80 % that the cue list never had.
+    @Test func underHTPAFadeDoesNotStartFromAConsoleAboveTheCue() async throws {
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        store.setPolicy(.htp)
+        let runner = CueRunner(dmx: store)
+        defer { runner.stop() }
+        let intensity = { @Sendable in store.snapshots.withLatest { $0.layers[0].intensity } }
+        func value(_ raw: UInt16) -> CueValue { CueValue(fixture: .layer(1), parameter: .layer(.intensity), raw: raw) }
+        func console(_ raw: UInt16) async throws {
+            var data = [UInt8](repeating: 0, count: 512)
+            (data[0], data[1]) = (UInt8(raw >> 8), UInt8(raw & 0xFF))
+            try await offPool { store.queue.sync { store.receive(artnet: ArtDmx(portAddress: 0, data: data), from: "desk", at: DMXStore.now) } }
+        }
+        runner.replace(list: CueList(cues: [Cue(number: 1, fadeTime: 0, values: [value(0)]), Cue(number: 2, fadeTime: 30, values: [value(13107)])]))
+        runner.go()
+        try await console(52428)  // 80 %
+        #expect(await waitUntil { abs(intensity() - 0.8) < 0.001 })
+        runner.go()
+        try await Task.sleep(for: .milliseconds(100))
+        try await console(0)
+        try await Task.sleep(for: Self.beforeTheFadeCheck)
+        // The cue's own fade stays below 19 % for 28 s; a fade from the console's 80 % stays above 20 % all the way. With
+        // the 3 s fade this test had, its two sleeps ran past the fade's end on a loaded Mac (the test took 10 s) and the
+        // check read the end value, exactly 20 %, which is not below 20 %
+        #expect(await waitUntil { intensity() < 0.19 }, "the fade started from the console's level: \(intensity())")
+    }
+
     /// B288: Release of a UI value that replaced a held cue value gives the parameter back to the cue, under internal
     /// with the cue's value. Without it the slot stayed empty and the layer went to its default (intensity 0: black).
     @Test func releasingAUIValueGivesTheParameterBackToTheCue() async throws {
@@ -321,6 +394,74 @@ struct ShowControlTests {
         #expect(PeakWindow.level(bits: half, at: 1000, now: 1400, ticksPerSecond: 1000) == -6)
         #expect(PeakWindow.level(bits: half, at: 1000, now: 1501, ticksPerSecond: 1000) == nil)
         #expect(LTCInput(clock: TimecodeClock(), logger: testLogger).level == nil)
+    }
+
+    /// B308: the LTC input's real-time callback (`LTCInput.receive`, what the sink node calls per buffer) allocates
+    /// nothing in steady state, with a cue runner on the clock as the engine wires it. Generated LTC at 48 kHz in
+    /// 512-sample buffers, 2 s of warm-up, then 4 s (100 frames) counted on the calling thread; the decoded time still
+    /// reaches the clock, every frame of it. Before: 775 in release (an `Array` of each buffer, 2 per frame in the
+    /// decoder, 2 per frame for the hop to the cue runner). Runs in scripts/check-mallocs.sh (name prefix); the count is asserted in release only.
+    @Test(.mallocCounter)
+    func mallocCounterLTCCallbackAllocatesNothing() async throws {
+        try requireMallocCounter()
+        let sampleRate = 48_000.0
+        let clock = TimecodeClock()
+        let runner = CueRunner(dmx: DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger))
+        defer { runner.stop() }
+        clock.onFrame = { timecode, _, running in runner.timecode(timecode, running: running) }
+        let input = LTCInput(clock: clock, logger: testLogger)
+        input.prepare(sampleRate: sampleRate)
+        let frames = (0..<150).map { Timecode(frameCount: 90_000 + $0, rate: .fps25) }
+        let samples = LTCEncoder.samples(frames: frames, sampleRate: sampleRate)
+        let ticksPerSample = PacedThread.ticksPerSecond / sampleRate
+        func feed(from start: Int, to end: Int) {
+            samples.withUnsafeBufferPointer { all in
+                var index = start
+                while index < end {
+                    let buffer = UnsafeBufferPointer(rebasing: all[index..<min(end, index + 512)])
+                    input.receive(buffer, hostTime: UInt64(Double(index) * ticksPerSample))
+                    // paced as the device paces it (the ring holds half a second); bounded, so a stalled queue fails the frame
+                    // count below instead of hanging the suite
+                    let deadline = ContinuousClock.now + .seconds(5)
+                    while input.undelivered > 0, ContinuousClock.now < deadline {}
+                    index += 512
+                }
+            }
+        }
+        let warmUp = 96_000 / 512 * 512
+        feed(from: 0, to: warmUp)
+        let allocations = MallocCounter.count { feed(from: warmUp, to: samples.count / 512 * 512) }
+        print("LTC callback, 4 s of 25 fps LTC in 512-sample buffers: \(allocations) allocations on the audio thread")
+        if MaskTests.release { #expect(allocations == 0, "\(allocations) allocations") }
+        #expect(await waitUntil { clock.framesSeen.load(ordering: .relaxed) >= 145 }, "\(clock.framesSeen.load(ordering: .relaxed)) frames reached the clock")
+        let end = Double(samples.count / 512 * 512) / sampleRate
+        #expect(input.framesDropped.load(ordering: .relaxed) == 0)
+        #expect(clock.current(at: end).state == .locked && abs(Double(clock.current(at: end).frameCount) - (90_000 + end * 25)) <= 1)
+    }
+
+    /// B308 review: while the delivery queue is held, the ring keeps the first 16 frames and the rest are dropped and
+    /// counted (the delivery queue logs the count when it runs again); every decoded frame is one or the other.
+    @Test func ltcFramesThatFindTheRingFullAreCounted() async {
+        let sampleRate = 48_000.0
+        let clock = TimecodeClock()
+        let input = LTCInput(clock: clock, logger: testLogger)
+        input.prepare(sampleRate: sampleRate)
+        let samples = LTCEncoder.samples(frames: (0..<100).map { Timecode(frameCount: 90_000 + $0, rate: .fps25) }, sampleRate: sampleRate)
+        let held = DispatchSemaphore(value: 0)
+        input.deliveryQueue.async { held.wait() }
+        samples.withUnsafeBufferPointer { all in
+            var index = 0
+            while index + 512 <= all.count {
+                input.receive(UnsafeBufferPointer(rebasing: all[index..<index + 512]), hostTime: 0)
+                index += 512
+            }
+        }
+        held.signal()
+        // `framesSeen`, not `undelivered`: the delivery queue moves its index before the clock counts the frame
+        #expect(await waitUntil { clock.framesSeen.load(ordering: .relaxed) >= LTCInput.decodedCapacity })
+        input.deliveryQueue.sync {}
+        let seen = clock.framesSeen.load(ordering: .relaxed), dropped = input.framesDropped.load(ordering: .relaxed)
+        #expect(seen == LTCInput.decodedCapacity && dropped > 70 && seen + dropped >= 95, "\(seen) delivered, \(dropped) dropped")
     }
 
     /// Acceptance: the chase against a generated LTC file (the decoder → clock path of `LTCInput`) is on the frame being
@@ -1544,7 +1685,7 @@ struct ShowControlTests {
         context.libraryRoot = NSHomeDirectory()
         let items = Readiness.check(context, acknowledged: ["dmx"])
         let ids = items.map(\.id)
-        #expect(ids == ["project", "power", "thermal", "disk", "memory", "dmx", "interfaces", "artnetport", "sacnport", "oscport", "outputs", "modes", "syncmaster", "syncpackets", "camera", "screen", "microphone", "decoders", "maskimages", "library", "spotlight", "updates", "timemachine", "focus", "displaysleep", "hardware"])
+        #expect(ids == ["project", "power", "thermal", "disk", "memory", "dmx", "interfaces", "artnetport", "sacnport", "oscport", "outputs", "modes", "syncmaster", "syncpackets", "camera", "screen", "microphone", "audiodevice", "decoders", "maskimages", "library", "spotlight", "updates", "timemachine", "focus", "displaysleep", "hardware"])
         let dmx = items.first { $0.id == "dmx" }!
         #expect(dmx.state == .fail && dmx.acknowledged && !dmx.blocks)
         let outputs = items.first { $0.id == "outputs" }!

@@ -230,26 +230,37 @@ export interface Health {
 export const LIMIT_WINDOW = 60;
 
 /**
- * B347: what the 16-source limit did on the universe in the last `LIMIT_WINDOW` seconds, the first kind of these that
- * happened in it: `text` "sACN source refused" (a 17th source at a priority not above the weakest of 16), "sACN source
- * replaced" (a higher one took the weakest one's place) or "over 16 Art-Net senders"; `short` the same for the status
- * bar's pill ("refused", "replaced", "17+ senders", about as wide as "silent"); `title` the counts since the engine
- * started. Null when no kind happened in the window.
+ * B347: what the source limits did on the universe, the first of these: in the last `LIMIT_WINDOW` seconds an sACN
+ * source refused (a 17th at a priority not above the weakest of 16), an sACN source replaced (a higher one took the
+ * weakest one's place), or packets of a third Art-Net sender ignored (next to the one in control and the standby); else,
+ * for as long as both send, two Art-Net senders (`conflict`, B306). `text` for the Universes panel, `short` for the
+ * status bar's pill (about as wide as "silent", so the bar keeps its height), `title` the counts since the engine
+ * started or what to do. Null when none applies.
  */
 export function universeLimit(info: UniverseInfo | undefined): { text: string; short: string; title: string } | null {
   const l = info?.limits;
   const recent = (c: { ageSeconds: number } | undefined) => !!c && c.ageSeconds <= LIMIT_WINDOW;
-  const kind = recent(l?.sourcesRefused) ? 0 : recent(l?.sourcesReplaced) ? 1 : recent(l?.sendersReplaced) ? 2 : -1;
-  if (!l || kind < 0) return null;
+  const kind = recent(l?.sourcesRefused) ? 0 : recent(l?.sourcesReplaced) ? 1 : recent(l?.sendersIgnored) ? 2 : -1;
+  if (!l || kind < 0) {
+    if (!info?.conflict) return null;
+    // the source text names them: "10.0.0.1 (10.0.0.2 standby)"
+    const names = /^(.+?) \((.+?) standby\)/.exec(info.source);
+    return {
+      text: names ? `two Art-Net senders: ${names[1]} in control, ${names[2]} standby` : 'two Art-Net senders: one in control, one standby',
+      short: '2 senders',
+      title: 'Art-Net has no priority: stop one console, send AcCancelMerge from the one that should be in control, or use sACN with priorities',
+    };
+  }
+  const ago = (c: { ageSeconds: number }) => `the last one ${Math.round(c.ageSeconds)} s ago`;
   const counts = [
-    l.sourcesRefused && `${plural(l.sourcesRefused.count, 'packet')} of new sACN sources refused, the last one ${Math.round(l.sourcesRefused.ageSeconds)} s ago`,
-    l.sourcesReplaced && `${plural(l.sourcesReplaced.count, 'sACN source')} replaced by a higher priority, the last one ${Math.round(l.sourcesReplaced.ageSeconds)} s ago`,
-    l.sendersReplaced && `${plural(l.sendersReplaced.count, 'Art-Net sender')} replaced, the last one ${Math.round(l.sendersReplaced.ageSeconds)} s ago`,
+    l.sourcesRefused && `${plural(l.sourcesRefused.count, 'packet')} of new sACN sources refused, ${ago(l.sourcesRefused)}`,
+    l.sourcesReplaced && `${plural(l.sourcesReplaced.count, 'sACN source')} replaced by a higher priority, ${ago(l.sourcesReplaced)}`,
+    l.sendersIgnored && `${plural(l.sendersIgnored.count, 'packet')} of a third Art-Net sender ignored, ${ago(l.sendersIgnored)}`,
   ].filter(Boolean);
   return {
-    text: ['sACN source refused', 'sACN source replaced', 'over 16 Art-Net senders'][kind]!,
-    short: ['refused', 'replaced', '17+ senders'][kind]!,
-    title: `At most 16 sources per universe; since the engine started: ${counts.join('; ')}`,
+    text: ['sACN source refused', 'sACN source replaced', 'packets of a third Art-Net sender ignored'][kind]!,
+    short: ['refused', 'replaced', '3rd sender'][kind]!,
+    title: `sACN: 16 sources per universe; Art-Net: one sender in control and one standby. Since the engine started: ${counts.join('; ')}`,
   };
 }
 
@@ -746,7 +757,7 @@ export interface UniverseRow {
   /** the fixtures on it, "feeds A 0.0.0" (its pair), "heard, nothing patched" (a console sending to the wrong universe) or "not used" */
   text: string;
   tone: 'ok' | 'warn' | 'faint';
-  /** the pill as a word, without the live packet count: receiving, quiet, lost, never seen, or what a cap did (B347) */
+  /** the pill as a word, without the live packet count: receiving, quiet, lost, never seen, or what a source limit did (B347) */
   state: string;
 }
 

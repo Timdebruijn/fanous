@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ReadinessItemDoc } from './docs';
 import {
-  ageText, blockingNote, droppedTone, filterLines, formatClock, headerCaption, memoryText, metricTiles, outputTone, parseMetrics, parseOpenRoles, permissionRow,
+  ageText, blockingNote, droppedTone, filterLines, formatClock, headerCaption, memoryText, metricTiles, outputTone, parseMetrics, parseOpenRoles, permissionRow, staleCaption,
   plural, readinessBadge, readinessSummary, resumedDetail, resumedText, sparkline, stampText, thermalTone, typedNumber,
 } from './system';
 
@@ -98,7 +98,7 @@ describe('readiness', () => {
 
 describe('metrics', () => {
   const full = {
-    frames: 60, missed: 1, late: 2, textureMisses: 3, cpuMsP50: 1, cpuMsP99: 2.25, cpuMsMax: 3, gpuMsP50: 0.5, gpuMsP99: 4, gpuMsMax: 8,
+    frames: 60, missed: 1, late: 2, textureMisses: 3, staleFrames: 4, cpuMsP50: 1, cpuMsP99: 2.25, cpuMsMax: 3, gpuMsP50: 0.5, gpuMsP99: 4, gpuMsMax: 8,
     dmxToPhotonMsP50: 12, dmxToPhotonMsP99: 20.04, dmxSamples: 37, windowSeconds: 1, clients: 2, lagging: 1, showMode: true, uptimeSeconds: 99,
     audio: { callbacks: 100, underruns: 1, corrections: 4, maxDriftMs: 1.234 }, preview: { framesIn: 30, framesOut: 29, skipped: 1 },
   };
@@ -123,8 +123,25 @@ describe('metrics', () => {
     expect(tiles.cpu!.value).toBe('1.0 / 2.3 / 3.0');
     expect(tiles.dmx).toMatchObject({ value: '12.0 / 20.0 (37)', note: 'display scan-out not included' });
     expect(tiles.clients).toMatchObject({ value: '2', tone: 'yellow' });
+    expect(tiles.staleFrames).toMatchObject({ value: '4', caption: 'stale frames', tone: '' });
     expect(tiles.preview!.value).toBe('30 / 29 / 1');
     expect(tiles.audio).toMatchObject({ value: '1 / 4 / 1.2 ms', tone: 'yellow' });
+  });
+
+  // B384: one stale second is a retrigger or a seek (by design); two polls in a row with stale frames are a decoder behind
+  it('makes stale frames yellow only when the poll before had some too', () => {
+    const stale = (n: number) => metricTiles(parseMetrics({ ...full, staleFrames: n }), false, parseMetrics({ ...full, staleFrames: 2 })).find((t) => t.id === 'staleFrames')!;
+    expect(stale(3)).toMatchObject({ value: '3', tone: 'yellow' });
+    expect(stale(0).tone).toBe('');
+    const after = (n: number) => metricTiles(parseMetrics({ ...full, staleFrames: 3 }), false, parseMetrics({ ...full, staleFrames: n })).find((t) => t.id === 'staleFrames')!;
+    expect(after(0).tone).toBe('');
+  });
+
+  // B384: the status bar's live.metrics carries the second's stale count; older engines send none
+  it('adds the stale frames of the last second to the status bar caption', () => {
+    expect(staleCaption(3)).toBe(' · 3 stale');
+    expect(staleCaption(0)).toBe('');
+    expect(staleCaption(undefined)).toBe('');
   });
 
   it('normalises fps to the window and shows dashes without data or subsystems', () => {

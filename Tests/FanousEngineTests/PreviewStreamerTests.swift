@@ -24,7 +24,7 @@ struct PreviewStreamerTests {
         compositor.previewTap = { canvas, buffer, target, _ in streamer.tap(canvas: canvas, commandBuffer: buffer, target: target) }
         // the first preview frame starts making the encoder (B66) and skips H.264 while it is made
         for i in 0..<2 { compositor.tick(target: 0.5 + Double(i) / 60, drawable: nil) }
-        await waitUntil { streamer.hasEncoder }
+        await waitUntil(.seconds(60)) { streamer.hasEncoder }  // made on a utility-QoS queue: 9 s and more in a parallel suite run (the engine logs its ms)
         #expect(streamer.hasEncoder)
         // every second tick is a preview frame at 30 of 60 fps; at the engine's cadence, not a burst (B302: 2 in flight skip)
         for i in 0..<8 {
@@ -87,7 +87,7 @@ struct PreviewStreamerTests {
         #expect(streamer.jpegDropped.load(ordering: .relaxed) > 0, "the rig's connection has no socket: each send is refused")
         #expect(!streamer.hasEncoder)
         #expect(rig.attach("canvas", viewer, stream: 2))
-        await waitUntil { streamer.hasEncoder }
+        await waitUntil(.seconds(60)) { streamer.hasEncoder }  // made on a utility-QoS queue: 9 s and more in a parallel suite run (the engine logs its ms)
         #expect(streamer.hasEncoder, "the first H.264 subscriber makes the encoder")
         rig.hub.remove(connection: viewer, stream: 2)
         #expect(!streamer.hasEncoder, "released with the last H.264 subscriber")

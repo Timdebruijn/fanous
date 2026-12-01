@@ -18,9 +18,10 @@ OSC itself carries no login. Back to the [index](../README.md).
 | Off | With `--no-network` there is no OSC listener and no feedback |
 | Port in use, or the network gone | Logged ("OSC UDP failed; trying again"); the readiness item **OSC port 8000 available** warns, and the engine listens again by itself within 5 s of the port or the network coming free |
 | Packet size | UDP: no limit in Fanous; TCP: 64 KiB per SLIP packet, longer ones are dropped and logged |
-| Bundles | Supported, nested up to 8 deep. A timetag between 1 ms and 3600 s ahead delays the contents to that time; a timetag in the past, or further ahead, runs them at once |
+| Bundles | Supported, nested up to 8 deep. A timetag in the past, or "immediately", runs the contents at once. A timetag between 1 ms and 1 s ahead of the Mac's clock delays them to that time; more than 0.1 s also logs "OSC bundle delayed by its timetag" (at most once a minute: the sender's clock may run ahead). A timetag more than 1 s ahead runs them at once and logs "OSC bundle timetag ignored: run at once" (at most once a minute). At most 256 bundles wait at once; more run at once and log the same |
 | Argument types | `i f s S b h d t T F N I`; messages without a type tag string (OSC 1.0) are read too |
 | Matching | Addresses are matched literally; no wildcards or patterns |
+| While the engine starts | In about the first second after a start the engine listens but cannot run cue, show, timecode or project commands yet (MIDI cue actions neither); they are held, the log says "OSC/MIDI command held until the engine is ready" once, and they run once it can: GO and BACK as their net count, at most one press (GO twice is one GO, GO then BACK is nothing); of the others the last go-to, show lock, show mode, timecode enable and project load. A go-to drops the GO and BACK presses held before it (the presses after it count from there); a project load drops the cue commands held before it; cue commands held after it run once it has loaded. Parameter values apply at once |
 | Pacing | Leave about 50 ms between messages sent back to back from one socket ([known limitations](known-limitations.md#consoles-and-protocols)) |
 | Authentication | None. Parameter messages bypass the roles; the commands below run with a fixed role |
 | Errors | An unreadable packet, an unknown address, a wrong argument type or an unknown key is dropped without a reply or a log line; a refused command (show mode blocked, project load under the lock) is logged, not answered |
@@ -87,7 +88,14 @@ from; over TCP, on that connection. A port argument sends them to that
 port on the sender's host instead, but only once that host:port has a
 confirmed subscription. A subscriber that listens on the port it sends
 from (TouchOSC, or a TCP client naming its own port) is answered on that
-flow, from port 8000; any other port gets a UDP connection of its own.
+flow, from port 8000; any other port gets a UDP connection of its own,
+from a port macOS picks. After the OSC listener was made again (a network
+that went away), such a subscriber and the fixed target get feedback from
+a port macOS picks until they send something again, then from 8000 again.
+A fixed target given by a name in `settings.json` instead of an address is
+always answered on a connection of its own from a port macOS picks: it is not
+matched to the port it sends from (`localhost` is the exception, matched like
+`127.0.0.1`).
 Answers and changes are OSC bundles with the timetag "immediately", at
 most 1200 bytes each; a snapshot is at most 25 ms old.
 

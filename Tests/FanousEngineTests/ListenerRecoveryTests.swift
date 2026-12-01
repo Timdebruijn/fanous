@@ -182,8 +182,10 @@ import Testing
     }
 
     /// A subscribed controller across a failure of the OSC UDP listener after it was ready: the old listener's flows,
-    /// the subscriber's among them, are cancelled; the new listener takes datagrams on the same port, and once the
-    /// controller sends again its feedback comes from the OSC port, on its new flow.
+    /// the subscriber's among them, are cancelled; its feedback goes on from a port of its own before it sends anything
+    /// (B352: the connection took the OSC listener's port and waited with EADDRINUSE, 19 of 20 runs got nothing); the
+    /// new listener takes datagrams on the same port, and once the controller sends again its feedback comes from the
+    /// OSC port, on its new flow.
     @Test func aSubscriberGetsFeedbackAgainAfterARecreate() async throws {
         let picked = try holdUDP()  // a free port, picked by the kernel
         close(picked.fd)
@@ -212,7 +214,14 @@ import Testing
         let old = try #require(osc.udp.listener)
         store.queue.sync { osc.udp.stateChanged(.failed(.posix(.ENETDOWN)), of: old) }
         #expect(await waitUntil { store.queue.sync { osc.flows.flows.isEmpty } }, "flows of the failed listener left")
-        #expect(await waitUntil { osc.failure == nil && osc.udp.listener !== old && osc.boundUDPPort == port })
+        #expect(await waitUntil { osc.failure == nil && osc.udp.listener !== old && osc.boundUDPPort == port }, "\(osc.failure ?? "no failure")")
+        box.state.withLock { $0["/fanous/cue/current"] = [.float32(3)] }
+        // up to 10 s: a loaded Mac (the full parallel suite) took longer than 2 s once; a send before the new connection is
+        // ready is queued and sent at ready, not lost (30 of 30 runs under 8 busy processes: sent at `setup`, completed
+        // without error at `ready`), so only the time is widened. Anything else that arrives first fails it.
+        let silent = try await offPool { Self.receive(p, timeout: 10) }
+        #expect(silent?.0.map(OSCFeedbackServerTests.Client.flatten) == [OSCMessage("/fanous/cue/current", [.float32(3)])], "no feedback before the controller sent again")
+        #expect(silent.map { $0.1 != port } == true)
 
         let (pong, from) = try await offPool { () -> (OSCPacket?, UInt16) in
             for _ in 0..<50 {
@@ -233,6 +242,106 @@ import Testing
         }
         #expect(change.0.map(OSCFeedbackServerTests.Client.flatten) == [OSCMessage("/fanous/cue/current", [.float32(2)])])
         #expect(change.1 == port, "feedback came from \(change.1), not from the OSC port \(port)")
+    }
+
+    /// The fixed feedback target (`settings.json`) that sent once and then only listens: after the listener's flows went
+    /// with its failure, it gets the next change without sending anything (B352: the connection of our own took the OSC
+    /// listener's port and waited with EADDRINUSE).
+    @Test func theFixedTargetGetsFeedbackAfterARecreateWithoutSending() async throws {
+        let picked = try holdUDP()
+        close(picked.fd)
+        let port = picked.port
+        let box = OSCFeedbackServerTests.StateBox()
+        box.state.withLock { $0 = ["/fanous/show/mode": [.int32(0)]] }
+        let target = try OSCFeedbackServerTests.Client()
+        defer { target.close() }
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        let feedback = OSCFeedbackServer(
+            fixed: OSCFeedbackTarget(host: "127.0.0.1", port: target.port), logger: testLogger, fixtures: { [:] }, engine: { box.state.withLock { $0 } })
+        let osc = OSCReceiver(store: store, logger: testLogger, port: port, feedback: feedback)
+        osc.udp.backoff = Self.fast
+        try osc.start()
+        feedback.start()
+        defer {
+            osc.stop()
+            feedback.stop()
+        }
+        _ = try await listeningPort { osc.boundUDPPort }
+        #expect(try await offPool { target.messages(for: 0.3) } == [OSCMessage("/fanous/show/mode", [.int32(0)])])
+        target.send(OSCMessage("/fanous/ping"), to: port)  // its flow is now its reply path
+        #expect(try await offPool { target.messages(for: 0.3).map(\.address) } == ["/fanous/pong"])
+        #expect(await waitUntil { store.queue.sync { !osc.flows.flows.isEmpty } })
+
+        let old = try #require(osc.udp.listener)
+        store.queue.sync { osc.udp.stateChanged(.failed(.posix(.ENETDOWN)), of: old) }
+        #expect(await waitUntil { store.queue.sync { osc.flows.flows.isEmpty } })
+        box.state.withLock { $0["/fanous/show/mode"] = [.int32(1)] }
+        #expect(try await offPool { target.messages(for: 0.3) } == [OSCMessage("/fanous/show/mode", [.int32(1)])])
+    }
+
+    /// The fixed target named "localhost" (matched to its 127.0.0.1 flow by name), which also sends from its feedback
+    /// port: after a listener recreate it gets the next change. Its flow was stored under "localhost" and only the
+    /// 127.0.0.1 one was cleared, so that dead reply took every notification (0 of 3 runs, measured).
+    @Test func aFixedTargetNamedLocalhostGetsFeedbackAfterARecreate() async throws {
+        let fd = socket(AF_INET6, SOCK_DGRAM, 0)  // dual-stack: "localhost" may resolve to ::1 or 127.0.0.1
+        defer { close(fd) }
+        var off: Int32 = 0
+        setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, socklen_t(MemoryLayout<Int32>.size))
+        var any = sockaddr_in6()
+        any.sin6_family = sa_family_t(AF_INET6)
+        any.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        _ = withUnsafePointer(to: &any) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) } }
+        var bound = sockaddr_in6()
+        var length = socklen_t(MemoryLayout<sockaddr_in6>.size)
+        _ = withUnsafeMutablePointer(to: &bound) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) } }
+        let targetPort = UInt16(bigEndian: bound.sin6_port)
+        func send(_ message: OSCMessage, to port: UInt16) {
+            var to = sockaddr_in6()
+            to.sin6_family = sa_family_t(AF_INET6)
+            to.sin6_port = port.bigEndian
+            to.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+            _ = inet_pton(AF_INET6, "::ffff:127.0.0.1", &to.sin6_addr)
+            let bytes = message.encoded()
+            _ = withUnsafePointer(to: &to) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(fd, bytes, bytes.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) } }
+        }
+        func changes(within seconds: Double) -> [OSCMessage] {
+            setReceiveTimeout(fd, 0.1)
+            var out: [OSCMessage] = []
+            var buffer = [UInt8](repeating: 0, count: 2000)
+            let end = Date().addingTimeInterval(seconds)
+            while Date() < end {
+                let n = recv(fd, &buffer, buffer.count, 0)
+                if n > 0, let packet = try? OSCPacket.parse(Array(buffer[0..<n])) { out += OSCFeedbackServerTests.Client.flatten(packet).filter { $0.address != "/fanous/pong" } }
+            }
+            return out
+        }
+        let picked = try holdUDP()
+        close(picked.fd)
+        let port = picked.port
+        let box = OSCFeedbackServerTests.StateBox()
+        box.state.withLock { $0 = ["/fanous/show/mode": [.int32(0)]] }
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        let feedback = OSCFeedbackServer(
+            fixed: OSCFeedbackTarget(host: "localhost", port: targetPort), logger: testLogger, fixtures: { [:] }, engine: { box.state.withLock { $0 } })
+        let osc = OSCReceiver(store: store, logger: testLogger, port: port, feedback: feedback)
+        osc.udp.backoff = Self.fast
+        try osc.start()
+        feedback.start()
+        defer {
+            osc.stop()
+            feedback.stop()
+        }
+        _ = try await listeningPort { osc.boundUDPPort }
+        #expect(try await offPool { changes(within: 0.5) } == [OSCMessage("/fanous/show/mode", [.int32(0)])])
+        send(OSCMessage("/fanous/ping"), to: port)  // its flow becomes its reply path, stored under "localhost"
+        #expect(await waitUntil { store.queue.sync { !osc.flows.flows.isEmpty } })
+        try await Task.sleep(for: .milliseconds(200))
+
+        let old = try #require(osc.udp.listener)
+        store.queue.sync { osc.udp.stateChanged(.failed(.posix(.ENETDOWN)), of: old) }
+        #expect(await waitUntil { osc.failure == nil && osc.udp.listener !== old && osc.boundUDPPort == port })
+        box.state.withLock { $0["/fanous/show/mode"] = [.int32(1)] }
+        #expect(try await offPool { changes(within: 0.7) }.contains(OSCMessage("/fanous/show/mode", [.int32(1)])))
     }
 
     /// The next datagram at `client` and the port it came from.

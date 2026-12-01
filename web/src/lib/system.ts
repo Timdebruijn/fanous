@@ -138,6 +138,7 @@ export interface Metrics {
   missed: number;
   late: number;
   textureMisses: number;
+  staleFrames: number;
   cpuMsP50: number;
   cpuMsP99: number;
   cpuMsMax: number;
@@ -167,7 +168,7 @@ export function parseMetrics(value: unknown): Metrics {
   const o = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>;
   const n = (key: string) => finite(o[key]);
   return {
-    frames: n('frames'), missed: n('missed'), late: n('late'), textureMisses: n('textureMisses'),
+    frames: n('frames'), missed: n('missed'), late: n('late'), textureMisses: n('textureMisses'), staleFrames: n('staleFrames'),
     cpuMsP50: n('cpuMsP50'), cpuMsP99: n('cpuMsP99'), cpuMsMax: n('cpuMsMax'),
     gpuMsP50: n('gpuMsP50'), gpuMsP99: n('gpuMsP99'), gpuMsMax: n('gpuMsMax'),
     dmxToPhotonMsP50: n('dmxToPhotonMsP50'), dmxToPhotonMsP99: n('dmxToPhotonMsP99'), dmxSamples: n('dmxSamples'),
@@ -186,13 +187,20 @@ export interface Tile {
   tone: Tone;
 }
 
+/** The status bar's addition to "dropped": " · N stale" while the last second had stale frames (B384), else nothing. */
+export function staleCaption(staleFrames: number | undefined): string {
+  return staleFrames && staleFrames > 0 ? ` · ${staleFrames} stale` : '';
+}
+
 /** Dropped frames are a "look now" in show mode only; before the show they are just worth knowing. */
 export function droppedTone(dropped: number, showMode: boolean): Tone {
   return dropped > 0 ? (showMode ? 'red' : 'yellow') : '';
 }
 
-/** The stat tiles of the Live metrics panel; `null` (nothing received yet) renders dashes. */
-export function metricTiles(m: Metrics | null, showMode: boolean): Tile[] {
+/** The stat tiles of the Live metrics panel; `null` (nothing received yet) renders dashes. `previous` is the poll before
+ * `m`: stale frames turn yellow only when both had some, since about one per layer at a retrigger, a seek or a play
+ * mode switch is by design (B371) and a decoder that stays behind shows up in every second. */
+export function metricTiles(m: Metrics | null, showMode: boolean, previous: Metrics | null = null): Tile[] {
   const ms = (v: number) => v.toFixed(1);
   const triple = (a: number, b: number, c: number) => (m ? `${ms(a)} / ${ms(b)} / ${ms(c)}` : '—');
   const dropped = m ? m.missed + m.late : 0;
@@ -210,6 +218,7 @@ export function metricTiles(m: Metrics | null, showMode: boolean): Tile[] {
       tone: '',
     },
     { id: 'textureMisses', value: m ? String(m.textureMisses) : '—', caption: 'texture misses', tone: m && m.textureMisses > 0 ? 'yellow' : '' },
+    { id: 'staleFrames', value: m ? String(m.staleFrames) : '—', caption: 'stale frames', tone: m && m.staleFrames > 0 && (previous?.staleFrames ?? 0) > 0 ? 'yellow' : '' },
     { id: 'clients', value: m ? String(m.clients) : '—', caption: m ? `clients · ${m.lagging} lagging` : 'clients · lagging', tone: m && m.lagging > 0 ? 'yellow' : '' },
     {
       id: 'preview',

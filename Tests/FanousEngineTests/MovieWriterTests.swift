@@ -8,7 +8,8 @@ import Testing
 
 @testable import FanousEngine
 
-@Suite(.cleansTempFiles)
+// every test at most 2 min: ProRes on the hosted runner too (B379), where a stalled encoder would otherwise hold the run
+@Suite(.cleansTempFiles, .timeLimit(.minutes(2)))
 struct MovieWriterTests {
     /// A zero or negative frame rate throws instead of trapping in init (a job replayed from queue.json with such a
     /// rate would otherwise take the engine down at every start).

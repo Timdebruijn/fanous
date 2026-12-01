@@ -12,6 +12,8 @@
   const HISTORY = 60;
 
   let metrics = $state.raw<Metrics | null>(null);
+  /** the poll before `metrics` (the stale frames tile compares the two) */
+  let previous = $state.raw<Metrics | null>(null);
   let history = $state.raw<number[]>([]);
   let error = $state('');
 
@@ -28,6 +30,7 @@
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const next = parseMetrics(await response.json());
         if (!alive) return;
+        previous = metrics;
         metrics = next;
         history = [...history, next.gpuMsP99].slice(-HISTORY);
         error = '';
@@ -57,7 +60,7 @@
     };
   });
 
-  const tiles = $derived(metricTiles(metrics, app.live.show.mode));
+  const tiles = $derived(metricTiles(metrics, app.live.show.mode, previous));
   // the project's canvas rate follows canvas.set (B31); caps.fps is the rate at engine start
   const fps = $derived(app.project.canvases?.[0]?.fps ?? app.caps.fps);
   const budget = $derived(typeof fps === 'number' && fps > 0 ? 1000 / fps : 0);

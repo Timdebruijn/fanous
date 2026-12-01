@@ -364,6 +364,29 @@ import Testing
         a.cancel(with: .normalClosure, reason: nil)
     }
 
+    /// B301: past `PreviewSize.maxStreamers` with nothing to share, a preview is refused with `tooManyStreams`, in the
+    /// shape of any refused preview (its stream id and `stream`), and keeps no subscription.
+    @Test func aPreviewPastTheStreamerLimitIsRefused() async throws {
+        let f = try await StateServerTests.start()
+        defer { f.server.stop() }
+        let rig = try PreviewHubTests.LimitRig().rig  // outputs on canvas 1, canvas 2 and 3 exist
+        f.stateServer.preview = rig.hub
+        for width in [320, 960, 1280] {
+            for target in ["output:1", "output:2"] { try rig.hub.attach(target: target, width: width, connection: rig.connection(), stream: 1, jpeg: true) { _, _, _ in } }
+        }
+        try rig.hub.attach(target: "output:4", width: 320, connection: rig.connection(), stream: 1, jpeg: true) { _, _, _ in }
+        #expect(rig.hub.keys.count + 1 == PreviewSize.maxStreamers)
+        let a = f.socket()
+        try await a.send(.string(#"{"t":"hello","clientId":"a","schema":1}"#))
+        _ = try await StateServerTests.receive(a, until: "welcome")
+        try await a.send(.string(#"{"t":"sub","stream":"preview","codec":"jpeg","target":"canvas:3"}"#))
+        var reply: JSONValue = .null
+        while !["sub", "error"].contains(reply["t"]?.string) { reply = try await StateServerTests.receive(a) }
+        #expect(reply["t"]?.string == "error" && reply["code"]?.string == "tooManyStreams" && reply["stream"]?.string == "preview" && reply["id"]?.int != nil)
+        #expect(!rig.hub.targets.contains("canvas:3"))
+        a.cancel(with: .normalClosure, reason: nil)
+    }
+
     /// An H.264 subscription gets `sub`, then the `stream` description (avcC) before any frame, now that the encoder is
     /// made by the first H.264 subscriber (B66).
     @Test func anAVCSubscriptionGetsSubThenTheStreamDescription() async throws {

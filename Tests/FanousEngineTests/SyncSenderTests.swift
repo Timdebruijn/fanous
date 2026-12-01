@@ -5,6 +5,7 @@
 import FanousCore
 import Foundation
 import Logging
+import QuartzCore
 import Testing
 
 @testable import FanousEngine
@@ -23,7 +24,7 @@ struct SyncSenderTests {
                 SyncPacket.Layer(
                     group: group, layer: layer, mediaKey: 0x0101, fps: 50, position: position, direction: 1,
                     finished: false,
-                    rate: 50))
+                    rate: 50, range: SyncPacket.Range(inFrame: 0, outFrame: 99, playMode: 0)))
         }
         return clocks
     }()
@@ -69,21 +70,42 @@ struct SyncSenderTests {
         let sender = Self.sender(port: catcher.port)
         sender.start()
         defer { sender.stop() }
+        // B425: the slot holds the tick's positions and time; the packet carries them moved on to when it left, so a
+        // slave aging it from its arrival is not behind by the time the master took to send it. A tick 50 ms ago at
+        // 50 frames a second: at least 2.5 frames on. On main the positions left as the tick had them.
+        let tickTime = CACurrentMediaTime() - 0.05
         sender.slots.write { slot in
             slot.packet.tick = 77
-            slot.packet.sendTime = 1234.5
+            slot.packet.sendTime = tickTime
             slot.packet.layers.append(contentsOf: Self.clocks.prefix(3))
         }
         sender.wake.signal()
         let packet = try SyncPacket.decode(try #require(catcher.receive()))
-        #expect(
-            packet
-                == SyncPacket(machineID: Self.machine, tick: 77, sendTime: 1234.5, layers: Array(Self.clocks.prefix(3)))
-        )
+        let late = packet.sendTime - tickTime
+        #expect(late >= 0.05 && late < 1, "\(late)")
+        #expect(packet.machineID == Self.machine && packet.tick == 77 && packet.layers.count == 3)
+        for (sent, clock) in zip(packet.layers, Self.clocks) {
+            var moved = clock
+            moved.position = sent.position
+            #expect(sent == moved, "only the position moves")
+            #expect(abs(sent.position - (clock.position + 50 * late)) < 1e-6, "\(sent.position) for \(clock.position) after \(late) s")
+        }
         // the same tick again is not sent again
         sender.wake.signal()
         let again = catcher.receive().flatMap { try? SyncPacket.decode($0) }
         #expect(again?.layers.isEmpty ?? true, "only a keepalive may follow, never the same tick twice")
+        // a slot whose time is not its tick's (0 here) goes out with the tick's positions, not moved on by rate × uptime
+        sender.slots.write { slot in  // another slot: the three are not copies of each other
+            slot.packet.tick = 78
+            slot.packet.sendTime = 0
+            slot.packet.layers = Array(Self.clocks.prefix(3))
+        }
+        sender.wake.signal()
+        var stray: SyncPacket?
+        for _ in 0..<3 where stray == nil {  // a keepalive may come first
+            if let p = catcher.receive().flatMap({ try? SyncPacket.decode($0) }), !p.layers.isEmpty { stray = p }
+        }
+        #expect(stray?.tick == 78 && stray?.layers == Array(Self.clocks.prefix(3)))
         #expect(sender.packetsOut.load(ordering: .relaxed) >= 1)
     }
 

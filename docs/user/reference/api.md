@@ -51,7 +51,7 @@ and the TLS fingerprint from programmer.
 | Route | Method | Role | Does |
 |---|---|---|---|
 | `/healthz` | any | none | `{"status":"ok","version":"…","uptimeSeconds":N,"chip":"…"}` |
-| `/metrics` | any | none | The last second as JSON: `frames`, `missed`, `late`, `textureMisses`, `cpuMsP50`, `cpuMsP99`, `cpuMsMax`, `gpuMsP50`, `gpuMsP99`, `gpuMsMax`, `dmxToPhotonMsP50`, `dmxToPhotonMsP99`, `dmxSamples`, `windowSeconds`, `clients`, `lagging`, `showMode`, `uptimeSeconds`, `totalFrames`, `totalMissed`, `totalLate`, `pid`, `staleFrames` (pictures of a movie layer queued with a frame other than the one its clock is on, in the last second: a layer that holds or lags behind, which `textureMisses` does not see; 0 on a healthy playing layer; about 1 per retrigger, seek by in or out point, play mode switch or bounce turn above about 1.2x speed, none at a bounce turn at normal speed or at the wrap of a loop with in and out points; counted also while nothing watches the canvas and for a layer whose canvas is not rendered), `totalStaleFrames` (the same since start), `layerStaleFrames` (since start, one number per layer, the first is layer 1: which layer it was; the sum can differ a little from `totalStaleFrames`, which leaves out a tick whose GPU work could not be encoded and keeps the count of a layer no longer listed), `openFiles` (descriptors the engine has open; it should not grow over a show; left out when they cannot be listed, as happens at the engine's limit of 10240), `refusedConnections` (`https`, and `citp` when the CITP server runs, so not with `--no-network`: connections closed at the cap per address since start), and when present `completionWaits`, `gpuErrors`, `audio`, `sync`, `preview` |
+| `/metrics` | any | none | The last second as JSON: `frames`, `missed`, `late`, `textureMisses`, `cpuMsP50`, `cpuMsP99`, `cpuMsMax`, `gpuMsP50`, `gpuMsP99`, `gpuMsMax`, `dmxToPhotonMsP50`, `dmxToPhotonMsP99`, `dmxSamples`, `windowSeconds`, `clients`, `lagging`, `showMode`, `uptimeSeconds`, `totalFrames`, `totalMissed`, `totalLate`, `pid`, `staleFrames` (pictures of a movie layer queued with a frame other than the one its clock is on, in the last second: a layer that holds or lags behind, which `textureMisses` does not see; 0 on a healthy playing layer; about 1 per retrigger, seek by in or out point, play mode switch or bounce turn above about 1.2x speed, none at a bounce turn at normal speed or at the wrap of a loop with in and out points; counted also while nothing watches the canvas and for a layer whose canvas is not rendered), `totalStaleFrames` (the same since start), `layerStaleFrames` (since start, one number per layer, the first is layer 1: which layer it was; the sum can differ a little from `totalStaleFrames`, which leaves out a tick whose GPU work could not be encoded and keeps the count of a layer no longer listed), `openFiles` (descriptors the engine has open; it should not grow over a show; left out when they cannot be listed, as happens at the engine's limit of 10240), `refusedConnections` (`https`, and `citp` when the CITP server runs, so not with `--no-network`: connections closed at the cap per address since start), and when present `completionWaits`, `gpuErrors`, `freezeMisses` (frames a frozen output drew black because no copy of the picture could be kept; 0 normally), `audio` (`callbacks`, `underruns`, `corrections`, `landings`: pulls that jumped back onto the picture after an underrun, an offset or device change or a step in the output's timing, `maxDriftMs`), `sync`, `preview` |
 | `/api/metrics` | any | none | The 10-second summary as text |
 | `/api/live` | any | none | Every universe and what the 16-source and 256-universe limits did, fixture value with its source, policy and UI expiry; exposes the DMX senders' addresses. At most 0.2 s old: the live feed's last snapshot while a client is connected |
 | `/api/patch` | any | none | The patch as JSON |
@@ -61,7 +61,7 @@ and the TLS fingerprint from programmer.
 | `/api/gdtf` | any | none | `Fanous.gdtf` for the console |
 | `/api/channel-map.md`, `/api/channel-map.json` | any | none | The channel map as Markdown or JSON (`footprints`, `modes`, `fixtures`; per fixture mode: name, key, channel, bits, default, group, unit, bands) |
 | `/api/library` | any | none; full from operator | `{root, rootExists, folders: [{number, name, path, items: [{folder, file, name, path, kind, status, reason, metadata, thumbnail, modified, size}]}], scannedAt, fileCount, invalidCount}`; `kind` is movie, still, sequence or other, `status` playable, needsTranscode, invalid, unreadable or probing, `thumbnail` the file name for `/api/thumbnail/` or null until made. Below operator the root is empty and the paths relative |
-| `/api/library/rescan` | any | none | Rescans the disk |
+| `/api/library/rescan` | POST | operator | Rescans the disk 0.5 s later, once for a burst of requests and file changes; 202 "rescan scheduled". A rescan that finds a change gives the live document a new `library.scannedAt` |
 | `/api/library/folder` | POST | programmer | `{"number": 1–255, "name": "…"}` makes `NNN_name` under the root; 200 with the name, 409 when the number exists |
 | `/api/thumbnail/<name>.jpg` | any | none | A thumbnail, `name` from the library item; 404 when there is none; cached a day |
 | `/api/ingest` | GET | operator | The ingest jobs: `{id, source, destination, kind, state, originalsDirectory, deleteSource, createdAt, finishedAt}` each, plus `originalMovedTo` when a transcode in place moves the original to `_originals/` (the path it goes to), `interruptedRuns` (1 or 2) when the engine stopped while the job ran (at 2 the job is failed), `note` on a done job whose original was left in place after an engine stop (the job then stays until removed), and, for a moment, `outputWritten: true` between the result taking its name and the job being saved as done (seconds when the original moves to another volume) |
@@ -70,8 +70,8 @@ and the TLS fingerprint from programmer.
 | `/api/upload/<folder>/<name>` | PUT | programmer | The body is the file: it lands in `_incoming` and is queued into the folder with the next free number, without the original kept; 202 with the job |
 
 Reads need no login except `/api/logs` (programmer) and `GET /api/ingest`
-(operator); every POST and PUT needs programmer except login, logout and
-rescan.
+(operator); every POST and PUT needs programmer except login and logout
+(none) and rescan (operator).
 
 ## WebSocket
 
@@ -142,8 +142,11 @@ timestamp in µs][AVCC data]`), kind 2 a JPEG (for thumbs: `[u8 layer,
 nothing; every layer comes in the one thumbs stream), kind 3 the 512 slot
 bytes received for a DMX universe, every 50 ms, with no universe inside:
 map frames to universes by stream id. At most 4 H.264 encoders run at
-once, shared by every viewer of the same target and size; beyond that a
-viewer gets an existing stream or JPEG at 5 fps.
+once, and at most 8 preview streams of either codec (the canvas one
+counted), shared by every viewer of the same target and size; beyond that a
+viewer gets an existing stream of its target or of its canvas (then
+`fallback: true`) or JPEG at 5 fps, and the error `tooManyStreams` when
+there is no stream to share.
 
 ### The documents
 
@@ -155,7 +158,10 @@ viewer gets an existing stream or JPEG at 5 fps.
 what changes by itself: `displays`, `outputs` (state, mode note, preset and
 keystone badges), `cue` (`current`, `currentName`, `next`, `nextName`,
 `fading`, `count`), `show` (mode, readiness), `timecode`, `osc` (recent
-messages, MIDI sources), `midi`, `audio`, `capture`, `syphon`, `citp`,
+messages, MIDI sources), `midi`, `audio` (`inputs`; `outputs` with each
+device's `uid`, `name`, `channels`, `default`; `output` with `device`,
+`offsetMs`, `state` `default`, `connected` or `missing`, and `error`),
+`capture`, `syphon`, `citp`,
 `sync`, `library`, `ingest`, `versions`, `system`, `engine`, `security`,
 `metrics`, `layers` and the DMX parts. It is rebuilt every 100 ms and sent
 every 50 ms, so a fixture value arrives about 10 times a second.
@@ -210,6 +216,7 @@ while the show is locked. A fixture is written `Layer n`, `Master`,
 
 | Command | Args | Does | Role | Lock | Undo |
 |---|---|---|---|---|---|
+| `audio.set` | `device?` (a UID from `live.audio.outputs`, or null for the system default), `offsetMs?` (−200 to 200) | The audio output device and A/V offset (`settings.json` › `audio`), applied at once; a device that is not connected plays nothing; refused in show mode | programmer | refused | no |
 | `canvas.add` | `width, height, fps?, name?` | Adds a canvas (4 at most, together at most 4 × 3840 × 2160; even sizes 320–8192; fps 23.976, 24, 25, 29.97, 30, 50, 59.94 or 60); refused in show mode; returns the id | programmer | refused | yes |
 | `canvas.remove` | `id` | Removes a canvas (not 1); its layers and slices move to Canvas 1; refused in show mode | programmer | refused | yes |
 | `canvas.set` | `id, path: /name or /clockMaster, value` or `id, width, height, fps` | Name, clock master, or size and rate (on Canvas 1 for every canvas; outputs blank briefly; refused in show mode) | programmer | refused | yes |
@@ -276,6 +283,7 @@ while the show is locked. A fixture is written `Layer n`, `Master`,
 | Live patches | Every 50 ms, latest value per path; the live document is rebuilt every 100 ms |
 | DMX stream | One 512-byte frame per subscription every 50 ms; at most 16 per connection, the next `sub` gets the error `tooManyStreams` (with `id` and `stream`, as a refused preview) |
 | H.264 preview encoders | 4 in total, shared per target and size; the preview width is 160–1280 in four classes |
+| Preview streams | 8 in total, H.264 and JPEG, the canvas one counted; past it a new target and size shares the nearest stream of its target or its canvas, else the `sub` gets the error `tooManyStreams` (with `id` and `stream`) |
 | Undo history | 500 steps |
 | Layers | 32 exist (`caps.maxLayers`); `layers.setCount` accepts up to 64, but 33 to 64 are not rendered |
 | Canvases | 4, together at most 4 × 3840 × 2160 pixels |

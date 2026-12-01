@@ -89,12 +89,12 @@ names the invariant.
 |---|---|---|---|---|
 | **Compositor** | `Thread` with its own RunLoop hosting the master `CAMetalDisplayLink` | `.userInteractive` | layer clocks, canvas render passes, output pass for outputs on the master display, preview downscale | zero allocations, no locks, no Swift Concurrency |
 | **Output-N** (one per non-master display) | `Thread` + RunLoop + `CAMetalDisplayLink` | `.userInteractive` | output pass + present for that display | reads latest completed canvas texture via atomic index; parameters from the DMX side's copy under its lock (one fixed-size copy per frame, ADR-0002 amendment) |
-| **Decode-L** (one per layer) | `Thread` | `.userInteractive` (B319) | demux + decode for layer L, frame ring producer | preallocated pixel-buffer/texture pool, no allocations after warm-up |
+| **Decode-L** (one per layer) | `Thread` | `.userInteractive` (B319) | demux + decode for layer L, frame ring producer | preallocated pixel-buffer/texture pool; per frame our code makes no request, box or block (B310), and the system calls allocate: about 52 per ProRes frame (VideoToolbox 29, AVFoundation's sample buffer 11, CoreVideo's texture wrappers 12) and 15 per HAP frame (AVFoundation 10, hap.c's chunk table and our chunk callback's `concurrentPerform` 5), measured in release on an M1 Pro (`mallocCounterDecodePerFrame`) |
 | **HAP chunk pool** | `DispatchQueue.concurrentPerform` from the decode thread (as built) | the decode thread's (its iterations run at the caller's class) | Snappy/DXT chunk decode for all HAP layers | work items are preallocated slots |
 | **DMX** | serial `DispatchQueue` (Network.framework requires a queue) | `.userInteractive` | Art-Net/sACN receive, parse, universe buffers, parameter resolution | packet → parameters in one pass, no allocations; measured latency, see §13; one bounded lock per published snapshot, for the non-render copy (ADR-0002 amendment) |
 | **Control** | serial `DispatchQueue` | `.userInitiated` | project model, commands, undo, cue engine, OSC, publishes scene config + parameter snapshots to render side | may allocate; never touched by render threads |
 | **Audio out** | CoreAudio real-time render callback (`AVAudioSourceNode`) | RT | mixes per-layer PCM rings | RT-safe, no allocations/locks |
-| **Audio in / LTC** | CoreAudio real-time input callback (`AVAudioSinkNode`) | RT | LTC bit decoding | RT-safe |
+| **Audio in / LTC** | CoreAudio real-time input callback (`AVAudioSinkNode`), then one serial delivery `DispatchQueue` (B308) | RT, then `.userInteractive` | the callback decodes LTC in place and puts each frame in a 16-frame lock-free ring; the queue updates the clock and the cue triggers | callback: no allocations, no locks (`mallocCounterLTCCallbackAllocatesNothing`); the queue takes the clock's Mutex and allocates about 2 per frame for the cue hop |
 | **MIDI / MTC** | CoreMIDI callback thread, then one serial `DispatchQueue` per input (as built, B36/B64) | `.userInteractive` | the callback copies the words (MTC: with the packet's host time) and hops; the queue parses, assembles MTC quarter frames and follows hot-plug | one small array per packet; never touched by render threads |
 | **Network/UI** | Network.framework queues (one per listener + per connection), `.utility`/`.userInitiated` | — | HTTPS, WebSocket, state diffs, thumbnails | bounded per-client queues; drop, never block |
 | **Preview encoder** | VideoToolbox callback + serial queue | `.utility` | H.264 preview, JPEG thumbnails, CITP frames | bounded; skips frames when behind |
@@ -157,11 +157,13 @@ on every display link. Budgets are measured, not assumed (§13).
   Art-Net at the standard patch at 40 Hz with a random file, play mode,
   dissolve and intensity per layer every 3–8 s and slow position/scale drift;
   the script samples `/metrics` (now with `totalFrames`, `totalMissed`,
-  `totalLate` and `pid`) and the engine's RSS every second, `kill -9`s the
+  `totalLate`, `totalStaleFrames` and `pid`) and the engine's RSS every second, `kill -9`s the
   engine at the kill interval and times `/healthz` coming back, and writes
-  `docs/benchmarks/soak-<date>.{csv,md}` with PASS/FAIL: no missed (dropped)
-  frames outside the first 5 s after a (re)start, RSS growth under 100 MB
-  after a 5-minute warm-up, every restart under 3 s (§2.3); late presents
+  `docs/benchmarks/soak-<date>.{csv,md}` with PASS/FAIL (counts from the
+  soak's start): no missed (dropped) frames outside the first 5 s after a (re)start, RSS growth under 100 MB
+  after a 5-minute warm-up, every restart under 3 s (§2.3), stale frames
+  (B371) outside those windows within 10 per change the generator can make
+  (one per layer every 3 s; `STALE_PER_CHANGE`); late presents
   (one vsync late, §18 counts dropped frames) are listed as warnings.
 - Found by the user-docs pass and fixed: the engine now renders without a
   scene file (the bundled agent): canvas, layer count, patch, source policy
@@ -239,7 +241,7 @@ Fanous/
 │   │   ├── Media/           sources: ProRes, HAP, still; frame rings; layer decoders, playback; live catalog
 │   │   ├── Capture/         camera/capture-card and screen inputs
 │   │   ├── Syphon/          Syphon input and the canvas output
-│   │   ├── Audio/           per-layer PCM rings, mixer source node (output device selection: not built, B4)
+│   │   ├── Audio/           per-layer PCM rings, mixer source node, output device by UID (B4)
 │   │   ├── DMX/             DMX store: universe table, one resolver per fixture
 │   │   ├── Net/             Art-Net/sACN/OSC/CITP transports; HTTPS+WSS server; state server
 │   │   ├── Sync/            multi-server sync: sender, receiver, slave clock (ADR-0021)
@@ -341,16 +343,27 @@ display link's `targetTimestamp`:
   live input) is handed over at once, also while a file opens; a further file
   selection waits for the layer's open in flight. Until a file's playback is
   handed over, the loader's books (the live input a layer shows, its status)
-  stay on what the layer shows, and a catalog or library change reopens a
-  live input or a missing number only on a layer whose selection is what it
-  shows; a live input that comes back while the layer's file has not come
-  keeps its last frame and "not running". A layer stops waiting after 2 s: its status
+  stay on what the layer shows, and a library change reopens a missing
+  number or a failed open only on a layer whose selection is what it shows
+  and with no open in flight (B299); a live input the layer shows that comes
+  back, or whose permission comes, is opened again also while the layer's
+  file has not come, and the file's open is left alone (B366). A layer stops
+  waiting after 2 s: its status
   keeps describing the picture and gains "M/N file is not answering", and it
-  takes its next selection; the stuck thread cannot be stopped and still
+  takes its next selection; that text stays over the picture's own errors (a
+  decode error, "not running") until a hand-over, the layer leaving that
+  selection (its late answer comes after a newer one), Clear error or the
+  start of the next open (B380), and a layer that has waited 2 s for a free
+  open (counted from its first waiting selection) says "M/N file is
+  waiting" (B366); the stuck thread cannot be stopped and still
   counts. An answer is played only when it is the layer's newest open and the
   layer still wants its key; otherwise it is dropped before a decoder is made.
   A given-up open that later fails replaces that error with its own and
-  keeps the picture; one that fails within the 2 s cuts to black (B299).
+  keeps the picture; one that fails within the 2 s cuts to black and is
+  opened again, once per change, when the library lists its number as playable under
+  another path, date or size (its cache key, B299): a file that fails as it
+  is is never retried in a loop, and a file listed as unreadable (stopped
+  twice, B348) is not opened.
   Capture, screen, Syphon and generator opens, and stopping retired
   playbacks, stay on the loader thread. The layers of one cue each switch
   when their own first frame is ready; there is no barrier across layers.
@@ -364,7 +377,9 @@ display link's `targetTimestamp`:
   tick shows the first frame; a once mode ends when the clock's frame passes
   the out point. The compositor picks, from the whole ring, the frame closest
   at-or-before the clock's frame; frames older than that are released to the
-  pool (the last two shown stay one tick for the GPU). There is **no frame
+  pool (not the frames shown last tick and the one before), and none before the command
+  buffer of the last tick that drew it has completed: a seek's drain waits
+  for that too, holding the picture meanwhile (B405). There is **no frame
   blending** in v1 (nearest frame), which keeps 25/30/50/60 fps content on any
   output rate deterministic. `[OPEN-4]` optional frame blending later.
 - Media of any frame rate is supported; the clock is in media frames so
@@ -738,11 +753,58 @@ three existing modes and their footprints alone.
 - **One source protocol per universe** (project setting). Within sACN,
   priority and sequence numbers are honoured (highest priority wins; equal
   priorities → LTP by arrival; per-address priority (0xDD) is `[OPEN-10]`).
-  Within Art-Net, the latest `ArtDmx` for the port-address wins; sequence
-  wrap is handled.
+  Within Art-Net, two senders of one port-address (two IP addresses, or one
+  with two Physical values) are what Art-Net 4 calls a potential conflict
+  (Protocol Release V1.4, Document Revision 1.4dp, printed pages 64–66,
+  "Data Merging"): a node either treats it as an error condition awaiting
+  the user, or merges, and documents which. Fanous takes the error-condition
+  branch (B306), because a per-slot merge is unsafe on this fixture (16-bit
+  coarse/fine pairs split across consoles: 0x01FF and 0x0200 give 0x02FF;
+  the higher clip number; Blackout over Normal on Master Control): the first
+  sender is in control, a second is standby (parsed, sequence-checked,
+  counted as received so the universe is not lost while it streams, not
+  applied), a third is ignored and counted. The operator sees it: the
+  universe's `conflict` flag in the live document, its source text
+  "10.0.0.1 (10.0.0.2 standby)", and one warning per universe per minute
+  ("two Art-Net senders on one universe …"). Art-Net has no priority, and
+  the specification ranks no sender; its error condition awaits the user.
+  Ours: the first one heard is in control, and the standby takes over by
+  itself after the owner's silence;
+  this is decided again at every engine start and every change of the
+  universe's protocol or pair (`configure` resets the state). The rule is
+  one function, `ArtNetUniverseState.owner(of:current:at:takeover:)`. The
+  standby takes over when the owner has been silent for
+  `max(lossTimeout, 4.5 s)` (`ArtNetUniverseState.refreshFloor`: the
+  specification lets an unchanged input repeat its frame only about every
+  4 s, page 63), and keeps it (no hand-back); that takeover is logged at
+  most once a minute per universe. AcCancelMerge (ArtAddress command 0x01,
+  pages 38–41; the specification's way for a backup console to take
+  control) is honoured with our reading: only on the universes where the
+  asking console is itself one of the two senders, its own next ArtDmx makes
+  it the owner, also while the other keeps sending. The specification lets
+  the next ArtDmx from anyone end a merge; we do not: honoured from a third
+  address, a cancel would hand control to whichever sender came next, so a
+  host repeating it could swap control several times a second, and one
+  cancel from a backup would move universes where that backup is not a
+  sender. A pending cancel lapses after `ArtNetUniverseState.cancelLapse`
+  (3 s) or when its pair changes. The other sender stays standby (the specification discards it; we
+  keep it as the timeout takeover). ArtAddress is otherwise ignored (names,
+  switches, merge modes, AcnPriority, every other command: Fanous is not
+  programmed over Art-Net) and answered with an ArtPollReply, as the
+  specification asks. ArtPollReply's GoodOutput bit 3 ("merging") stays
+  clear: Fanous does not merge. A sender's silence counts from its last
+  packet that passed the sequence gate. A console that changes its Physical
+  value is a new sender (with a standby present, a third); two senders
+  behind one address and Physical value are one sender. Before B306 the
+  latest `ArtDmx` won and two senders flickered per packet. Each sender's
+  frame is 512 bytes written in place (no allocation per packet once both
+  are known); the universe fills its own buffer from the owner's frame in
+  place, without allocating.
 - Loss of signal: after 2.5 s without packets on a universe, its fixtures
   **hold last values** (Catalyst behaviour) and the universe turns red in the
-  status bar. Hold-vs-release is a project setting (per universe, §6.5a).
+  status bar. Hold-vs-release is a project setting (per universe, §6.5a). An
+  Art-Net standby's packets keep the universe alive (B306), so it is not lost
+  while the standby streams and the owner is silent.
 - The server answers `ArtPoll` with `ArtPollReply` (name, IP, port
   addresses; unicast back to the poller, one reply per Net/Sub-Net group of
   four ports). It sends no sACN universe discovery in v1 as it only
@@ -797,11 +859,11 @@ three existing modes and their footprints alone.
   refused otherwise; the winner is never replaced, so "highest priority wins"
   holds. The merge equals the uncapped one except when 16 sources already sit
   at the top priority: a 17th at that priority is refused, so it neither joins
-  an HTP merge nor wins `highest` by arriving last. Art-Net checks sequence
-  numbers for at most 16 senders per universe; a new one replaces the sender
-  seen longest ago. With 17 or more live senders every packet replaces one, so
-  each sender comes back with a fresh gate: no packet is dropped, but reordered
-  packets are no longer filtered (the last-wins flicker of B306 anyway).
+  an HTP merge nor wins `highest` by arriving last. Art-Net holds at most an
+  owner and a standby per universe (B306); a third sender's packets are
+  ignored and counted. A standby silent for the takeover time (the loss
+  timeout, at least 4.5 s) leaves, at a packet or at the 0.5 s tick, which
+  frees its place and clears the universe's `conflict`.
   "DMX receiving" logs each (universe, source) once, not again for a new
   priority, out of one budget for the engine: 512 lines that refill one per
   15 s, then one "held back" line until it is full again. A pair whose source
@@ -829,7 +891,8 @@ three existing modes and their footprints alone.
   receiving, a second Fanous) also gets multicast, but unicast is delivered
   to one socket only, the one bound last. A port held exclusively
   (`nc -u -l 5568`) fails the bind: the engine logs it, runs without sACN,
-  and readiness warns (`sacnport`).
+  readiness warns (`sacnport`), and the receiver binds again after 1, 2,
+  4, then every 5 s, as the `NWListener`s do (B355).
 - Readiness warns (`interfaces`) for a patched universe whose interface is
   missing or whose sACN membership could not be joined, including `any`
   (no multicast interface at all, or a failed join on one of them, e.g.
@@ -1301,7 +1364,7 @@ or not, and the patch only feeds it DMX:
 | Source | Produces | Cadence |
 |---|---|---|
 | DMX | raw channel values for the patched fixture | per universe packet (≈ 44 Hz) |
-| Internal: cue engine | target values + fade progress for parameters the cue touches | when a fire or a fade step changes a value (fades tick at 50 Hz); a held value is not stamped again, so a later console, UI, OSC or MIDI change keeps its parameter until a cue holding it fires again; a released UI or MIDI value gives it back to the cue, with the cue value's own stamp (B288) |
+| Internal: cue engine | target values + fade progress for parameters the cue touches; a fade starts where the parameter stands at the fire: the resolved value under ltp, the internal slot (cue, UI, OSC, MIDI) under the other policies (one read on the DMX queue per fire that fades a continuous value; a value an earlier fire of the same step set, a Follow of 0 or two timecode triggers in one frame, starts from that fire's value, B446) | when a fire or a fade step changes a value (fades tick at 50 Hz); a held value is not stamped again, so a later console, UI, OSC or MIDI change keeps its parameter until a cue holding it fires again; a released UI or MIDI value gives it back to the cue, with the cue value's own stamp (B288) |
 | Internal: OSC | last received value per address | on receipt |
 | Internal: UI override | programmer-set values (only while "override" is on in the UI; auto-expires after masking a received console for 10 min since the last UI change, to avoid show-time surprises; the count pauses while there is no console traffic or the console wins, so without a console they stay until released) | on command |
 
@@ -1364,12 +1427,34 @@ Fanous Library/
   outside range are indexed as **invalid** and shown in red in the Media
   screen; they are never addressable from DMX.
 - The index is built at start and kept current with FSEvents (throttled:
-  one rescan 500 ms after the first event of a burst), on the root's real path also while the root does not exist yet
+  one rescan 500 ms after the first event of a burst; `POST
+  /api/library/rescan` joins the same burst, B305), on the root's real path also while the root does not exist yet
   (B140: FSEvents resolves symlinks only in a path that exists). An event on
   a name the scan does not list (a path component under the root starting
   with `.` or `_`: `_incoming` uploads, `_originals`, `.ingest-…` temp files)
   starts no rescan, and a rescan that finds what the last one found keeps
-  `scannedAt`, on which every client refetches `/api/library` (B329). Metadata (codec, size, fps, duration, alpha, audio channels,
+  `scannedAt`, on which every client refetches `/api/library` (B329). A file
+  modified less than 2 s before a scan, or whose size or date differs from
+  the last scan's (being copied in or written; the second rule also holds
+  for a file the last scan listed when a server's clock is off, a date is set
+  only at close or has 2 s resolution; a new file there is judged by its date
+  alone, so a partial one can be probed at its first scan and waits from the
+  next), is not probed: it reads "probing", its growth is no change for
+  `scannedAt` (its starting and ending to wait are), and a rescan 2 s later
+  probes it once both hold still (B430): it settles only at a scan that finds
+  it as the listing it is compared with, at least 2 s after that listing on
+  the uptime clock, stat to stat (a listing is dated just after its file's
+  stat, the age judged just before the later stat, so a slow volume that a
+  scan reaches seconds after it started does not shorten it; the listing
+  moves only when the file changes). A scan brought forward right after
+  another (an event, Rescan, a folder create) settles nothing, and every scan
+  that leaves a file waiting schedules the next 2 s on. One rescan is pending
+  at a time, the earliest asked for: an FSEvents burst brings a pending
+  settle rescan forward. A queued probe whose file a later scan found changed
+  is skipped. A copy that stalls for more than 2 s, or writes that change
+  neither size nor date (a preallocated file filled in place, its date set at
+  close), are probed partial (B518). The probe queue's drain stamps
+  `scannedAt` once when it probed anything, so clients see the results. Metadata (codec, size, fps, duration, alpha, audio channels,
   colour primaries, file hash) and thumbnails are cached in
   `~/Library/Application Support/Fanous/cache/` keyed by path + mtime + size.
   The cache file is written whole and atomically after 200 probes or 2 s,
@@ -2292,7 +2377,46 @@ the one stored with its last completed canvas in one atomic with the ring
 index), so a frozen output follows later Grand Master moves; the ratio scales
 the canvas sample, before the blend map. Freeze engaged at Master 0 holds
 nothing (a black canvas carries no picture): the output stays live, black, and
-holds the first canvas drawn above 0. An edit while frozen recompiles the plans: the new
+holds the first canvas drawn above 0.
+
+The copies come from the compositor's `FreezePool` (B315), not from Metal on
+the render thread. There is one spare per canvas, made with the canvases (at
+start and at `reconfigure`), at the canvas size and format (rgba16Float: 16.6 MB
+at 1920 × 1080, 66.4 MB at 3840 × 2160). The thread that engages Freeze takes
+the spare and blits the canvas into it, and the media loader makes the next
+spare on its own thread (woken at once, at most 100 ms later). Each engage
+therefore costs one canvas-sized texture, made on the loader thread. Plans
+that engage on the same command buffer share that copy.
+
+A freeze that finds no spare shares the canvas's newest hold while it is
+fresh: its command buffer committed and not yet completed, or completed and
+taken less than 0.5 s ago (the window counts from the take). The loader lets
+go of that command buffer once it has run, so a render thread's tick buffer is
+not kept while Freeze is held. While that buffer is not yet committed (another thread took the spare
+in the same frame), the canvas stays live for this frame and is held from the
+next (`OutputPlan.pending`), as a secondary display engages a frame late
+anyway. An older or failed copy is not shared. A canvas that gets nothing (no
+spare, no fresh copy) draws its slices black, never live, and the hold is
+tried again each frame (`OutputPlan.missed`). Those frames are counted
+(`/metrics` `freezeMisses`) and the loader logs them at most every 10 s.
+
+When the last plan holding the newest copy releases it, the copy becomes the
+spare if the slot has none (after a Freeze shorter than the loader's refill,
+while the loader is busy, or with no loader, as in tests); otherwise it is
+parked in the slot's `retired` list and the loader drops it, so its last
+release is not on a render thread. A newest copy still counted when a new
+freeze supersedes it (a plan dropped while frozen) is parked the same way.
+Older copies are released by their holders, on whatever thread lets go last. Engaging Freeze no longer makes a texture
+on the render thread (18 to 88 µs at 1080p measured, and the call that could
+fail): a repeated engage allocates 21 on the ticking thread (the blit
+encoder) instead of 37; the first engage in a process is dominated by Metal's
+own first use either way (`mallocCounterFreezeEngage`). Render threads take
+the pool's lock when Freeze engages or ends, every frame while a plan is
+`missed` or `pending`, and the output preview's tap on the same occasions;
+it only moves references. An output preview of a frozen output on the
+clock-master display copies the projector's holds only while it is frozen.
+
+An edit while frozen recompiles the plans: the new
 `OutputSet` carries the last set that rendered (`previous`, behind a mutex; a set
 that never rendered drops out, so the chain is one set long), and the thread that
 renders it takes each frozen plan's hold from the replaced plan with its id, once,
@@ -2599,6 +2723,8 @@ SeamConfig { a, b (output ids; b is right of or below a), power, gamma, gammaRGB
     so any output id works (the DMX snapshot's slots stop at output 8). The
     render threads compare the lease's end with the frame time, so no tick is
     needed; the output preview now passes its frame time instead of 0 for that.
+    They only try the lock and on a busy one draw the pattern they read last
+    (B309).
   - An output draws the Master's pattern, else the Output fixture's
     (channel 4), else the lease's, else its own `testPattern`.
     `live.outputs[].pattern` is the leased pattern, null without one.
@@ -3208,7 +3334,8 @@ reviewed against the code. Built: the compile cache of item 0 (M2.2), item 1 (M2
   - **Not drawn:** in raw; while the preset shown, or a running morph's other side, is one the plan has (a number it
     lacks draws the edited mapping, and the overlay with it); on previews, whose plans the engine compiles without
     `EditOverlay`. The clock-master display and secondary displays draw it at their own frame time.
-  - Per frame: one locked dictionary lookup per output, nothing allocated. `scripts/check-mallocs.sh` does not run an
+  - Per frame: one dictionary lookup per output under a try-lock (a busy lock draws the lines read last, B309), nothing
+    allocated. `scripts/check-mallocs.sh` does not run an
     output pass (M2.4), so this is by construction.
 - **Status.** `live.outputs[].overlay`: null without a lease, else `"shown"`, `"preset"` (a preset or a morph shows,
   from `presetLive`'s fields, so it agrees with the render) or `"raw"` (`Engine.overlayLive`); it changes only when the
@@ -3564,13 +3691,16 @@ groundwork and small engine pieces first):
   supported), run by `AVAudioEngine` with a single `AVAudioSourceNode` whose
   real-time render callback mixes all layers' PCM rings: `out += ring.pull()
   × volume × pan`. Per-layer output pair selection (channels 1-2, 3-4, …) is
-  a project setting. Neither is built (B4, B76); their settings are designed
-  as the Outputs screen's Audio tab in §12.1 (2026-11-02).
+  a project setting. The device is built (B4, 2026-12-01: settings.json
+  `audio.device`, `audio.set`, the Outputs screen's Audio tab); the pairs are
+  not (B76). Both are designed as the Audio tab in §12.1 (2026-11-02).
 - Each layer's decoder fills its PCM ring (48 kHz float, 250 ms) from the
   movie's audio track, positioned by the layer clock. Audio plays only when
   `speed == 100 %` and direction is forward; otherwise the ring is muted
-  (`[OPEN-15]` varispeed/pitch later). Freeze/scrub mute instantly, dissolve
-  crossfades audio with the video.
+  (`[OPEN-15]` varispeed/pitch later). Freeze/scrub mute when the picture
+  stops: at once with no A/V offset; with a positive `audio.offsetMs` the
+  sound plays on until the callback's clock reaches the stopping tick's
+  target (B472). A dissolve crossfades audio with the video.
 - Sync: the layer clock is master. The compositor hands the audio the
   clock's position with the tick's target, the tick's nominal presentation
   time (B320: stamped with the time of the tick, the audio ran one tick's
@@ -3587,7 +3717,8 @@ groundwork and small engine pieces first):
   speakers; 0 for a property a device does not have); a stamp without a
   host time reads the clock at the callback plus that latency (the open log
   names which of the two the callbacks used). The machine's A/V offset
-  (settings.json `audio.offsetMs`, read at start, §12.1) moves that read
+  (settings.json `audio.offsetMs`, read at start and set live by
+  `audio.set`, which lands every playing layer on the clock, §12.1) moves that read
   earlier by the offset. Each callback publishes how far ahead of now it
   read (its lead, about 28 ms on MacBook Pro speakers, negative for an
   offset above the latency), and the decoder reads its clock as far ahead,
@@ -3600,8 +3731,22 @@ groundwork and small engine pieces first):
   until its clock reaches the retrigger's target, where the picture
   changes, and only then drains, so the new clip starts at the callback's
   clock about one decoder fill later and loses its first few milliseconds
-  (an accepted trade against a silent gap of the offset); a cut to another
-  file still goes silent for about the offset less 11 ms (B472). Stamps more
+  (an accepted trade against a silent gap of the offset). A stop does the
+  same (a cut, the end of a dissolve, a pause): the channel plays the segment
+  it was playing on, straight, until its clock reaches the target of the tick
+  that stopped it, also when the channel went to the next file in that tick
+  (a cut during a dissolve), whose drain waits for it; the next file starts
+  at its in point at that target (B472). Only a segment that has landed is
+  held: a file cut away before the callback's clock reached its own start
+  (within about the offset less 11 ms of it) is never heard, a silent gap
+  until the next file's stamp (30 ms for cuts 40 ms apart at 100 ms, where
+  main had 120 ms). A hold that ends on a playing channel lands, so a pause
+  shorter than the hold is heard as a gap of its length (no step: not counted
+  in `landings`). A realign (an offset or device change, a heard-time step)
+  during a hold waits for the hold's end. A second stop inside
+  the same hold (pause, resume, pause within about the offset) extends it,
+  and the first pause's gap is heard after the second instead of at its own
+  time (the total silence is right). Stamps more
   than a second ahead of now count as one second ahead. Until the first callback after
   launch or a device change the decoder has no (or the old) lead, so on an
   output whose lead is above 100 ms plus the tick's lead (positive leads
@@ -3609,14 +3754,25 @@ groundwork and small engine pieces first):
   nearer than the lead loses the difference (about 11 ms on MacBook Pro
   speakers at 60 Hz) rather than coming late; the first callback waits
   silent only for a target further out. It compares the ring's head pts with the clock; drift beyond ±20 ms
-  is corrected by playing up to 2 ms more or fewer of the ring per callback,
-  resampled by linear interpolation over the whole callback (up to 19 %
-  faster or slower for one 512-frame callback, with no jump in the waveform;
-  B321 replaced a hard drop or repeat of up to 96 frames at one point, which
-  cut the wave or held it for 2 ms) until the audio is on the clock or the
+  is corrected by playing 0.5 % of the callback (rounded up: 3 frames at 480
+  or 512, 6 at 1024) more or fewer of the ring per callback, resampled by
+  linear interpolation over the whole callback: about 0.6 % faster or slower,
+  10 cents, with no jump in the waveform, so 20 ms take about 3.4 s and 50 ms
+  about 8.5 s at 512-frame callbacks (B445; rounded up so a layer speed within
+  the ±0.5 % that plays sound is always followed; B321 had resampled up to
+  96 frames a callback, up to 3 semitones up or 3.6 down, and replaced a hard
+  drop or repeat of 96 frames at one point) until the audio is on the clock or the
   drift changes sign, not only back inside the window (B394: a correction
   that stopped at the window's edge left 18 to 20 ms for the rest of the
-  clip); an underrun starts the same correction for the frames it missed. A
+  clip). A step nothing of which is heard lands on the clock at the next
+  pull instead of being corrected (B445 review): after an underrun (the
+  frames it missed) and after `realign()`. The mixer calls `realign()` on
+  every channel when a buffer's heard time does not follow on from the last
+  buffer's end by more than 5 ms (IO cycles missed under load, a rebuilt
+  device), judged only on stamps with a host time: the fallback, the
+  callback's time, jitters by a few milliseconds with the scheduling. The
+  slow correction is for real drift only; `/metrics` `audio.landings` counts
+  the landings of a step (not starts or resumes). A
   layer's own retrigger reaches the decoder as a
   signal from the compositor, so it reseeks whatever the size of the jump
   (also within 100 ms of a start), a new segment, rather than repeating frames
@@ -3727,7 +3883,14 @@ groundwork and small engine pieces first):
   console does not take, for 30 s; its clock too starts when a receive is
   armed, and the check (on the 4 Hz status timer) judges nothing in a round
   that comes four intervals late, when the queue was busy and the console's
-  bytes and send completions still wait behind it. The TLS handshake has its
+  bytes and send completions still wait behind it. A CITP session's sends are
+  bounded too (B303): above 256 KiB not yet taken by the transport, layer
+  status and stream frames are dropped (the first drop logged per session) and
+  the session reads no further request until its console has taken enough, so
+  requests wait in the kernel and the console's own sends back up instead of
+  their answers queuing in the engine: at most 256 KiB plus the answer to one
+  request per session. An answer is not split: a GETh of a whole folder (one
+  EThn per element, up to 255 thumbnails, several MB) is queued whole. The TLS handshake has its
   own 30 s from accept; the request deadline starts when it is done. No TCP keepalive: the pings and the send
   progress find a dead peer without it.
 - Rate limiting on login (5/min per IP), CSRF not needed (cookie SameSite
@@ -3961,7 +4124,7 @@ server → client   binary frames: [u8 kind][u32 streamId][payload]   kind 1 = H
   (`canvas:<id>`; a layer's canvas, an output's first slice's), else it is
   refused to JPEG on its own streamer: the `sub` reply says `codec: "jpeg"`,
   fps 5, and the browser shows its JPEG frames at once ("JPEG 5 fps · … ·
-  H.264 encoders busy") on that subscription (an `error` reply would leave
+  H.264 encoders busy", since B301 "H.264 streams busy") on that subscription (an `error` reply would leave
   it on "no preview"). The hub remembers these subscribers; when an
   unsubscribe or a closed connection releases an encoder it moves them,
   oldest first and up to the limit, to their own (target, class) on a global
@@ -4014,6 +4177,27 @@ server → client   binary frames: [u8 kind][u32 streamId][payload]   kind 1 = H
   target (one refused to JPEG is told `badTarget` too: the browser cannot
   take JPEG frames on a stream that was H.264, B86), and every rebuild ends
   with a re-balance, synchronously after the rebuild (B88).
+- **As built (streamer limit, B301, 2026-12-01):** streamers of either codec
+  are capped too, at `PreviewSize.maxStreamers` = 8, the canvas 1 streamer
+  counted: each one is a render pass on the compositor tick (a layer or
+  output target draws it again), a readback and an encode, and before the
+  cap every JPEG (target, class) made its own (measured on a test engine, 32
+  layers, JPEG subscriptions to the canvas and every layer at 4 classes: 132
+  streamers, 570 taps and JPEG encodes a second, tick GPU p50 0.76 ms and
+  CPU p50 0.46 ms; with the cap 8 streamers, 40 a second, GPU p50 0 ms and
+  CPU p50 0.09 ms). Below the cap nothing changes. At it a new JPEG (target,
+  class), or an H.264 one refused to JPEG, gets the nearest class of its
+  target's streamers, else of its canvas's (`fallback: true`, as above), of
+  either codec; when neither has one (a `canvas:<id>` or a target on that
+  canvas with no streamer) the `sub` is refused with `tooManyStreams`. An
+  H.264 request with encoders free but no room gets an encoding stream as
+  at the encoder limit. A released streamer of either codec starts the
+  re-balance of the H.264 fallbacks (an encoder or room freed); JPEG viewers
+  on another stream are not moved. An orphan of a rebuild (B88) with nothing
+  to share at the cap is told `tooManyStreams`, not `badTarget`. A refused
+  preview is not retried by the browser. A target
+  without a picture size is refused (`badTarget`) before these fallbacks,
+  which would serve it its canvas.
 
 ### 11.4 Frontend (ADR-0012)
 
@@ -4167,7 +4351,7 @@ arrows (±1 fine, ±10 coarse with Shift, ±0.1 with Alt).
   library, ingest, the channel map, metrics, `/healthz`, the session and
   login/logout, and it mutates state itself (`POST /api/ingest`, its
   cancel/remove, `PUT /api/upload/…`, `POST /api/library/folder`,
-  `/api/library/rescan` with any method, login/logout); REST has no Origin
+  `POST /api/library/rescan`, login/logout); REST has no Origin
   check, so its CSRF protection is the `SameSite=Strict` cookie. The full
   route table with roles is `docs/user/reference/api.md`.
 - The protocol sketch above omits `role` in `hello` (read; default
@@ -4177,7 +4361,9 @@ arrows (±1 fine, ±10 coarse with Shift, ±0.1 with Alt).
 - The preview limit is 4 H.264 encoders in total (`PreviewSize.maxEncoders`,
   a constant, not a tier setting), one per target and size and shared by any
   number of viewers; a viewer past the limit first gets an existing stream
-  (`fallback: true`), JPEG at 5 fps only when none fits.
+  (`fallback: true`), JPEG at 5 fps only when none fits. Streamers of either
+  codec are capped at 8 (`PreviewSize.maxStreamers`, B301); past that a viewer
+  shares its target's or its canvas's stream, or gets `tooManyStreams`.
 - Operator commands are `cue.go`, `cue.back`, `cue.goto`, `readiness.run`,
   `show.mode` and `timecode.enable`; transport, blackout and test patterns
   come from DMX and are not operator commands, and a preview subscription
@@ -4487,11 +4673,50 @@ under another uid.
   speakers. The status bar's audio item (§12) then reads it in yellow, and a
   readiness item "Audio device connected" fails while a layer has audio. Like
   the capture items, it blocks show mode until acknowledged.
+  Built 2026-12-01 (B4): the setting, `audio.set` (applied live: the mixer
+  builds a new `AVAudioEngine` and sets the device on its output unit before
+  the graph is connected; nil builds one that follows the system default),
+  `live.audio.outputs` (with a `default` flag, read with the input list when
+  CoreAudio says a device or the default output changed) and
+  `live.audio.output`, whose `state` is `default`, `connected` or `missing`
+  and whose `error` is why the last open failed. The Audio tab has Device and
+  Offset and the state line. Differences from the above: the readiness item
+  `audiodevice` fails whenever the chosen device is missing, whether a layer
+  has audio or not, and there is no status bar audio item yet; a missing
+  device is logged at start, and the mixer tries again at the next channel
+  start (a cue), or when CoreAudio's device list changes while a layer plays
+  or show mode holds the output, without logging the same error twice. An
+  offset change or a device rebuild moves the heard time, so every channel
+  lands on the clock at its next pull (`realign()`). An `audio.set` that
+  names a device always builds the output again, and an engine kept across an
+  idle stop is built again when the UID resolves to another CoreAudio id
+  than its output unit holds (a replugged device). The readiness item and
+  `live.audio.output.state` read the cached device list. An open output
+  whose `AVAudioEngine` stopped by itself (its device unplugged, the default
+  switched, another sample rate or channel count: B279), or that had render
+  callbacks since its start but none since the watchdog's last look at least
+  0.5 s before, is closed, built anew, realigned and opened again by the
+  mixer's 1 s watchdog, whatever the order of CoreAudio's notice and the
+  engine's own stop: on the chosen device when it is there, else on the
+  default; the log says `audio output restarted` with the reason (`stopped`
+  or `stalled`, once per reason a minute). A restart whose start fails is
+  tried again at every look, once a second, while a layer plays or show mode
+  holds the output (`audio output unavailable` once per distinct error); with
+  nothing to play the watchdog ends and the next activation, device change or
+  `audio.set` starts again. A start that never gets a callback is left open
+  and not judged (a slow first IO callback, Bluetooth or AirPlay waking up, is
+  no failure; its "audio output opened" line says "no callback yet"). The
+  device-list listener opens a closed output when a layer plays or show mode
+  holds it. Tested through seams (a stand-in for `isRunning`, looks at test
+  uptimes, the watchdog's own timer for the retry). The owner's check on
+  hardware: whether `AVAudioEngine.isRunning` goes false on a sample-rate
+  change, an unplug and a replug, and how late the first callback of a
+  Bluetooth or AirPlay output comes.
 - *Latency (B4):* the mixer schedules by the device's reported latency
   (device and stream latency, safety offset, buffer), so sound leaves with the
   picture (built, B406: the buffer's host time already holds the safety offset
   and the buffer, the device and stream latency are added; the offset is read
-  from settings.json at start, `audio.set` is not built). Offset (ms, −200…+200) covers the room: positive sends the sound
+  from settings.json at start and set live by `audio.set`). Offset (ms, −200…+200) covers the room: positive sends the sound
   later than the picture (a projector that processes the picture), negative
   earlier (a PA with its own delay line). The decoder reads its clock with
   the same lead as the callback, and its reseek test lets a segment started
@@ -4655,11 +4880,11 @@ the benchmark.
 |---|---|---|
 | Frame time: CPU encode, GPU time (`GPUStartTime/GPUEndTime`), present deadline miss | compositor / output threads | per-output histogram, p50/p99, status bar fps |
 | Dropped / late frames | `CAMetalDisplayLinkUpdate.targetTimestamp` vs actual present, drawable timeouts | counters per output, red under show lock in the status bar |
-| Stale frames (B371) | a movie picture queued with a frame other than its clock's (the shown frame's index as `select` took it, against the clock's frame in `Compositor.prepare`), one per playback per tick, also on an idle tick and for a layer without a canvas; stills and live inputs never count, a tick without any frame is a texture miss instead | `/metrics` `staleFrames` (the second), `totalStaleFrames`, `layerStaleFrames` (per layer since start); `fanous-bench` fails a step on any; not in the UI |
+| Stale frames (B371) | a movie picture queued with a frame other than its clock's (the shown frame's index as `select` took it, against the clock's frame in `Compositor.prepare`), one per playback per tick, also on an idle tick and for a layer without a canvas; stills and live inputs never count, a tick without any frame is a texture miss instead | `/metrics` `staleFrames` (the second), `totalStaleFrames`, `layerStaleFrames` (per layer since start); `fanous-bench` fails a step on any; `live.metrics.staleFrames` (the second, B384): the status bar adds "· N stale" to dropped while it is above 0, and System › Live metrics has a stale frames tile from `/metrics` |
 | Decode latency per layer | sample request → texture ready | p50/p99 per layer, ring occupancy graph |
 | HAP chunk-pool utilisation, Snappy MB/s | chunk pool | System screen |
 | DMX | packets/s, sequence gaps, last-seen per universe, parse errors | status bar + Patch screen |
-| **DMX→photon estimate** | `t_rx` (packet receive on DMX queue) → `t_apply` (snapshot published) → `t_tick` (compositor picked it) → `targetPresentationTimestamp` of that frame; reported as `present − t_rx`, plus a note that display scan-out latency is not included | p50/p99 in System; logged once per minute |
+| **DMX→photon estimate** | `t_rx` (sACN: the kernel's receive time, `SO_TIMESTAMP_MONOTONIC`, so the wait for the DMX queue counts, B311; Art-Net: when the DMX queue runs the packet, as Network.framework gives a listener's UDP flows no receive time) → `t_apply` (snapshot published) → `t_tick` (compositor picked it) → `targetPresentationTimestamp` of that frame; reported as `present − t_rx`, plus a note that display scan-out latency is not included | p50/p99 in System; logged once per minute |
 | Audio | ring underruns, drift corrections | engine-wide counters in `/metrics`; per layer: not built |
 | Network | per-client queue depth, drops, lagging | System → clients |
 | Preview encoders | frames in/out, skipped | System |
@@ -4806,12 +5031,23 @@ interface selectable. Address space generated from `ParameterSpec`:
 /fanous/project/load s (programmer; refused while show-locked)
 ```
 
-Bundles with timetags are honoured (scheduled on the DMX queue). Parameter
+Bundles with timetags are honoured (scheduled on the DMX queue) up to 1 s
+ahead of the Mac's clock, at most 256 waiting at once; a timetag further ahead
+or over that count runs at once, counted and logged at most once a minute, and
+one held more than 0.1 s is counted and logged the same way (B312: a sender whose clock ran 40 s ahead delayed its GO by 40 s, and a flood
+of future bundles held one closure each for up to an hour). Parameter
 messages are applied on the DMX queue, and one that leaves the resolved value
 as it was publishes nothing (B285: a 64 KiB bundle of one message cost about
 4000 publishes of 0.12 ms each at the limits); cue, show and timecode commands
 are handed from there to the engine's command queue (B198, `Engine.handOver`), the
-same serial queue as MIDI's cue actions, and run there one at a time in arrival
+same serial queue as MIDI's cue actions (commands that arrive in the second
+between the OSC listener's start and the end of `Engine.start`, where the engine
+wires its handler with `DMXStore.wire`, are held, MIDI cue actions with them:
+GO and BACK as their net count clamped to one press, otherwise the last go-to,
+show lock, show mode, timecode enable and project load; a held go-to drops the
+held GO/BACK count, a held load drops the
+cue commands held before it and the engine queues those held after it behind the
+load's revert; they run first, in arrival order, B326), and run there one at a time in arrival
 order (arrival = the order the DMX queue takes the datagrams in: not kept when
 two UDP flows start at the same moment, where a few datagrams of one flow were
 seen coming out of the other flow's `NWConnection` receive callback, cause
@@ -4860,10 +5096,12 @@ Every cue go invalidates `/fanous/cue` so it is re-sent unchanged. Output is OSC
 bundles with timetag 1 (a real timestamp would be delayed by a receiver whose
 clock runs behind) packed under 1 200 bytes. A subscriber whose port is its
 source port, and the fixed target once it sends from that port, are answered on
-their inbound flow (from port 8000): an outbound `NWConnection` to a host:port
-that has a flow into the listener fails with EADDRINUSE. Others get one
+their inbound flow (from port 8000). Others get one
 outbound UDP `NWConnection` each (a confirm to another port: one connection,
-cancelled after the send). Source hosts keep their IPv6 scope for these
+cancelled after the send), bound to a port the kernel picks: left to itself,
+Network.framework took the OSC listener's port as the local one for a host:port
+that had sent to it, also after that flow and its listener were gone, and the
+connection stayed in `waiting(EADDRINUSE)` (B352). Source hosts keep their IPv6 scope for these
 connections; named hosts are compared without it. The fixed target is
 `oscFeedback {host, port, prefix?}` in `settings.json` (`MachineSettings`, decoded
 field by field so a bad value never drops the role passwords; problems are
@@ -4990,7 +5228,12 @@ grandMA3 onPC, Eos Nomad and MagicQ during Phase 7.
   states; `frames(at:)` extrapolates for the chase and returns nil once lost.
   `LTCInput` runs an `AVAudioEngine` input graph with an `AVAudioSinkNode`
   (device picked by name through CoreAudio, microphone permission requested
-  once) and feeds the Core `LTCDecoder`; `MTCInput` opens a CoreMIDI UMP
+  once) and feeds the Core `LTCDecoder` in place on the callback's buffer;
+  decoded frames go through a 16-frame lock-free ring to a serial delivery
+  queue, which updates the clock and the cue triggers, so the real-time
+  callback allocates nothing and takes no lock (B308); the delivery queue takes
+  the clock's Mutex and allocates about 2 per frame for the hop to the cue
+  runner, and a frame that finds the ring full is dropped and logged; `MTCInput` opens a CoreMIDI UMP
   (MIDI 1.0 protocol) input port, assembles quarter frames (+2 frames) and
   reads full-frame SysEx (hot-plug since B64, §15.1). The compositor chases in the `timecode` play mode:
   `(tc − projectOffset − layerOffset) / rate × fileFps`, looped inside
@@ -5299,8 +5542,9 @@ the packet codec) is built (PR #31), and so are step 3 (the engine, §23.8) and 
 ### 23.2 The clock packet
 
 The master machine sends one UDP packet per compositor tick (only while at
-least one of its layers is a master; a 1 Hz keepalive otherwise), 22 B per
-master layer plus a 34 B header (738 B for 32 layers), little-endian:
+least one of its layers is a master; a 1 Hz keepalive otherwise), 31 B per
+master layer (a 22 B record and a 9 B range) plus a 34 B header (1026 B for
+32 layers), little-endian:
 
 ```
 FanousSync v1
@@ -5312,7 +5556,23 @@ FanousSync v1
       u16 mediaKey (packed folder/file), f32 fps
       f64 position (media frames), i8 direction, u8 finished
       f32 rate (media frames per second as the clock really advances: speed × master speed × fps × direction; 0 when frozen, finished or paused, and while a once mode or a bounce shows the end frame it moves towards, B383)
+  then per master layer, in the same order (B426):
+      u32 inFrame, u32 outFrame (the master's range in its media frames: in and out as its clock applies them, clamped to the file, out not before in)
+      u8 playMode (PlayMode raw value: 0 loop, 1 loop reverse, 6 bounce, …)
 ```
+
+- **The range block (B426)** comes after the last layer record, so the bytes
+  before it are the packet as it was, and a receiver before B426 (which
+  ignores trailing bytes) reads the same records and nothing else: it keeps
+  the old behaviour at a seam (below). A receiver since B426 reads the block
+  when the packet is long enough for it, else takes the layers without a
+  range (a sender before B426). The block is found by its length alone, so
+  a later block goes after this one, and a sender that sends a later block
+  always sends this one. The version stays 1: the two directions mix,
+  each slave doing what its own version does. A range with its in frame after
+  its out frame, or an out frame beyond 1e9, is no range: that layer follows
+  as before B426 (no sender makes one; it leaves the value free for a later
+  "no range for this layer").
 
 - **Where it goes:** the subnet broadcast address of the sync interface
   (default: the interface of universe 1, or the first non-loopback one), UDP
@@ -5325,6 +5585,16 @@ FanousSync v1
   triple-buffered packet slot at the end of its CPU work (no allocation, no
   socket on the compositor thread); a sender thread wakes on a semaphore
   and sends the newest slot. Same pattern as the parameter triple buffer.
+  The slot carries the tick's time; the sender moves each position on by
+  `rate × (send time − tick time)` and sends its own time as `sendTime`
+  (B425), so a slave aging the entry from its arrival is not behind by the
+  tick's CPU work and the thread's wake. Measured on one Mac (60 Hz, one
+  master layer, a loaded Mac): tick start to `sendto` 0.13–0.17 ms at the
+  median (0.11–0.13 ms to the slot, then 0.02–0.04 ms), max 4–13 ms; the
+  slave's position against the master's clock at the same target went from
+  −0.27 to −0.29 ms at the median to −0.13 to −0.14 ms, what is left being
+  the loopback delivery. A slot time more than 100 ms back (or ahead) is not
+  a send delay: the tick's own positions go out.
   The socket is non-blocking (B123): a full send buffer drops the packet and
   counts it (`packetsDropped` in `live.sync` and `/metrics`).
 - **Receiver:** one socket bound to `0.0.0.0:port` with `SO_REUSEPORT`
@@ -5360,9 +5630,16 @@ not call `LayerClock.advance`. With a fresh table entry for its group
 
 ```
 age      = now − receivedAt                         (local clock only; no clock sync between machines)
-position = (entry.position + entry.rate × age) × slaveFps / entry.fps, clamped to the slave file's range
+position = range(entry.position + entry.rate × age) × slaveFps / entry.fps, clamped to the slave file's range
 direction, finished = entry's
 ```
+
+`range` keeps the extrapolated position within the master's range as the
+master's own clock keeps it (B426): looped in a loop mode, turned at the ends
+of a bounce, held at the in and out frame in every other mode; without a range
+in the entry (a master before B426) it is the position itself. A freewheeling
+slave keeps to the range too; through a bounce's turn it has no direction to
+turn with and hovers at the turning frame until the next packet.
 
 The position is copied every tick, never integrated, so no error can
 accumulate: the difference between master and slave is bounded by packet
@@ -5494,7 +5771,10 @@ differs from the text above:
   own clock. A layer that stops following gets direction forward and
   "not finished" back (the master's were never its own).
 - **Freewheel wraps like a loop, lock clamps**: a shorter slave file holds its
-  last frame while locked and loops while freewheeling.
+  last frame while locked and loops while freewheeling. While it holds, the
+  slave reads locked with `offsetMs` 0 and its audio is silent (B400): active
+  at 1× on a clock that stands still, the producer reseeked every 100 ms and
+  repeated the same 100 ms of sound.
 - The slave's black end (`finished` with a once-black mode) comes from its
   own play mode; the packet has no such flag.
 - **Local masters** go into the compositor's copy of the table right after
@@ -5531,10 +5811,18 @@ differs from the text above:
   25p on 25 Hz for entries 1.7–8 ms old, in general about 40 ms minus the
   age); `jumped` fires at most once per seam at 100 %, with the audio already
   silent at rate 0. A two-frame bounce range is all end frames: the slave
-  follows it frame by frame with ±20 ms `offsetMs` per tick, audio silent. A
-  loop's wrap with in and out points, and a
-  master stepping more than one frame per tick, can still show the frame past
-  the seam for a tick: that needs the in and out points in the packet (B426).
+  follows it frame by frame with ±20 ms `offsetMs` per tick, audio silent.
+  That rate 0 is what a slave before B426 still relies on; it shows the frame
+  past the seam for a tick at a loop's wrap with in and out points, and at an
+  end when the master steps more than one frame per tick. Since B426 the
+  packet carries the master's range and a slave keeps its extrapolation within
+  it (§23.3). Measured on two engines on one Mac with the slave's entries
+  16 ms old: 25p on 60 Hz looping frames 20–39 showed frame 40 (19 in reverse)
+  at 19–25 of 24–25 wraps before, and 60p at 250 % showed 80 or 39 at 55 of 56
+  loop wraps, 26 ticks of bounce turns and 30 ticks over 29 once ends; with the
+  range none in the same runs at 3 ms and at 12 ms of age. Each side of a
+  mixed pair decodes the other's packets (no decode errors) and keeps the
+  behaviour of its own version as a slave.
 - `live.sync` carries packet totals (`packetsIn`, `packetsOut`,
   `packetsDropped` since B123, `decodeErrors`) and the machine id instead of `packetsPerSecond`; the UI
   shows the totals. A master's `name` is shown for masters on this machine only.

@@ -25,14 +25,16 @@ public struct UniverseInfo: Encodable, Sendable {
     public var packets: Int
     public var source: String
     public var ageSeconds: Double
-    /// B347: what the caps (B271) did on this universe since the engine started; absent when nothing.
+    /// Two Art-Net senders: the first in control, the other standby (B306); Art-Net cannot rank them.
+    public var conflict: Bool
+    /// B347: what the caps did on this universe since the engine started; absent when nothing.
     public var limits: Limits? = nil
 
-    /// Packets of new sACN sources refused (16 per universe), sACN sources replaced by a higher priority, Art-Net senders
-    /// replaced past 16: per kind the count since the engine started and the seconds since the last one; a kind that never
-    /// happened is absent.
+    /// Packets of new sACN sources refused (16 per universe), sACN sources replaced by a higher priority, packets of a
+    /// third Art-Net sender ignored (one in control, one standby): per kind the count since the engine started and the
+    /// seconds since the last one; a kind that never happened is absent.
     public struct Limits: Encodable, Sendable, Equatable {
-        public var sourcesRefused: Count?, sourcesReplaced: Count?, sendersReplaced: Count?
+        public var sourcesRefused: Count?, sourcesReplaced: Count?, sendersIgnored: Count?
         public struct Count: Encodable, Sendable, Equatable {
             public var count: Int
             public var ageSeconds: Double
@@ -66,9 +68,9 @@ public struct LiveSnapshot: Encodable, Sendable {
 
 /// Owns the universe table and one resolver per fixture that exists, patched or not (DESIGN.md §6.6). Everything
 /// runs on `queue` (the DMX queue of ADR-0002); `snapshot()` is the only
-/// cross-thread read and copies.
-/// ponytail: `resolve` allocates one array per fixture patched on the universe, per packet
-/// (`ChannelMap.rawValues`); preallocated buffers per fixture if that shows in a profile.
+/// cross-thread read and copies. A packet costs the queue no allocation once its universes are held and its sources
+/// known, HTP merges included; a new source, name or priority makes the universe's source text again, and so do two
+/// equal-priority senders in highest mode, which swap the winner every packet (B307).
 public final class DMXStore: @unchecked Sendable {
     public let queue = DispatchQueue(label: "org.fanous.dmx", qos: .userInteractive)
     private let logger: Logger
@@ -176,17 +178,55 @@ public final class DMXStore: @unchecked Sendable {
         expireUI(at: now)
     }
 
+    /// Art-Net's dmxToPhoton starts when the queue runs the packet: Network.framework gives a listener's UDP flows no
+    /// receive time (B311).
     func receive(artnet packet: ArtDmx, from source: String, at now: TimeInterval = DMXStore.now) {
         for universe in table.apply(artnet: packet, from: source, at: now) {
             announce(universe, source: source)
-            resolve(universe: universe, at: now)
+            resolve(universe: universe, at: now, receivedAt: now)
+        }
+        for notice in table.takeNotices() { tell(notice, at: now) }
+    }
+
+    /// ArtAddress AcCancelMerge from `source` (B306): on every universe with two senders the next ArtDmx decides.
+    func cancelMerge(from source: String, at now: TimeInterval = DMXStore.now) {
+        table.cancelMerge(from: source, at: now)
+    }
+
+    /// When a universe last logged each kind of Art-Net notice: once a minute per universe and kind at most (logging
+    /// takes a lock and writes, on the DMX queue).
+    private var noticeLogged: [UniverseTable.Notice.Key: TimeInterval] = [:]
+
+    private func tell(_ notice: UniverseTable.Notice, at now: TimeInterval) {
+        let key = UniverseTable.Notice.Key(universe: notice.universe, kind: notice.kind)
+        if let last = noticeLogged[key], now - last < 60 { return }
+        noticeLogged[key] = now
+        switch notice.kind {
+        case .secondSender:
+            logger.warning(
+                "two Art-Net senders on one universe; Art-Net has no priority: the first is in control, the other standby",
+                metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)"])
+        case .takenByCancel:
+            logger.info("Art-Net control of a universe taken (AcCancelMerge)", metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)"])
+        case .takenByTimeout:
+            logger.info(
+                "Art-Net control of a universe passed to the standby: the sender in control was silent for \(String(format: "%.1f", notice.silence)) s",
+                metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)"])
         }
     }
 
-    func receive(sacn packet: SACNData, from sender: String = "", at now: TimeInterval = DMXStore.now) {
+    /// The lapse of an Art-Net cancel (tests on the real clock widen it).
+    var artnetCancelLapse: TimeInterval {
+        get { table.cancelLapse }
+        set { table.cancelLapse = newValue }
+    }
+
+    /// `receivedAt`: when the packet reached the socket (the kernel's time, B311), where dmxToPhoton starts; `now`, the
+    /// time the queue runs it, stamps everything else (loss, latest wins), as before.
+    func receive(sacn packet: SACNData, from sender: String = "", at now: TimeInterval = DMXStore.now, receivedAt: TimeInterval? = nil) {
         for universe in table.apply(sacn: packet, from: sender, at: now) {
             announce(universe, source: packet.sourceName, priority: packet.priority)
-            resolve(universe: universe, at: now)
+            resolve(universe: universe, at: now, receivedAt: receivedAt ?? now)
         }
     }
 
@@ -235,8 +275,71 @@ public final class DMXStore: @unchecked Sendable {
         table.setFilters(named.compactMapValues { $0.subnets(in: list) })
     }
 
-    /// Cue, show and timecode commands from OSC go to the engine (Phase 7); set on the DMX queue's behalf by the engine.
+    /// Cue, show and timecode commands from OSC go to the engine (Phase 7). The engine sets it with `wire`; a test may
+    /// set it directly before the first datagram.
     nonisolated(unsafe) public var onCommand: (@Sendable (OSCCommand) -> Void)?
+    /// B326: commands that came before `wire` (the OSC listener and MIDI are up about a second before the engine can run
+    /// them), with their message and time, run in order by `wire`, held as an operator meant them: GO and BACK as their
+    /// net count (GO +1, BACK −1, at most one press either way, none for a net 0: two GOs pressed because nothing
+    /// happened would skip a cue); otherwise the last of each kind (go-to, show lock, show mode, timecode enable,
+    /// project load). A go-to drops the GO/BACK count held before it (presses after it count from there and run after
+    /// it); a project load drops the cue commands held before it. At most six entries. DMX queue only.
+    private var early: [(command: OSCCommand, message: OSCMessage?, at: TimeInterval)] = []
+    private var presses = 0
+    private var heldLogged = false
+
+    private static func kind(_ command: OSCCommand) -> Int {
+        switch command {
+        case .cueGo, .cueBack: 0
+        case .cueGoto: 1
+        case .showLock: 2
+        case .showMode: 3
+        case .timecodeEnable: 4
+        case .projectLoad: 5
+        case .setParameter, .setMedia, .retrigger: 6  // never held: they go to the resolvers
+        }
+    }
+
+    private func hold(_ command: OSCCommand, _ message: OSCMessage?, at now: TimeInterval) {
+        if !heldLogged {
+            heldLogged = true
+            logger.info("OSC/MIDI command held until the engine is ready", metadata: ["command": "\(command)"])
+        }
+        let kind = Self.kind(command)
+        // a load drops every held cue command, a go-to the held GO/BACK count: presses after it count from there
+        early.removeAll { Self.kind($0.command) == kind || (kind == 5 && Self.kind($0.command) <= 1) || (kind == 1 && Self.kind($0.command) == 0) }
+        switch command {
+        case .cueGo, .cueBack:
+            presses += command == .cueGo ? 1 : -1
+            guard presses != 0 else { return }
+            let net: OSCCommand = presses > 0 ? .cueGo : .cueBack
+            early.append((net, message.map { _ in OSCMessage(net == .cueGo ? "/fanous/cue/go" : "/fanous/cue/back") }, now))
+        case .projectLoad, .cueGoto:
+            presses = 0
+            early.append((command, message, now))
+        default:
+            early.append((command, message, now))
+        }
+    }
+
+    /// Hands cue, show and timecode commands to `handler` from now on, first those that came before it (any thread; it
+    /// is set on the DMX queue, which reads it). A held cue command that came after a held project load goes to
+    /// `afterLoad` instead, which runs it after the load (the engine queues it behind the revert).
+    public func wire(
+        onCommand handler: @escaping @Sendable (OSCCommand) -> Void, afterLoad: (@Sendable (OSCCommand) -> Void)? = nil
+    ) {
+        queue.async { [self] in
+            onCommand = handler
+            var loaded = false
+            for (command, message, at) in early {
+                if let message { log(message, at: at, sweeps: false) }
+                if loaded, Self.kind(command) <= 1 { (afterLoad ?? handler)(command) } else { handler(command) }
+                if case .projectLoad = command { loaded = true }
+            }
+            early = []
+            presses = 0
+        }
+    }
 
     /// `message`: the OSC message the command came from, logged for `live.osc.recent` when the command reaches a
     /// fixture or is handed to the engine (which may still refuse it, as before B176).
@@ -262,7 +365,11 @@ public final class DMXStore: @unchecked Sendable {
             }
         default:
             if onCommand != nil, let message { log(message, at: now, sweeps: false) }
-            if let onCommand { onCommand(command) } else { logger.info("OSC command not wired", metadata: ["command": "\(command)"]) }
+            if let onCommand {
+                onCommand(command)
+            } else {
+                hold(command, message, at: now)
+            }
             return
         }
         // a parameter is a fader: a sweep on one address holds one row; media select and retrigger are single presses
@@ -352,7 +459,8 @@ public final class DMXStore: @unchecked Sendable {
             }
             lines -= 1
             announced.insert(pair)
-            let what = priority.map { "\(universe) from \(source) (priority \($0))" } ?? "\(universe) from \(source)"
+            let what = priority.map { "\(universe) from \(source) (priority \($0))" }
+                ?? (table.isStandby(universe, source) ? "\(universe) from \(source) (standby)" : "\(universe) from \(source)")
             logger.info("DMX receiving", metadata: ["universe": "\(what)"])
         }
         lastAnnounced = pair
@@ -376,20 +484,22 @@ public final class DMXStore: @unchecked Sendable {
             return
         }
         logger.warning(
-            "DMX limits reached in the last minute: \(limits.universes) packets of universes past \(UniverseTable.maxEntries) held refused; \(limits.sources) packets of new sACN sources refused, \(limits.replaced) sACN sources replaced by a higher priority (\(SACNUniverseMerger.maxSources) per universe); \(limits.senders) Art-Net senders replaced (\(ArtNetUniverseState.maxSenders) per universe)")
+            "DMX limits reached in the last minute: \(limits.universes) packets of universes past \(UniverseTable.maxEntries) held refused; \(limits.sources) packets of new sACN sources refused, \(limits.replaced) sACN sources replaced by a higher priority (\(SACNUniverseMerger.maxSources) per universe); \(limits.senders) packets of a third Art-Net sender ignored (an owner and a standby per universe)")
         limits = UniverseTable.Refusals()
         lastWarned = now
     }
 
-    private func resolve(universe: UniverseID, at time: TimeInterval) {
+    private func resolve(universe: UniverseID, at time: TimeInterval, receivedAt: TimeInterval) {
         guard let slots = table.slots(for: universe) else { return }
         var changed = false
         for entry in patch.entries where entry.universe == universe {
-            guard let raw = ChannelMap.rawValues(mode: entry.fixture.mode, slots: slots, address: entry.address) else { continue }
-            if resolvers[entry.fixture]?.updateDMX(raw, at: time) == true { changed = true }
+            // by index: `resolvers[fixture]?.updateDMX` allocated on every call (B307)
+            if let i = resolvers.index(forKey: entry.fixture), resolvers.values[i].updateDMX(slots: slots, address: entry.address, at: time) == true {
+                changed = true
+            }
         }
         // an identical refresh (most packets in a steady show) rebuilds nothing; the render side keeps the last snapshot
-        if changed { publish(receivedAt: time, at: time) }
+        if changed { publish(receivedAt: receivedAt, at: time) }
     }
 
     /// ponytail: iterates the resolver dictionary on every publish (a DMX packet or OSC value that changed a value, every
@@ -515,6 +625,24 @@ public final class DMXStore: @unchecked Sendable {
     /// The value a parameter shows now (MIDI pickup); nil when the fixture does not exist.
     public func resolvedRaw(_ fixture: FixtureRef, _ parameter: ParameterID) -> UInt16? {
         queue.sync { resolvers[fixture]?.resolved(parameter).raw }
+    }
+
+    /// Where a cue's fades start (B446), in one sync: under ltp what the parameter shows (a console that moved it since
+    /// included), under the other policies the internal slot's value (the cue's own, or the UI, OSC or MIDI value that
+    /// replaced it): a console above the cue under htp is no level of the cue list's, and a fade from it would hold that
+    /// level after the console is pulled down. nil (the cue list's own value then): no such fixture, or nothing holds the
+    /// parameter (under ltp neither an internal source nor a console). A new resolver gets the cue values first
+    /// (`applyPatch`), so the slot holds the cue's value unless a UI, OSC or MIDI value replaced it.
+    public func fadeStarts(_ keys: [(FixtureRef, ParameterID)]) -> [UInt16?] {
+        queue.sync {
+            keys.map { fixture, parameter in
+                resolvers[fixture].flatMap { resolver in
+                    guard resolver.policy == .ltp else { return resolver.internalValue(parameter) }
+                    let resolved = resolver.resolved(parameter)
+                    return resolved.source == .none ? nil : resolved.raw
+                }
+            }
+        }
     }
 
     /// Compare (`output.show`): `preset` on outputs `ids` for 5 s from now, or 0 to end it.
@@ -689,10 +817,10 @@ public final class DMXStore: @unchecked Sendable {
         let universes = statuses.map { status in
             UniverseInfo(
                 id: status.universe.description, active: status.active, packets: status.packets, source: status.source,
-                ageSeconds: status.lastSeen > 0 ? age(status.lastSeen) : -1,
+                ageSeconds: status.lastSeen > 0 ? age(status.lastSeen) : -1, conflict: status.conflict,
                 limits: status.limits.map { l in
                     let count = { (c: UniverseLimits.Count) in c.count > 0 ? UniverseInfo.Limits.Count(count: c.count, ageSeconds: age(c.at)) : nil }
-                    return UniverseInfo.Limits(sourcesRefused: count(l.sourcesRefused), sourcesReplaced: count(l.sourcesReplaced), sendersReplaced: count(l.sendersReplaced))
+                    return UniverseInfo.Limits(sourcesRefused: count(l.sourcesRefused), sourcesReplaced: count(l.sourcesReplaced), sendersIgnored: count(l.sendersIgnored))
                 })
         }
         var fixtures: [String: [ResolvedParameterInfo]] = [:]

@@ -19,7 +19,7 @@ import Testing
         var samples: [[UInt8]] {
             switch self {
             // the captures hold ArtPoll and ArtDmx only; the hand-built ArtTimeCode reaches the third opcode
-            case .artNet: CaptureTests.files("artnet").compactMap { try? Array(Data(contentsOf: $0)) } + [ArtNetTests.timeCodeFixture]
+            case .artNet: CaptureTests.files("artnet").compactMap { try? Array(Data(contentsOf: $0)) } + [ArtNetTests.timeCodeFixture, ArtAddress(command: ArtAddress.cancelMerge).encoded()]
             case .sacn: CaptureTests.files("sacn").compactMap { try? Array(Data(contentsOf: $0)) }
             case .osc:
                 [
@@ -54,7 +54,7 @@ import Testing
             case .sync:
                 {
                     var buffer: [UInt8] = []
-                    SyncPacket(machineID: SyncPacketTests.machine, tick: 1, sendTime: 2, layers: (0..<3).map(SyncPacketTests.layer)).encode(into: &buffer)
+                    SyncPacket(machineID: SyncPacketTests.machine, tick: 1, sendTime: 2, layers: (0..<3).map { SyncPacketTests.layer($0) }).encode(into: &buffer)
                     return [buffer]
                 }()
             case .midi:

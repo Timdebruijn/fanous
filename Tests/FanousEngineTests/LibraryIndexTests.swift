@@ -142,6 +142,8 @@ struct LibraryIndexTests {
     @Test func writesUnderHiddenOrUnderscoreNamesStartNoRescan() async throws {
         let root = try tempDir("fanous-library")
         try Self.touch(root.appending(path: "001_Show/001_a.mov"))
+        // written long ago: a file written just now is scanned again until it settles (B430), which this test would count
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: root.appending(path: "001_Show/001_a.mov").path)
         let index = LibraryIndex(root: root, cacheDirectory: try tempDir("fanous-library-cache"), logger: testLogger)
         index.start()
         defer { index.stop() }
@@ -179,23 +181,267 @@ struct LibraryIndexTests {
         #expect(!LibraryIndex.ignoredEvent("/elsewhere/_x", watched: "/r"), "a path outside the root rescans")
     }
 
-    /// B329: a rescan that finds the files the last one left keeps `scannedAt` and calls no change hook; a changed file does.
+    /// B329: a rescan that finds the files the last one left keeps `scannedAt` and calls no change hook. B430: a file that
+    /// changes starts waiting (a change: its tile reads "probing…"), stays waiting while it changes again (no change), and
+    /// is a change once more when it is no longer being written. No step depends on how long the test takes: the file
+    /// starts with an old date (with the date of its making it counted as being written for 2 s, and the checks held only
+    /// while the test got that far within them: seen failing on a loaded Mac), "still being written" is judged against the
+    /// last scan, and the settle time since a listing runs on the index's injected uptime clock, which the test advances.
     @Test func aRescanOfTheSameFilesKeepsScannedAt() async throws {
         let root = try tempDir("fanous-library")
-        try Self.touch(root.appending(path: "001_Show/001_a.mov"))
+        let file = root.appending(path: "001_Show/001_a.mov")
+        try Self.touch(file)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -120)], ofItemAtPath: file.path)
         let index = LibraryIndex(root: root, cacheDirectory: try tempDir("fanous-library-cache"), logger: testLogger)
+        let clock = TestClock()
+        index.uptime = { clock.read() }
         final class Changes: Sendable { let count = Atomic<Int>(0) }
         let changes = Changes()
         index.onChange = { changes.count.wrappingAdd(1, ordering: .relaxed) }
         index.rescan()
         let stamp = index.snapshot.scannedAt
         #expect(stamp > 0 && changes.count.load(ordering: .relaxed) == 1)
-        try await Task.sleep(for: .milliseconds(20))
+        try await Task.sleep(for: Self.pause)
         index.rescan()
         #expect(index.snapshot.scannedAt == stamp && changes.count.load(ordering: .relaxed) == 1)
-        try Self.touch(root.appending(path: "001_Show/001_a.mov"), bytes: 32)
+        try Self.touch(file, bytes: 32)
+        try await Task.sleep(for: Self.pause)
         index.rescan()
-        #expect(index.snapshot.scannedAt > stamp && changes.count.load(ordering: .relaxed) == 2, "a new size is a change")
+        let waiting = index.snapshot.scannedAt
+        #expect(waiting > stamp && changes.count.load(ordering: .relaxed) == 2, "a file that changed since the last scan starts waiting: a change")
+        try Self.touch(file, bytes: 64)
+        try await Task.sleep(for: Self.pause)
+        index.rescan()
+        #expect(index.snapshot.scannedAt == waiting && changes.count.load(ordering: .relaxed) == 2, "a file still being written changed")  // B430
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: file.path)
+        try await Task.sleep(for: Self.pause)
+        index.rescan()
+        #expect(index.snapshot.scannedAt == waiting, "a new date since the last scan: still being written")
+        try await Task.sleep(for: Self.pause)
+        clock.set(10)  // past the settle time since that scan
+        index.rescan()
+        #expect(index.snapshot.scannedAt > waiting && changes.count.load(ordering: .relaxed) == 3, "settled: a change")
+    }
+    /// Between the steps of `aRescanOfTheSameFilesKeepsScannedAt`; 2.5 s here (past the 2 s date window) must not change
+    /// its result.
+    static let pause: Duration = .milliseconds(20)
+
+    /// B430: a file whose date lies in the past but whose size grew since the last scan (a server clock that is off, a date
+    /// set only at close, a 2 s date resolution) is still being written: not queued for a probe until a scan finds it as the
+    /// one before. No probe thread: the queue is read right after each scan.
+    @Test func aFileThatGrewSinceTheLastScanWaitsWhateverItsDate() throws {
+        let root = try tempDir("fanous-library")
+        let file = root.appending(path: "001_Show/001_a.mov")
+        let date = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 - 60).rounded())
+        try Self.touch(file)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        let index = LibraryIndex(root: root, cacheDirectory: try tempDir("fanous-library-cache"), logger: testLogger)
+        let clock = TestClock()
+        index.uptime = { clock.read() }
+        index.rescan()
+        #expect(index.pendingProbeCount == 1, "a new file with an old date is queued at once")
+        try Self.touch(file, bytes: 32)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        index.rescan()
+        #expect(index.pendingProbeCount == 0, "queued although it grew since the last scan")
+        #expect(index.snapshot.folders.first?.items.first?.status == .probing)
+        clock.set(3)  // past the settle time since that scan
+        index.rescan()
+        #expect(index.pendingProbeCount == 1, "not queued once settled")
+    }
+
+    /// B430: a change moves the listing a waiting file is compared with: on the injected clock, listed at 0, grown at 1.5,
+    /// a scan at 2.1 still waits (0.6 s since the change), one at 3.6 settles.
+    @Test func aChangeMovesTheListingItIsComparedWith() throws {
+        let (index, file, date) = try Self.listedFile()
+        let clock = TestClock()
+        index.uptime = { clock.read() }
+        index.rescan()
+        try Self.grow(file, to: 32, keeping: date)
+        index.rescan()
+        #expect(index.pendingProbeCount == 0, "queued although it grew")
+        clock.set(1.5)
+        try Self.grow(file, to: 64, keeping: date)
+        index.rescan()
+        clock.set(2.1)
+        index.rescan()
+        #expect(index.pendingProbeCount == 0, "settled 0.6 s after it changed: the listing did not move")
+        clock.set(3.6)
+        index.rescan()
+        #expect(index.pendingProbeCount == 1, "not queued 2.1 s after it changed")
+    }
+
+    /// B430: a listing is dated when its file is stat'd, not when the scan started: on a slow volume scan A reaches the
+    /// file 1.5 s after it started and finds it changed; scan B, brought forward to 2.0, reaches it at 2.1 and must not
+    /// settle it, seen unchanged 0.6 s apart (the clock: one read before and one after each file's stat).
+    @Test func aListingIsDatedWhenItsFileIsStatted() throws {
+        let (index, file, date) = try Self.listedFile()
+        let clock = TestClock()
+        index.uptime = { clock.read() }
+        index.rescan()
+        try Self.grow(file, to: 32, keeping: date)
+        clock.set(0, 1.5)
+        index.rescan()
+        clock.set(2.0, 2.1)
+        index.rescan()
+        #expect(index.pendingProbeCount == 0, "settled, seen unchanged 0.6 s apart")
+        clock.set(3.6)
+        index.rescan()
+        #expect(index.pendingProbeCount == 1)
+    }
+
+    /// An index (not started) on one movie file with a date a minute old.
+    static func listedFile() throws -> (LibraryIndex, URL, Date) {
+        let root = try tempDir("fanous-library")
+        let file = root.appending(path: "001_Show/001_a.mov")
+        let date = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 - 60).rounded())
+        try touch(file)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        return (LibraryIndex(root: root, cacheDirectory: try tempDir("fanous-library-cache"), logger: testLogger), file, date)
+    }
+
+    static func grow(_ file: URL, to bytes: Int, keeping date: Date) throws {
+        try touch(file, bytes: bytes)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+    }
+
+    /// B430: an uptime clock a test sets: `set(a, b, …)` answers a, then b, … one per read and then the last for good.
+    final class TestClock: Sendable {
+        private let values = Mutex<[Double]>([0])
+        func set(_ first: Double, _ rest: Double...) { values.withLock { $0 = [first] + rest } }
+        func read() -> Double { values.withLock { $0.count > 1 ? $0.removeFirst() : $0[0] } }
+    }
+
+    /// B430: a waiting file settles only at a scan `settleTime` after the listing it is compared with: two scans back to back
+    /// (a settle rescan and an event's, a Rescan) both see the same size and date between two writes of a copy, which
+    /// settled it in the middle of the copy. A change moves the listing it is compared with. No probe thread, no clock: the
+    /// queue is read right after each scan.
+    @Test func aWaitingFileDoesNotSettleAtAScanTooSoon() throws {
+        let root = try tempDir("fanous-library")
+        let file = root.appending(path: "001_Show/001_a.mov")
+        let date = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 - 60).rounded())
+        try Self.touch(file)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        let index = LibraryIndex(root: root, cacheDirectory: try tempDir("fanous-library-cache"), logger: testLogger)
+        index.settleTime = 30  // never reached here
+        index.rescan()
+        try Self.touch(file, bytes: 32)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        index.rescan()
+        #expect(index.pendingProbeCount == 0, "queued although it grew")
+        index.rescan()
+        #expect(index.pendingProbeCount == 0, "settled at a scan right after the one that saw it grow")
+        index.rescan()
+        #expect(index.pendingProbeCount == 0)
+        #expect(index.snapshot.folders.first?.items.first?.status == .probing)
+    }
+
+    /// B430: a queued probe whose file a later scan listed under another key (being written again) reads nothing.
+    @Test func aProbeOfAFileThatChangedSinceItWasQueuedIsSkipped() throws {
+        let root = try tempDir("fanous-library")
+        let file = root.appending(path: "001_Show/001_a.png")
+        try Self.png(file)
+        let index = LibraryIndex(root: root, cacheDirectory: try tempDir("fanous-library-cache"), logger: testLogger)
+        index.rescan()
+        index.probe(file, listedAs: "\(file.path)|0|0|v2")
+        #expect(index.probes.load(ordering: .relaxed) == 0)
+        #expect(index.snapshot.folders.first?.items.first?.status == .probing, "a result landed")
+    }
+
+    /// B430: a pending settle rescan (2 s) is brought forward by a request for a sooner one (an FSEvents burst, Rescan).
+    @Test func aSoonerRescanBringsAPendingOneForward() async throws {
+        let root = try tempDir("fanous-library")
+        try FileManager.default.createDirectory(at: root.appending(path: "001_Show"), withIntermediateDirectories: true)
+        let index = LibraryIndex(root: root, cacheDirectory: try tempDir("fanous-library-cache"), logger: testLogger)
+        index.start()
+        defer { index.stop() }
+        let scans = index.rescans.load(ordering: .relaxed)
+        index.scheduleRescan(after: 30)
+        index.scheduleRescan(after: 0.1)
+        #expect(await waitUntil(.seconds(5), every: .milliseconds(20)) { index.rescans.load(ordering: .relaxed) > scans }, "the sooner request waited for the later one")
+    }
+
+    /// B430: a file copied into a numbered folder (one append every 100 ms, as a copy grows it; on one open file, or opened
+    /// for each append, which gives FSEvents an event and a rescan each time) is not probed while
+    /// it grows, and its growth bumps no `scannedAt` (every client refetches `/api/library` on one); it shows "probing"
+    /// meanwhile and is probed once, after it stopped growing, with a new `scannedAt` for its result; nothing is written to
+    /// the cache while it grows. In show mode too.
+    /// The settle time is shortened to 1 s and the copy to 1.5 s; the measurements in PR #543 used 2 s and 20 s.
+    @Test(arguments: [(false, false), (false, true), (true, true)])
+    func aGrowingFileIsProbedOnceItStopsGrowing(inShow: Bool, reopen: Bool) async throws {
+        let root = try tempDir("fanous-library")
+        try Self.png(root.appending(path: "001_Show/001_a.png"))
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: root.appending(path: "001_Show/001_a.png").path)
+        let index = LibraryIndex(root: root, cacheDirectory: try tempDir("fanous-library-cache"), logger: testLogger)
+        final class Changes: Sendable { let count = Atomic<Int>(0) }
+        let changes = Changes()
+        index.onChange = { changes.count.wrappingAdd(1, ordering: .relaxed) }
+        index.thumbnailer = { _, _, _ in "t.jpg" }
+        index.paused = inShow
+        index.settleTime = 1  // above the 100 ms between appends with margin for a loaded Mac
+        index.start()
+        defer { index.stop() }
+        #expect(await waitUntil(every: .milliseconds(20)) { index.resolve(MediaKey(folder: 1, file: 1)) != nil }, "an old file is probed at once")
+        // its cache write comes at the drain, after it resolves: on the hosted VM it came after the baseline below once and
+        // counted as a write during the copy (0 probes of the copy, run 46727491887)
+        if !inShow { #expect(await waitUntil(every: .milliseconds(20)) { index.cacheWrites.load(ordering: .relaxed) == 1 }, "the setup file's cache write never came") }
+        let (scans, probes, changed) = (index.rescans.load(ordering: .relaxed), index.probes.load(ordering: .relaxed), changes.count.load(ordering: .relaxed))
+        let writes = index.cacheWrites.load(ordering: .relaxed)
+        let copy = root.appending(path: "001_Show/002_copy.mov")
+        FileManager.default.createFile(atPath: copy.path, contents: nil)
+        var handle = try FileHandle(forWritingTo: copy)
+        let seconds = 1.5
+        let chunk = Data(repeating: 7, count: 64 * 1024)
+        var copying: [LibraryItem.Status] = []
+        var (longest, last) = (Duration.zero, ContinuousClock.now)
+        for step in 0..<Int(seconds * 10) {
+            if reopen { try handle.close(); handle = try FileHandle(forWritingTo: copy); try handle.seekToEnd() }
+            try handle.write(contentsOf: chunk)
+            try await Task.sleep(for: .milliseconds(step == Self.stallAt ? 2600 : 100))
+            (longest, last) = (max(longest, ContinuousClock.now - last), ContinuousClock.now)
+            if let item = index.snapshot.folders.first?.items.first(where: { $0.file == 2 }) { copying.append(item.status) }
+        }
+        try handle.close()
+        let during = (index.rescans.load(ordering: .relaxed) - scans, index.probes.load(ordering: .relaxed) - probes, changes.count.load(ordering: .relaxed) - changed)
+        // A copy with a gap of half the settle time or more between two appends is the stalled copy of B518 (the file is
+        // read in the gap), not this test's steadily growing one: on a loaded Mac the 100 ms sleeps ran past 1 s (seen in a
+        // parallel suite run; a 2.6 s stall at one step gives the same failures). What happened during it is not judged then.
+        let steady = longest < .milliseconds(500)
+        if steady { #expect(index.cacheWrites.load(ordering: .relaxed) == writes, "the cache was written while the file grew") }
+        let stamp = index.snapshot.scannedAt
+        #expect(await waitUntil(.seconds(10), every: .milliseconds(50)) { index.snapshot.folders.first?.items.first { $0.file == 2 }?.status == .unreadable }, "not probed after the copy")
+        #expect(await waitUntil(every: .milliseconds(20)) { index.snapshot.scannedAt > stamp }, "the probe's result was not announced")
+        let after = (index.rescans.load(ordering: .relaxed) - scans, index.probes.load(ordering: .relaxed) - probes, changes.count.load(ordering: .relaxed) - changed)
+        print("B430 measure: \(inShow ? "show mode, " : "")\(seconds) s copy\(reopen ? ", reopened per append" : ""): during: \(during.0) rescans, \(during.1) probes, \(during.2) change hooks; until probed: \(after.0) rescans, \(after.1) probes, \(after.2) change hooks; statuses seen \(Set(copying.map(\.rawValue)).sorted())")
+        guard steady else { return print("B430 measure: not judged, the copy stalled for \(longest)") }
+        #expect(during.1 == 0, "probed while it grew")
+        #expect(after.1 == 1, "probed more than once")
+        #expect(Set(copying).isSubset(of: [.probing]), "shown as something else than probing while it grew")
+        #expect(during.2 <= 1, "the growth stamped scannedAt")  // the file appearing is one
+    }
+
+    /// The step of `aGrowingFileIsProbedOnceItStopsGrowing`'s copy that stalls for 2.6 s; nil: none. Set to 5, the test must
+    /// still pass, without judging what happened during the copy.
+    static let stallAt: Int? = nil
+
+    /// B299: the stamp a layer's failed open is compared with is that of a playable file only. A file replaced while a layer
+    /// opened it is listed as probing under its new key before the probe makes it playable under the same key: a stamp
+    /// taken while it was probing must differ from the playable one, or the failed open is never retried.
+    @Test func aFileStampsOnlyWhilePlayable() async throws {
+        let root = try tempDir("fanous-library")
+        let file = root.appending(path: "001_Show/001_a.png")
+        try Self.png(file)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: file.path)
+        let index = LibraryIndex(root: root, cacheDirectory: try tempDir("fanous-library-cache"), logger: testLogger)
+        index.rescan()  // not started: listed, not probed
+        let key = MediaKey(folder: 1, file: 1)
+        #expect(index.item(key)?.status == .probing)
+        let whileProbing = index.playableStamp(key)
+        index.start()
+        defer { index.stop() }
+        #expect(await waitUntil(every: .milliseconds(20)) { index.resolve(key) != nil })
+        #expect(index.playableStamp(key) != nil)
+        #expect(whileProbing != index.playableStamp(key), "a stamp taken while probing equals the playable one")
     }
 
     /// A 2×2 PNG: enough for the still probe to call it playable.
@@ -923,6 +1169,60 @@ struct LibraryIndexTests {
         let both = index.decoding(first) { index.decoding(first) { decodeMarkers(index) } }  // the second begins inside the first
         #expect(both.map(\.stops) == [1, 1])
         #expect(index.decoding(first) { decodeMarkers(index) }.first?.stops == 0)
+    }
+
+    /// B440, in the loader's order: the open's marker of a retry ends without its first frames (capped, retired), which
+    /// keeps the stop count; a long decode call after it is marked with the hang count, which an open stop does not raise;
+    /// only a decode that came through uses the open count up. A second `end()` does nothing.
+    @Test func aDecodeMarkerKeepsTheStopCountUntilADecodeComesThrough() throws {
+        let (root, cache, first, key) = try twoStills()
+        var index = LibraryIndex(root: root, cacheDirectory: cache, logger: testLogger)
+        try leaveDecodeMarker(index, path: first, key: key, stops: 0)
+        index = LibraryIndex(root: root, cacheDirectory: cache, logger: testLogger)
+        index.rescan()
+        let open = try #require(index.beginDecoding(first))
+        #expect(decodeMarkers(index).map(\.stops) == [1], "the retry, held")
+        open.end(clean: false)
+        #expect(decodeMarkers(index).isEmpty)
+        let hang = try #require(open.again())
+        #expect(decodeMarkers(index).map { [$0.stops] + ($0.hang == true ? [1] : []) } == [[0, 1]], "a long call: the hang kind, its own count")
+        hang.end()
+        let next = try #require(index.beginDecoding(first))
+        #expect(decodeMarkers(index).map(\.stops) == [1], "the count was used up without a decode that came through")
+        next.end()
+        next.end()
+        #expect(decodeMarkers(index).isEmpty)
+        let after = try #require(index.beginDecoding(first))
+        #expect(decodeMarkers(index).map(\.stops) == [0], "came through: the count is used")
+        after.end()
+        #expect(index.beginDecoding(try tempDir("fanous-outside").appending(path: "scene.png")) == nil)
+    }
+
+    /// B440: a stop in a long decode call counts in the hang kind: once, the next long call carries 1 while an open
+    /// carries 0; twice, the file is unreadable. A marker file without the field (engines before B440) is an open's.
+    @Test func aStopInALongDecodeCallCountsApart() throws {
+        let (root, cache, first, key) = try twoStills()
+        var index = LibraryIndex(root: root, cacheDirectory: cache, logger: testLogger)
+        try FileManager.default.createDirectory(at: index.decodingDirectory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(LibraryIndex.ProbeMarker(path: first.path, key: key, stops: 0, hang: true))
+            .write(to: index.decodingDirectory.appending(path: "hang.json"))
+        index = LibraryIndex(root: root, cacheDirectory: cache, logger: testLogger)
+        index.rescan()
+        let open = try #require(index.beginDecoding(first))
+        #expect(decodeMarkers(index).map(\.stops) == [0], "a hang stop does not raise the open count")
+        open.end()
+        let hang = try #require(open.again())
+        #expect(decodeMarkers(index).map(\.stops) == [1])
+        hang.end()
+        let later = try #require(open.again())
+        #expect(decodeMarkers(index).map(\.stops) == [1], "a long call that returned does not use the count up")
+        later.end()
+        try FileManager.default.createDirectory(at: index.decodingDirectory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(LibraryIndex.ProbeMarker(path: first.path, key: key, stops: 1, hang: true))
+            .write(to: index.decodingDirectory.appending(path: "hang2.json"))
+        index = LibraryIndex(root: root, cacheDirectory: cache, logger: testLogger)
+        index.rescan()
+        #expect(index.item(MediaKey(folder: 1, file: 1))?.status == .unreadable)
     }
 
     /// Review of B348: a decode that starts after `stop()` (the loader runs on until the process exits) writes no marker,

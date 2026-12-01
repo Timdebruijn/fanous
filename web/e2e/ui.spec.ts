@@ -1818,7 +1818,7 @@ test('preview: a viewer refused H.264 at the encoder limit shows JPEG at once an
   const figure = page.getByRole('figure');
   await expect.poll(() => subs, { timeout: previewTimeout }).toBe(1);
   // the refusal says `codec: "jpeg"`: JPEG at once (not after 5 s without a description), and its frames are drawn
-  await expect(figure.locator('figcaption')).toContainText(/^JPEG 5 fps · .* · H\.264 encoders busy/, { timeout: 3_000 });
+  await expect(figure.locator('figcaption')).toContainText(/^JPEG 5 fps · .* · H\.264 streams busy/, { timeout: 3_000 });
   const drawn = () => figure.locator('canvas').evaluate((c: HTMLCanvasElement) => c.getContext('2d')!.getImageData(c.width / 2, c.height / 2, 1, 1).data[3]);
   // B98: on CI's VM the engine has sent this refused stream no JPEG frame for 30 s (cause open): on a workstation one
   // must come; drawing is checked once a frame came, and a CI run without one records the engine's /metrics and is skipped (B99)
@@ -1843,7 +1843,7 @@ test('preview: a viewer refused H.264 at the encoder limit shows JPEG at once an
   test.skip(upgradedAt === 0, 'no H.264 description within 5 s of the move on this runner (B66, B95); JPEG fallback');
   expect(upgradedAt).toBe(1);  // on the one subscription the page sent
   // the page decodes it; on CI a decoder that fails (B98) may fall back to JPEG with its reason, a new subscription
-  const decoded = process.env.CI ? /^(H\.264 · |JPEG 5 fps · (?!.*encoders busy))/ : /^H\.264 · /;
+  const decoded = process.env.CI ? /^(H\.264 · |JPEG 5 fps · (?!.*streams busy))/ : /^H\.264 · /;
   await expect(figure.locator('figcaption')).toContainText(decoded, { timeout: previewTimeout });
   await load.close();
 });
@@ -2003,7 +2003,7 @@ test('preview: a refused viewer the engine moves to a stream that never delivers
   await page.getByRole('group', { name: 'Canvas', exact: true }).getByRole('button', { name: 'Canvas 2' }).click();
   const figure = page.getByRole('figure');
   const caption = figure.locator('figcaption');
-  await expect(caption).toContainText(/^JPEG 5 fps · .* · H\.264 encoders busy/, { timeout: previewTimeout });
+  await expect(caption).toContainText(/^JPEG 5 fps · .* · H\.264 streams busy/, { timeout: previewTimeout });
   // the moved case needs the refused stream's JPEG first: without a frame on it (the B99 symptom) the watchdog fires
   // before any move. A CI run without one records the engine's /metrics and is skipped, as in B86
   await expect.poll(() => jpegFrames, { timeout: 4_000 }).toBeGreaterThan(0).catch(async (error: unknown) => {
@@ -2012,7 +2012,7 @@ test('preview: a refused viewer the engine moves to a stream that never delivers
   });
   const drawn = () => figure.locator('canvas').evaluate((c: HTMLCanvasElement) => c.getContext('2d')!.getImageData(c.width / 2, c.height / 2, 1, 1).data[3]);
   await expect.poll(drawn).toBe(255);
-  await expect(caption).toContainText('H.264 encoders busy');  // still the refused stream
+  await expect(caption).toContainText('H.264 streams busy');  // still the refused stream
 
   // an encoder frees up: the engine moves the viewer to its own H.264 stream, which never delivers a frame
   frozen = true;
@@ -2023,7 +2023,7 @@ test('preview: a refused viewer the engine moves to a stream that never delivers
     if (!process.env.CI || !/Timeout \d+ms exceeded/.test((error as Error).message ?? '')) throw error;
     test.skip(true, 'the moved stream sent no description within 5 s on this runner (B66); JPEG fallback first');
   });
-  // before B95 the caption stayed "H.264 encoders busy" over a frozen picture; now it re-subscribes as JPEG, once
+  // before B95 the caption stayed "H.264 encoders busy" (now "H.264 streams busy") over a frozen picture; now it re-subscribes as JPEG, once
   await expect(caption).toContainText(/^JPEG 5 fps · no H\.264 stream from the engine/, { timeout: 10_000 });
   await page.waitForTimeout(1_000);  // the fallback stream has no watchdog: no further subscription
   expect(subs).toBe(2);

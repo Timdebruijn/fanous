@@ -30,6 +30,10 @@ public final class DisplayManager {
     private let logger: Logger
     private var registered = false
     private var pending: DispatchWorkItem?
+    /// AppKit's screens when the last change was reported. AppKit can list a hot-plugged display's `NSScreen` after the
+    /// CoreGraphics callbacks have settled; its own notification then reports the change (a window needs the screen).
+    var lastScreens: [CGDirectDisplayID] = []
+    private var screensObserver: NSObjectProtocol?
     /// Called on the main actor after the display set settled (300 ms after the last change).
     public var onChange: (@MainActor ([DisplayInfo]) -> Void)?
 
@@ -67,12 +71,27 @@ public final class DisplayManager {
         registered = true
         let pointer = Unmanaged.passUnretained(self).toOpaque()
         CGDisplayRegisterReconfigurationCallback(displayReconfigured, pointer)
+        lastScreens = Self.screenNumbers()
+        // also sent for changes that leave the screen set alone (the menu bar, the Dock): only a different set reports
+        screensObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) {
+            [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, DisplayManager.screenNumbers() != self.lastScreens else { return }
+                self.changed(flags: [])
+            }
+        }
+    }
+
+    static func screenNumbers() -> [CGDirectDisplayID] {
+        NSScreen.screens.compactMap { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value }.sorted()
     }
 
     public func stop() {
         guard registered else { return }
         registered = false
         CGDisplayRemoveReconfigurationCallback(displayReconfigured, Unmanaged.passUnretained(self).toOpaque())
+        if let screensObserver { NotificationCenter.default.removeObserver(screensObserver) }
+        screensObserver = nil
     }
 
     /// Several callbacks arrive per event (begin/end per display); act once they stop coming.
@@ -82,6 +101,7 @@ public final class DisplayManager {
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             let displays = Self.current()
+            lastScreens = Self.screenNumbers()
             logger.info("displays changed", metadata: ["count": "\(displays.count)", "names": "\(displays.map(\.name))"])
             onChange?(displays)
         }

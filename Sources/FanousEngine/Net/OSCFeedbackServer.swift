@@ -29,10 +29,10 @@ public final class OSCFeedbackServer: @unchecked Sendable {
     // queue only
     private var started = false
     private var table: OSCSubscriptions
-    private var limiter = OSCRateLimiter()
+    var limiter = OSCRateLimiter()  // tests raise its host limit before `start()`
     private var connections: [OSCSubscriptions.Key: NWConnection] = [:]
     /// Subscribers that listen on the port they send from (TouchOSC, the fixed target sending commands): answered on
-    /// their inbound flow, from port 8000. An outbound connection to the same host:port fails with EADDRINUSE.
+    /// their inbound flow, from port 8000, the port they send to. Others get a connection of their own (`outbound`).
     private var flows: [OSCSubscriptions.Key: @Sendable ([UInt8]) -> Void] = [:]
     private var timer: DispatchSourceTimer?
     private var addresses: [FixtureRef: [String]] = [:]
@@ -130,8 +130,8 @@ public final class OSCFeedbackServer: @unchecked Sendable {
 
     /// Every new inbound UDP flow: the fixed target's own one, or a confirmed subscriber's, becomes the way to reach
     /// it (B268: a subscriber whose flow was cancelled is answered on its new one from its next datagram). True for the
-    /// fixed target's: once that flow is cancelled, a connection of our own to the same host:port fails with
-    /// EADDRINUSE (measured), so the receiver keeps it.
+    /// fixed target's: the receiver keeps that flow, so the target is answered from the OSC port for as long as the
+    /// listener lives (after a failed listener, `outbound` reaches it from a port the kernel picks until it sends again).
     func adopt(_ source: OSCSource) -> Bool {
         let isFixed = fixed.map { $0.port == source.port && Self.sameHost($0.host, source.host) } ?? false
         queue.async { [self] in
@@ -145,12 +145,17 @@ public final class OSCFeedbackServer: @unchecked Sendable {
     }
 
     /// An inbound UDP flow was cancelled (B268): its reply closure is dead, so it is no longer the way to that host:port.
-    /// A confirmed subscriber's flow is not cancelled while it is subscribed (`onPins`); after that `send` opens a
-    /// connection of its own, which mostly stays in `waiting(EADDRINUSE)` (53 of 60 test runs, measured before the pin:
-    /// it comes while the cancelled flow's socket is still there), until the host:port sends again and `adopt` binds
-    /// its new flow.
+    /// A confirmed subscriber's flow is not cancelled while it is subscribed (`onPins`); a failed listener's flows are
+    /// (B272). Then `send` opens a connection of its own (`outbound`, from a port the kernel picks) until the host:port
+    /// sends again and `adopt` binds its new flow.
     func release(_ source: OSCSource) {
-        queue.async { [self] in flows[.init(host: source.host, port: source.port)] = nil }
+        let isFixed = fixed.map { $0.port == source.port && Self.sameHost($0.host, source.host) } ?? false
+        queue.async { [self] in
+            flows[.init(host: source.host, port: source.port)] = nil
+            // the fixed target's flow is kept under its own spelling too (`adopt`: "localhost" for 127.0.0.1); a dead reply
+            // left there took every notification after a listener recreate, also while the target sent (B352, measured)
+            if isFixed, let fixed { flows[.init(host: fixed.host, port: fixed.port)] = nil }
+        }
     }
 
     /// Everything at or below the prefix goes out again at the next tick, changed or not (every cue go).
@@ -228,8 +233,7 @@ public final class OSCFeedbackServer: @unchecked Sendable {
             connection = existing
         } else {
             guard let port = NWEndpoint.Port(rawValue: key.port) else { return }
-            connection = NWConnection(host: NWEndpoint.Host(key.host), port: port, using: .udp)
-            connection.start(queue: queue)
+            connection = outbound(to: key, port: port)
             connections[key] = connection
         }
         connection.send(content: Data(bytes), completion: .idempotent)
@@ -239,9 +243,26 @@ public final class OSCFeedbackServer: @unchecked Sendable {
     private func sendOnce(_ packet: [UInt8], to key: OSCSubscriptions.Key) {
         if flows[key] != nil || connections[key] != nil { return send(packet, to: key) }
         guard let port = NWEndpoint.Port(rawValue: key.port) else { return }
-        let connection = NWConnection(host: NWEndpoint.Host(key.host), port: port, using: .udp)
-        connection.start(queue: queue)
+        let connection = outbound(to: key, port: port)
         connection.send(content: Data(packet), completion: .contentProcessed { _ in connection.cancel() })
+    }
+
+    /// A UDP connection of our own, started on the queue.
+    private func outbound(to key: OSCSubscriptions.Key, port: NWEndpoint.Port) -> NWConnection {
+        let host = NWEndpoint.Host(key.host)
+        let parameters = NWParameters.udp
+        // a port the kernel picks: left to itself, Network.framework took the OSC listener's own port as the local one
+        // for a host:port that had sent to it (while that flow existed, and also after it and its listener were gone),
+        // and the connection stayed in `waiting(EADDRINUSE)` with every datagram lost: 20 of 20 confirms, 19 of 20
+        // runs after a listener recreate (B352, measured). A named host keeps the default.
+        switch host {
+        case .ipv4: parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.any), port: .any)
+        case .ipv6: parameters.requiredLocalEndpoint = .hostPort(host: .ipv6(.any), port: .any)
+        default: break
+        }
+        let connection = NWConnection(host: host, port: port, using: parameters)
+        connection.start(queue: queue)
+        return connection
     }
 
     /// Connections and flows of keys that are no longer subscribed.

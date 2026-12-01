@@ -13,8 +13,8 @@ Everything marked "programmer" is greyed out or refused for the operator and
 monitor roles; "refused while the show is locked" means the status bar's tag
 reads **Locked** (a programmer presses L to unlock). Hover a greyed control
 for its reason: [The user interface](../ui.md#why-is-this-control-greyed-out).
-On this screen the operator and monitor roles can browse; nothing here
-changes anything for them.
+On this screen the monitor role can only browse; the operator can also
+press **Rescan**.
 
 ![The Media screen with its numbered parts: the Library panel, New folder, the files of the selected folder with a selected tile, Search and Import, the ingest queue](../images/screens-media.png)
 
@@ -34,7 +34,7 @@ Below 900 px wide the panel and the files stack.
 | Part | Does |
 |---|---|
 | Root path | The library folder (hover for the whole path); change it under System › Machine › Library |
-| **Rescan** (circular arrow) | Re-reads the disk. The library is watched, so a change in Finder shows up by itself; Rescan forces it |
+| **Rescan** (circular arrow, operator) | Re-reads the disk half a second later. The library is watched, so a change in Finder shows up by itself; Rescan forces it |
 | **0 · Built-in and live inputs** | Folder 0, with its item count: see below |
 | Folder rows | Number, name without its number, a red **N invalid** badge when files in it have no valid number, and the file count. A folder without a valid number is dimmed and listed last |
 | **New folder** (programmer) | Opens the form: **Number** (the lowest free one filled in, 1–255), **Name** (placeholder "Intro"), **Cancel**, **Create**. Makes `NNN_name` on disk, and the root itself when it is missing. Disabled when every number is taken |

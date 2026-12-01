@@ -198,13 +198,12 @@ struct UniverseSettingsEngineTests {
     @Test func sacnMembershipsFollowSettingsAndSurviveReplug() async throws {
         let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
         let sacn = SACNReceiver(store: store, logger: testLogger, port: 0)
-        try sacn.start(groups: ["lo0": [7], "en42": [8]])
+        sacn.start(groups: ["lo0": [7], "en42": [8]])
         defer { sacn.stop() }
         sacn.pathUpdated()
         #expect(sacn.unjoined() == ["en42": [8]])
         #expect(sacn.isMember(7, on: "127.0.0.1"))
-        sacn.dropMembershipsBehindItsBack()
-        #expect(!sacn.isMember(7, on: "127.0.0.1"))
+        #expect(sacn.dropMembershipsBehindItsBack(), "the kernel still holds a membership after the drop")
         sacn.pathUpdated()
         #expect(sacn.isMember(7, on: "127.0.0.1"))
         sacn.update(groups: ["127.0.0.1": [7, 9]])  // by address; universe 7 stays joined throughout
@@ -222,7 +221,7 @@ struct UniverseSettingsEngineTests {
         let real = SystemInfo.ipv4Interfaces.filter(\.multicast)
         store.interfaceList = { real + [NetworkInterface(name: "en99", address: "10.99.0.1", netmask: "255.255.0.0", multicast: true)] }
         let sacn = SACNReceiver(store: store, logger: testLogger, port: 0)
-        try sacn.start(groups: ["any": [3]])
+        sacn.start(groups: ["any": [3]])
         defer { sacn.stop() }
         sacn.pathUpdated()
         for interface in real { #expect(sacn.isMember(3, on: interface.address), "\(interface.name)") }
@@ -237,17 +236,155 @@ struct UniverseSettingsEngineTests {
         #expect(sacn.unjoined() == ["any": [3]])
     }
 
-    /// A port someone holds without SO_REUSEPORT (nc -u -l 5568) fails the bind: the engine catches it and runs on.
-    @Test func sacnBindFailureThrowsAndReadinessWarns() throws {
-        let (holder, port) = try holdUDP()
-        defer { close(holder) }
+    /// B306 over the wire: two Art-Net senders on A 0.0.0 from one address, two Physical ports (as two inputs of a node;
+    /// loopback has one address), alternating whole frames. Input 1 (first) sends intensity 0x01FF, input 0 0x0200: the
+    /// layer used to follow the last packet, an HTP merge gave 0x02FF; it holds the owner's 0x01FF, also after the
+    /// standby sent last, and the universe names both.
+    @Test func twoArtNetSendersOverTheWireShowTheOwner() async throws {
         let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
-        #expect(throws: POSIXError(.EADDRINUSE)) { try SACNReceiver(store: store, logger: testLogger, port: port).start(groups: [:]) }
+        let artnet = ArtNetReceiver(store: store, logger: testLogger, nodeName: "test", port: 0)
+        try artnet.start()
+        defer { artnet.stop() }
+        let port = try await listeningPort { artnet.boundPort }
+        #expect(await Self.listening(port))
+        let frames = (1...20).flatMap { n in
+            [ArtDmx(sequence: UInt8(n), physical: 1, portAddress: 0, data: [0x01, 0xFF, 3, 7]).encoded(),
+             ArtDmx(sequence: UInt8(n), physical: 0, portAddress: 0, data: [0x02, 0x00, 9, 2]).encoded()]
+        }
+        sendUDP(frames, to: port)
+        #expect(await waitUntil { store.snapshot().universes.first { $0.id == "artnet:0.0.0" }?.packets == 40 })
+        #expect(Self.intensity(store)?.raw == 0x01FF)
+        #expect(store.snapshot().fixtures["Layer 1"]?.first { $0.key == "file" }?.raw == 7)
+        #expect(store.snapshot().universes.first { $0.id == "artnet:0.0.0" }?.source == "127.0.0.1 input 1 (127.0.0.1 standby)")
+    }
+
+    /// B306: the standby console sends Master Control at Blackout (128) while the owner sends Normal (0): the Master
+    /// stays Normal. Under HTP the higher value, Blackout, won; under last-wins it flickered.
+    @Test func aStandbyBlackoutDoesNotApply() {
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        let master = UniverseID(.artnet, 1)
+        func control() -> UInt16? { store.snapshot(at: 1).fixtures["Master"]?.first { $0.key == "control" }?.raw }
+        store.queue.sync {
+            for n in 1...10 {
+                store.receive(artnet: ArtDmx(sequence: UInt8(n), portAddress: UInt16(master.number), data: [0xFF, 0xFF, 0]), from: "10.0.0.1", at: Double(n) / 10)
+                store.receive(artnet: ArtDmx(sequence: UInt8(n), portAddress: UInt16(master.number), data: [0xFF, 0xFF, 128]), from: "10.0.0.2", at: Double(n) / 10 + 0.05)
+            }
+        }
+        #expect(control() == 0)
+    }
+
+    /// B306 with Signal lost after 5 s and Go to zero: the owner stops, the standby streams. The universe is never lost
+    /// (the standby's packets keep it alive), so the layer never drops to zero (the loss path writes zeros and marks the
+    /// DMX lost together): the owner's level at 3 s, the standby's once the owner has been silent past 5 s.
+    @Test func aStreamingStandbyKeepsTheUniverseAliveUntilItTakesOver() {
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        var settings = UniverseSettings(for: Self.a0)
+        settings.lossTimeout = 5
+        settings.holdOnLoss = .zero
+        store.setUniverseSettings([Self.a0: settings])
+        var levels: [(Double, UInt16?)] = []
+        store.queue.sync { store.receive(artnet: Self.frame(0x40), from: "10.0.0.1", at: 0) }
+        for step in 1..<60 {
+            let t = Double(step) / 10
+            store.queue.sync {
+                store.receive(artnet: Self.frame(0x80), from: "10.0.0.2", at: t)
+                if step % 5 == 0 { store.tick(at: t) }  // the 0.5 s tick: loss and hold on loss
+            }
+            levels.append((t, Self.intensity(store, at: t)?.raw))
+        }
+        #expect(levels.allSatisfy { $0.1 == 0x4040 || $0.1 == 0x8080 }, "\(levels.filter { $0.1 != 0x4040 && $0.1 != 0x8080 }.prefix(3))")
+        #expect(levels.first { abs($0.0 - 3) < 0.05 }?.1 == 0x4040)
+        #expect(levels.last?.1 == 0x8080 && levels.filter { $0.0 < 4.95 }.allSatisfy { $0.1 == 0x4040 })
+    }
+
+    /// B306 at the default Signal lost after (2.5 s) with Go to zero: the owner silent 3 s while the standby streams is
+    /// past the loss timeout but not the takeover time (4.5 s): the owner's frame, never zero; the standby's after it.
+    /// The takeover is logged once (and only once a minute per universe).
+    @Test func aStreamingStandbyAtTheDefaultLossTimeout() {
+        let lines = HTTPSServerLogTests.Lines()
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
+        var settings = UniverseSettings(for: Self.a0)
+        settings.holdOnLoss = .zero
+        store.setUniverseSettings([Self.a0: settings])
+        store.queue.sync { store.receive(artnet: Self.frame(0x40), from: "10.0.0.1", at: 0) }
+        var levels: [(Double, UInt16?)] = []
+        for step in 1..<60 {
+            let t = Double(step) / 10
+            store.queue.sync {
+                store.receive(artnet: Self.frame(0x80), from: "10.0.0.2", at: t)
+                if step % 5 == 0 { store.tick(at: t) }
+            }
+            levels.append((t, Self.intensity(store, at: t)?.raw))
+        }
+        #expect(levels.allSatisfy { $0.1 == 0x4040 || $0.1 == 0x8080 })
+        #expect(levels.first { abs($0.0 - 3) < 0.05 }?.1 == 0x4040)
+        #expect(levels.last?.1 == 0x8080)
+        #expect(lines.all.withLock { $0.filter { $0.hasPrefix("Art-Net control of a universe passed to the standby") }.count } == 1)
+        #expect(lines.all.withLock { $0.contains { $0.contains("artnet:0.0.0 from 10.0.0.2 (standby)") } })
+    }
+
+    static func frame(_ level: UInt8) -> ArtDmx { ArtDmx(portAddress: 0, data: [UInt8](repeating: level, count: 512)) }
+
+    /// B306 over the wire: ArtAddress is answered with an ArtPollReply; AcLedNormal changes nothing; AcCancelMerge from
+    /// the senders' address (loopback: both senders share it, told apart by Physical) lets the standby's next packet
+    /// take control while the owner keeps sending. The live document flags the universe and the log warns once.
+    @Test func artAddressCancelMergeOverTheWire() async throws {
+        let lines = HTTPSServerLogTests.Lines()
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
+        store.queue.sync { store.artnetCancelLapse = 60 }  // the real clock: a loaded Mac must not decide the 3 s lapse
+        let artnet = ArtNetReceiver(store: store, logger: testLogger, nodeName: "test", port: 0)
+        try artnet.start()
+        defer { artnet.stop() }
+        let port = try await listeningPort { artnet.boundPort }
+        #expect(await Self.listening(port))
+        let owner = ArtDmx(physical: 1, portAddress: 0, data: [0x10, 0x10]).encoded(), standby = ArtDmx(physical: 0, portAddress: 0, data: [0x20, 0x20]).encoded()
+        sendUDP([owner, standby, owner, standby], to: port)
+        #expect(await waitUntil { store.snapshot().universes.first { $0.id == "artnet:0.0.0" }?.packets == 4 })
+        #expect(Self.intensity(store)?.raw == 0x1010 && store.snapshot().universes.first { $0.id == "artnet:0.0.0" }?.conflict == true)
+        #expect(sendUDP([ArtAddress(command: 0x02).encoded()], to: port, reply: 1).replied, "ArtAddress is answered")
+        sendUDP([standby, owner], to: port)
+        #expect(await waitUntil { store.snapshot().universes.first { $0.id == "artnet:0.0.0" }?.packets == 6 })
+        #expect(Self.intensity(store)?.raw == 0x1010, "AcLedNormal changes nothing")
+        #expect(sendUDP([ArtAddress(command: ArtAddress.cancelMerge).encoded()], to: port, reply: 1).replied)
+        sendUDP([standby, owner, owner], to: port)
+        #expect(await waitUntil { store.snapshot().universes.first { $0.id == "artnet:0.0.0" }?.packets == 9 })
+        #expect(Self.intensity(store)?.raw == 0x2020, "the cancel's next packet took control; the old owner's are standby")
+        #expect(lines.all.withLock { $0.filter { $0.hasPrefix("two Art-Net senders on one universe") }.count } == 1)
+        #expect(lines.all.withLock { $0.contains { $0.hasPrefix("Art-Net control of a universe taken (AcCancelMerge)") } })
+    }
+
+    /// A port someone holds without SO_REUSEPORT (nc -u -l 5568) at start fails the bind: the receiver keeps why,
+    /// readiness warns, and once the holder closes it binds again by itself and receives (B355; it used to stay
+    /// without sACN until the engine was restarted).
+    @Test func sacnPortHeldAtStartIsBoundOnceFree() async throws {
+        let (holder, port) = try holdUDP()
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        var settings = UniverseSettings(for: Self.a0)
+        settings.protocols = .sacn
+        store.setUniverseSettings([Self.a0: settings])
+        let lines = HTTPSServerLogTests.Lines()
+        let sacn = SACNReceiver(store: store, logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) }, port: port)
+        sacn.backoff = (0.05, 0.2)
+        defer { sacn.stop() }
+        #expect(sacn.start(groups: ["lo0": [64]]) == nil)
+        let failure = try #require(sacn.failure)
+        #expect(failure == "Address already in use, trying again")
 
         var context = ReadinessContext()
-        context.sacnError = "Address already in use"
+        context.sacnError = failure
         let item = try #require(Readiness.check(context, acknowledged: []).first { $0.id == "sacnport" })
-        #expect(item.state == .warn && !item.blocks && item.detail == "in use, running without sACN: Address already in use")
+        #expect(item.state == .warn && !item.blocks && item.detail == "not listening: \(failure)")
+        try await Task.sleep(for: .milliseconds(500))  // several attempts while it is held
+        #expect(sacn.failure == failure)
+        #expect(lines.all.withLock { $0.filter { $0.hasPrefix("sACN port not bound: Address already in use; trying again") }.count } == 1, "one line for several attempts")
+
+        close(holder)
+        #expect(await waitUntil { sacn.failure == nil })
+        #expect(sacn.isMember(64, on: "127.0.0.1"), "the groups are joined after the late bind")
+        #expect(await waitUntil(every: .milliseconds(50)) {
+            sendUDP(try! Self.sacn(64, sequence: 1), to: port)
+            return Self.intensity(store)?.raw == 0x4040
+        })
     }
 
     /// The same for Art-Net (B167): the listener fails after `start()`, the receiver keeps why, readiness warns.
@@ -279,12 +416,34 @@ struct UniverseSettingsEngineTests {
         #expect(artnet.failure == nil)
     }
 
+    /// B311: `receivedAt`, where dmxToPhoton starts, is the time an sACN packet reached the socket
+    /// (SO_TIMESTAMP_MONOTONIC), so a busy DMX queue shows in the metric. A changed frame sent while the queue is held for
+    /// 100 ms is published with a `receivedAt` within 80 ms of the send (0.3–1.3 ms measured; the slack is for a
+    /// descheduled sender on a loaded Mac); before, it was the time the queue ran the packet, about 100 ms after it.
+    @Test func sacnReceivedAtIsTheSocketsTime() async throws {
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        var settings = UniverseSettings(for: Self.a0)
+        settings.protocols = .sacn
+        store.setUniverseSettings([Self.a0: settings])
+        let sacn = SACNReceiver(store: store, logger: testLogger, port: 0)
+        let port = try #require(sacn.start(groups: UniverseSettings.wire([Self.a0], over: .sacn, settings: [Self.a0: settings])))
+        defer { sacn.stop() }
+        sendUDP(try Self.sacn(64, sequence: 1), to: port)
+        #expect(await waitUntil { Self.intensity(store)?.raw == 0x4040 }, "port \(port)")
+        store.queue.async { usleep(100_000) }
+        let sent = DMXStore.now
+        sendUDP(try Self.sacn(128, sequence: 2), to: port)
+        #expect(await waitUntil { Self.intensity(store)?.raw == 0x8080 })
+        let delay = store.snapshots.withLatest { $0.receivedAt } - sent
+        #expect(delay >= -0.001 && delay < 0.08, "received \(delay * 1000) ms after the send")
+    }
+
     @Test func protocolSwitchesLiveToSACNOnThePair() async throws {
         let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
         let artnet = ArtNetReceiver(store: store, logger: testLogger, nodeName: "test", port: 0)
         try artnet.start()
         let sacn = SACNReceiver(store: store, logger: testLogger, port: 0)
-        let sacnPort = try sacn.start(groups: ["any": [1]])
+        let sacnPort = try #require(sacn.start(groups: ["any": [1]]))
         defer {
             artnet.stop()
             sacn.stop()

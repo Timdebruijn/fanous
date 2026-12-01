@@ -26,7 +26,7 @@ with `VTIsHardwareDecodeSupported` there stalled every engine after the first
 swift build                      # engine, shell, core
 scripts/test.sh                  # every test, engine included (CI's Core job: --filter FanousCoreTests; --hosted: the suites a hosted runner can run)
 scripts/check-mallocs.sh         # §4.6 zero-malloc rule, release build (before merging compositor changes)
-TSAN_OPTIONS=halt_on_error=0 swift test --sanitize=thread --filter ReferenceSwap   # B273: a swap while a render or feed thread reads; must report no race (before merging a change to a value another thread reads)
+TSAN_OPTIONS=halt_on_error=0 swift test --sanitize=thread --filter ReferenceSwap   # B273: a swap while a render or feed thread reads; must report no race (before merging a change to a value another thread reads; CI's tsan job runs the hosted ReferenceSwapTests and TripleBufferTests on every push to main)
 (cd web && npm install && npm run build)   # web UI → web/dist
 .build/debug/fanousd --foreground        # https://127.0.0.1:8443 (self-signed; fingerprint in the log)
 swift run FanousShell          # native shell; starts fanousd as a child in development
@@ -118,8 +118,9 @@ npx playwright install chromium   # once
 npm run e2e                       # npx playwright test --headed / --ui to watch
 ```
 
-CI runs them in the `e2e` job on macOS (no job runs for a change to `docs/` or
-Markdown alone, except `docs/channel-map.md`); on a failure the traces and engine
+CI runs them in the `e2e` job on macOS. No job runs for a change to `docs/` or
+Markdown alone (except `docs/channel-map.md`) or for a draft pull request (mark it
+ready to get its run). On a failure the traces and engine
 logs are uploaded as the `e2e-results` artifact. To see the preview tests as
 CI's slow VideoToolbox does (B98): `CI=1 E2E_SLOW_DECODER=6000 npm run e2e`
 delays every `VideoDecoder.isConfigSupported` by 6 s (past the browser's 5 s
@@ -356,9 +357,10 @@ network, and the System screen's readiness list open. Patch Layer 1 on `S 1`.
       the same Mac: both show multicast; note that unicast now goes to sACNView
       only.
 - [ ] **Port held.** Quit Fanous, run `nc -u -l 5568`, start the engine: it runs,
-      the log says "sACN port in use", readiness warns "sACN port 5568
-      available"; Art-Net still works. Quit nc, Engine › Restart Engine: sACN is
-      back.
+      the log says "sACN port not bound: Address already in use; trying
+      again", readiness warns "sACN port 5568 available"; Art-Net still works.
+      Quit nc: within 5 s the log says "sACN listening" and sACN is back, no
+      restart.
 - [ ] **Load.** 32 universes at full rate for 10 minutes: no silent universe,
       the DMX to photon p99 under System › Live metrics stays where it is with Art-Net.
 - [ ] **Priority takeover.** Two sources on S 1, priority 150 and 100, different

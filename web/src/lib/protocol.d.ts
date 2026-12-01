@@ -16,6 +16,7 @@ export interface PatchOp {
 }
 
 export type CommandName =
+  | 'audio.set'
   | 'canvas.add'
   | 'canvas.remove'
   | 'canvas.set'
@@ -76,6 +77,8 @@ export type CommandName =
   | 'wall.set';
 
 export interface CommandArgs {
+  /** Audio output: device (a UID from live.audio.outputs, or null for the system default; a device that is not connected plays nowhere), offsetMs (−200 to 200, positive plays the sound later than the picture); machine setting, not part of the project; applies live; refused in show mode. Role: programmer, refused under show lock. */
+  'audio.set': { device?: string | null; offsetMs?: number };
   /** Add a canvas (up to 4, at most 4 × 3840 × 2160 pixels together; even 320–8192 px) at the shared frame rate of canvas 1; outputs blank briefly; refused in show mode. Returns the new id. Role: programmer, refused under show lock, undoable. */
   'canvas.add': { width: number; height: number; fps?: number; name?: string };
   /** Remove a canvas (not canvas 1): its layers and slices move to canvas 1; outputs blank briefly; refused in show mode. Role: programmer, refused under show lock, undoable. */

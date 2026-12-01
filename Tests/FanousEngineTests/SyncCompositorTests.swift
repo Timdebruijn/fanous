@@ -106,11 +106,12 @@ struct SyncCompositorTests {
 
         /// A clock from another machine for `group`, received `age` seconds ago (10 fps, by default playing at 1×).
         func inject(
-            group: Int, position: Double, age: Double = 0, direction: Int8 = 1, finished: Bool = false, rate: Float = 10
+            group: Int, position: Double, age: Double = 0, direction: Int8 = 1, finished: Bool = false, rate: Float = 10, fps: Float = 10,
+            range: SyncPacket.Range? = nil
         ) {
             let clock = SyncPacket.Layer(
-                group: UInt8(group), layer: 7, mediaKey: 0x0101, fps: 10, position: position, direction: direction,
-                finished: finished, rate: rate)
+                group: UInt8(group), layer: 7, mediaKey: 0x0101, fps: fps, position: position, direction: direction,
+                finished: finished, rate: rate, range: range)
             receiver.table.withLock {
                 $0.offer(clock, from: SyncCompositorTests.remote, at: CACurrentMediaTime() - age)
             }
@@ -182,6 +183,37 @@ struct SyncCompositorTests {
         #expect(channel.statistics.corrections == 0)
     }
 
+    /// B400: a slave whose master runs past the slave file's end (frame 19 of the rig's 20) stands at its last frame;
+    /// its audio goes silent there instead of staying active at 1× on a clock that does not move, where the producer
+    /// reseeked every 100 ms and repeated the same 100 ms of sound (measured: 9 reseeks a second, the audio heard 92 %
+    /// of the time). Back inside the file it plays again.
+    @Test func aSlaveHeldAtItsLastFrameIsSilent() async throws {
+        let rig = try await Rig([.slave(group: 1)])
+        let channel = LayerAudioChannel()
+        rig.layers[0].current!.decoder!.audioChannel = channel
+        let source = RampSource()
+        rig.inject(group: 1, position: 15)
+        rig.tick()
+        #expect(rig.status(0).state == .locked && channel.isActive)
+        channel.fill(source, wanted: 1.5)  // 10 fps: frame 15
+        AudioTests.pull(channel, frames: 480, wanted: 1.5)
+        #expect(abs(channel.nextFramePTS - 1.51) < 1e-6)
+        for position in [25.0, 26, 27] {
+            rig.inject(group: 1, position: position)
+            rig.tick()
+            #expect(rig.position(0) == 19 && rig.status(0).state == .locked && rig.status(0).offsetMs == 0, "\(rig.status(0))")
+            #expect(!channel.isActive, "held at frame 19 under a master at \(position)")
+        }
+        rig.inject(group: 1, position: 2)
+        rig.tick()
+        #expect(channel.isActive, "back in the file")
+        // and the sound lands on the clock again: the ring still holds 1.51 s on, so the producer drains it and reseeks
+        channel.fill(source, wanted: 0.2)
+        AudioTests.pull(channel, frames: 480, wanted: 0.2)
+        channel.fill(source, wanted: 0.2)
+        #expect(abs(channel.nextFramePTS - 0.2) < 1e-6, "\(channel.nextFramePTS)")
+    }
+
     /// B320: the compositor computes the layer clock for the tick's target (the tick's nominal presentation time) and
     /// must stamp the audio channel's clock with that target, not with the time of the tick: stamped with now, the
     /// audio heard now was the media at the target, the tick's lead (a canvas period or more) ahead of the picture.
@@ -221,7 +253,7 @@ struct SyncCompositorTests {
             clock
                 == SyncPacket.Layer(
                     group: 2, layer: 1, mediaKey: 0x0101, fps: 10, position: rig.position(0), direction: 1,
-                    finished: false, rate: 10))
+                    finished: false, rate: 10, range: SyncPacket.Range(inFrame: 0, outFrame: 19, playMode: 0)))
         #expect(rig.position(1) == rig.position(0), "zero offset inside one machine")
         #expect(rig.status(1).state == .locked)
         #expect(rig.status(1).master?.machine == Self.own)
@@ -236,6 +268,12 @@ struct SyncCompositorTests {
         rig.publish()
         rig.tick()
         #expect(rig.sender.slots.read().packet.layers.first?.rate == 0)
+        // B426: the range as the clock applies it (in and out of 20 frames: 0.25 × 19 and 0.75 × 19, rounded) and the play mode
+        rig.inOut = (0.25, 0.75)
+        rig.playMode = .bounce
+        rig.publish()
+        rig.tick()
+        #expect(rig.sender.slots.read().packet.layers.first?.range == SyncPacket.Range(inFrame: 5, outFrame: 14, playMode: UInt8(PlayMode.bounce.rawValue)))
     }
 
     /// B383: a once master sends rate 0 from the tick its clock shows the out frame, before it finishes, so a remote
@@ -285,6 +323,63 @@ struct SyncCompositorTests {
         let clock = rig.layers[0].current!.clock
         #expect(clock.direction == 1 && !clock.finished)
         #expect(abs(clock.position - (4 + 10.0 / 60)) < 1e-9, "forward on its own loop: \(clock.position)")
+    }
+
+    // B373 review: a master that scrubs (rate 0, its position moved from outside) going back: the slave's decoder is asked for
+    // that direction once the position is 2.5 frames back, as a scrub of its own would be, and keeps it over a one-frame step
+    // forward. Before, the slave asked for the entry's direction, +1: every tick drained its ring and held one picture
+    @Test func aSlaveOfAScrubbingMasterFetchesInTheDirectionItMoves() async throws {
+        let rig = try await Rig([.slave(group: 1)])
+        let decoder = try #require(rig.layers[0].current?.decoder)
+        var directions: [Int] = []
+        for position in [15.0, 14, 13, 12, 11, 12, 11, 10] {
+            rig.inject(group: 1, position: position, rate: 0)
+            rig.tick()
+            directions.append(decoder.direction.load(ordering: .relaxed))
+        }
+        #expect(directions == [1, 1, 1, -1, -1, -1, -1, -1], "\(directions)")
+        for position in [11.0, 12, 13] {
+            rig.inject(group: 1, position: position, rate: 10)  // playing again at its own rate: the entry's direction
+            rig.tick()
+        }
+        #expect(decoder.direction.load(ordering: .relaxed) == 1)
+    }
+
+    // B373 review: the turn is measured in the master's frames. A slave whose file runs at twice the master's rate sees a
+    // master's dip of 2 frames (±1 of jitter) as 4 of its own; counted in its own frames that turned it on every dip
+    @Test func aSlaveAtTwiceTheMastersRateTurnsOnTheMastersFrames() async throws {
+        let rig = try await Rig([.slave(group: 1)])
+        let decoder = try #require(rig.layers[0].current?.decoder)
+        var directions: [Int] = []
+        for position in [2.0, 4, 2, 5, 3, 6, 4, 7] {  // a master at 5 fps on the slave's 10 fps file: slave frames twice these
+            rig.inject(group: 1, position: position, rate: 0, fps: 5)
+            rig.tick()
+            directions.append(decoder.direction.load(ordering: .relaxed))
+        }
+        #expect(directions.allSatisfy { $0 == 1 }, "\(directions)")
+        // and from above: a dip of 2.5 master frames (5 of its own, the scaled threshold), in two steps within the ring's
+        // reach, turns it on the second
+        rig.inject(group: 1, position: 5.5, rate: 0, fps: 5)
+        rig.tick()
+        #expect(decoder.direction.load(ordering: .relaxed) == 1, "1.5 master frames back")
+        rig.inject(group: 1, position: 4.5, rate: 0, fps: 5)
+        rig.tick()
+        #expect(decoder.direction.load(ordering: .relaxed) == -1, "2.5 master frames back")
+    }
+
+    // B373 with B426: a master chasing timecode in a short loop (frames 10…13) wraps 13 → 10 every four ticks; the slave reads
+    // the wrap as a seek from the master's range, not as a move back that turns its decoder
+    @Test func aSlaveOfAChaseInAShortLoopKeepsFetchingForwardOverTheWrap() async throws {
+        let rig = try await Rig([.slave(group: 1)])
+        let decoder = try #require(rig.layers[0].current?.decoder)
+        let range = SyncPacket.Range(inFrame: 10, outFrame: 13, playMode: UInt8(PlayMode.timecode.rawValue))
+        var directions: [Int] = []
+        for position in [10.0, 11, 12, 13, 10, 11, 12, 13, 10, 11] {
+            rig.inject(group: 1, position: position, rate: 0, range: range)
+            rig.tick()
+            directions.append(decoder.direction.load(ordering: .relaxed))
+        }
+        #expect(directions.allSatisfy { $0 == 1 }, "\(directions)")
     }
 
     /// Freeze-all holds a locked slave like any other layer; the release relocks it.
