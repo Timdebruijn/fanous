@@ -205,6 +205,24 @@ export interface OSCRefusalDoc {
   at: number;
 }
 
+/** `live.audio.outputs[n]` (B4): an output device as CoreAudio names it, with the UID `audio.set` takes. */
+export interface AudioOutputDeviceDoc {
+  uid: string;
+  name: string;
+  channels: number;
+  /** the system default output, which a device of null uses */
+  default?: true;
+}
+
+/** `live.audio.output` (B4): settings.json `audio` and its state. `missing`: the chosen device is not connected, so
+ * nothing plays (never the system default instead); `error`: why the output did not open the last time it tried. */
+export interface AudioOutputDoc {
+  device: string | null;
+  offsetMs: number;
+  state: 'default' | 'connected' | 'missing';
+  error: string | null;
+}
+
 /** `live.audio.inputs[n]` (B137): an input device as CoreAudio names it. */
 export interface AudioInputDoc {
   name: string;
@@ -289,8 +307,9 @@ export interface LiveDoc {
   /** refused (B210): the last OSC or MIDI command the engine refused, as its OSC message, replaced by a newer one; null
    * once that command is accepted from OSC/MIDI, 60 s after its last logged refusal, or (show.mode) once show mode is on. */
   osc: { port: number; recent: { at: number; command: string }[]; refused: OSCRefusalDoc | null; midiSources: string[] };
-  /** Audio input devices (B137): name, input channels, the system default marked. */
-  audio?: { inputs: AudioInputDoc[] };
+  /** Audio input devices (B137): name, input channels, the system default marked; output devices and the output setting
+   * (B4; absent from older engines, output null while nothing renders). */
+  audio?: { inputs: AudioInputDoc[]; outputs?: AudioOutputDeviceDoc[]; output?: AudioOutputDoc | null };
   /** MIDI control input: sources listened to, the last message ("source · ch 1 · note 36 on · 127"), learn state;
    * error also lists map entries that cannot be read or cannot work. */
   midi: {
@@ -360,7 +379,7 @@ export const emptyLive: LiveDoc = {
   show: { mode: false, checkedAt: 0, ready: false, readiness: [], resumedAt: null, resumedRestart: false },
   system: { thermal: 'nominal', onAC: true, power: '', memoryFreeFraction: 1, memoryGB: 0, os: '', host: '', addresses: [], port: 8443, tlsFingerprint: '', bonjour: '' },
   osc: { port: 8000, recent: [], refused: null, midiSources: [] },
-  audio: { inputs: [] },
+  audio: { inputs: [], outputs: [], output: null },
   midi: { connected: [], last: null, lastAt: null, learning: null, learned: null, error: null },
   citp: { port: 0, clients: [], streams: 0, multicast: [] },
 };
