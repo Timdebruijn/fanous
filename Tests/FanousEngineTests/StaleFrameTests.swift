@@ -232,6 +232,36 @@ struct StaleFrameTests {
         #expect(rig.misses == 0)
     }
 
+    // B373: a scrub going back (In = Out moved down a frame per tick) played forward: every frame the decoder read lay
+    // ahead of it, so the ring drained on each tick and the layer held one picture until the scrub stopped, and a clip
+    // shorter than 2 × capacity + 2 frames could show a frame from its other end instead. The decoder now reads in the
+    // direction the position moves: one held tick where the scrub turns, then each frame on its tick
+    @Test(arguments: [16, 100]) func aScrubGoingBackShowsEachFrame(frames: Int) async throws {
+        let rig = try await Rig(mode: .scrub, frames: frames, inOut: (1, 1))
+        rig.decoder.start(name: "test.decode")
+        rig.decoder.request(frame: frames - 1, direction: 1)
+        defer { rig.decoder.stop() }
+        await rig.tick()
+        var held: [Int] = []
+        for f in stride(from: frames - 2, through: 0, by: -1) {
+            let point = Float(f) / Float(frames - 1)
+            rig.setInOut(point, point, mode: .scrub)
+            await rig.tick()
+            #expect(rig.clockFrame == f)
+            if rig.playback.holdFrameIndex != f { held.append(f) }
+        }
+        #expect(held.count <= 1, "frames not shown on their tick: \(held)")
+        // and forward again: one held tick at the turn
+        held = []
+        for f in 1..<frames {
+            let point = Float(f) / Float(frames - 1)
+            rig.setInOut(point, point, mode: .scrub)
+            await rig.tick()
+            if rig.playback.holdFrameIndex != f { held.append(f) }
+        }
+        #expect(held.count <= 1, "frames not shown on their tick: \(held)")
+    }
+
     final class Live: LiveTextureSource, @unchecked Sendable {
         let frame: LiveFrame
         init(_ texture: MTLTexture) { frame = LiveFrame(texture0: texture, texture1: nil, kind: .rgba, bottomUp: false) }

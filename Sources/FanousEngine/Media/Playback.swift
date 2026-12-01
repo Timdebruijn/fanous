@@ -158,6 +158,8 @@ public final class LayerPlayback: @unchecked Sendable {
     var clock = LayerClock()
     /// The clock followed a sync master last tick (DESIGN.md §23.3).
     var following = false
+    /// Scrub, timecode and freeze: the direction the position last moved, the decoder's and the selection's (B373).
+    var motion = 1
     var hold = InvisibilityHold()
     var currentShown = -1
     var previousShown = -1

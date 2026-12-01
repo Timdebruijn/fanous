@@ -799,6 +799,7 @@ public final class Compositor: @unchecked Sendable {
         }
         if master != nil { playback.clock.triggered = false }  // a slave never advances: its own clock moves at once
         playback.following = master != nil
+        let before = playback.clock.position
         if retrigger && master == nil { playback.clock.retrigger(mode: p.playMode, inFrame: inFrame, outFrame: outFrame, frameCount: playback.frameCount) }
         if master == nil, p.playMode == .timecode, let chased = chasePosition(playback, layer: slot / 2, inFrame: inFrame, outFrame: outFrame, at: ctx.target) {
             playback.clock.position = chased
@@ -814,7 +815,19 @@ public final class Compositor: @unchecked Sendable {
             speed = Double(p.speed * ctx.masterSpeed) * 100
             frameIndex = playback.clock.advance(
                 dt: ctx.dt, fps: playback.frameRate, speed: speed, mode: p.playMode, inFrame: inFrame, outFrame: outFrame, frameCount: playback.frameCount)
-            direction = (p.playMode.isReverse ? -1 : 1) * (playback.clock.direction < 0 ? -1 : 1)
+            if p.playMode == .scrub || p.playMode == .timecode || p.playMode == .freeze {
+                // B373: a position the console or the timecode moves plays in the direction it last moved. Always forward,
+                // a scrub or chase going back found every decoded frame ahead of it: the ring drained each tick and the
+                // layer held one picture until the motion stopped (on a short clip it could show one from the other end).
+                // A move further than the ring reaches is a seek, and a chase's wrap within in and out no move back: both
+                // keep the direction
+                let moved = playback.clock.position - before
+                let reach = min(Double(playback.ring?.capacity ?? 0), p.playMode == .timecode ? Double(abs(outFrame - inFrame) + 1) / 2 : .infinity)
+                if moved != 0, abs(moved) <= reach { playback.motion = moved < 0 ? -1 : 1 }
+                direction = playback.motion
+            } else {
+                direction = (p.playMode.isReverse ? -1 : 1) * (playback.clock.direction < 0 ? -1 : 1)
+            }
         }
         if let channel = playback.audioChannel {
             // audio only at 100 % forward (ADR-0019); freeze/scrub/timecode and once-finished are silent
