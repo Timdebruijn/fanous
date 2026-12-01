@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- Web + engine: System › Live metrics has a "stale frames" tile and the status bar adds "· N stale" to dropped while a movie layer showed a frame other than its play position; the live document's `metrics` gains `staleFrames` (B384) (PR #N)
+- Web + engine: System › Live metrics has a "stale frames" tile and the status bar adds "· N stale" to dropped while a movie layer showed a frame other than its play position; the live document's `metrics` gains `staleFrames` (B384) (PR #511)
 
 - Web: svelte 5.59.1 → 5.59.2, runtime fixes (stale derived after a disconnect, effect flushing) (PR #506)
 
