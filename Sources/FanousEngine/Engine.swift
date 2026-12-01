@@ -119,7 +119,8 @@ public final class Engine: @unchecked Sendable {
     private let readinessWaiting = Mutex<ReadinessContext?>(nil)
     /// The checks; a test replaces them with a probe that hangs.
     var readinessCheck: @Sendable (ReadinessContext, Set<String>) -> [ReadinessItem] = Readiness.check
-    private var readinessTimer: DispatchSourceTimer?
+    /// Swapped by Control (show mode on or off) and by the stopping thread (B357).
+    private let readinessTimer = Mutex<DispatchSourceTimer?>(nil)
     /// When show mode came back by itself at start (live `show.resumedAt`) and whether that was a kept-for-restart one
     /// rather than an unclean stop (live `show.resumedRestart`, B181); cleared when show mode is left.
     private let showResumed = Mutex<(at: Double, restart: Bool)?>(nil)
@@ -1593,17 +1594,22 @@ public final class Engine: @unchecked Sendable {
         ]
     }
 
-    private func startReadinessTimer() {
-        stopReadinessTimer()
-        readinessTimer = DispatchSource.repeating(every: 30, on: feedQueue) { [weak self] in
+    func startReadinessTimer() {  // internal for the B357 test
+        let timer = DispatchSource.repeating(every: 30, on: feedQueue) { [weak self] in
             self?.runReadiness()
             self?.showMode.touch()  // a long show still resumes after a crash or power loss (ShowModeState.maxAge)
         }
+        readinessTimer.withLock { running in
+            running?.cancel()
+            running = timer
+        }
     }
 
-    private func stopReadinessTimer() {
-        readinessTimer?.cancel()
-        readinessTimer = nil
+    func stopReadinessTimer() {
+        readinessTimer.withLock { running in
+            running?.cancel()
+            running = nil
+        }
     }
 
     /// After a canvas switch (B31): previews at the new aspect and rate, caps for new clients, display-mode checks.

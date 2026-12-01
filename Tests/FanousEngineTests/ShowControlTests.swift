@@ -1048,6 +1048,22 @@ struct ShowControlTests {
         #expect(!lines.all.withLock { $0 }.contains { $0.hasPrefix("readiness") })
     }
 
+    /// B357: show mode on or off swaps the readiness timer on Control while the stopping thread clears it. Unguarded,
+    /// the thread sanitizer reported the two as a data race (and the unsynchronised releases can free a timer twice).
+    @Test func theReadinessTimerIsSwappedFromTwoThreadsSafely() async throws {
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        let control = DispatchQueue(label: "test.b357.control")
+        try await offPool {
+            let group = DispatchGroup()
+            for _ in 0..<200 {
+                control.async(group: group) { engine.startReadinessTimer() }
+                engine.stopReadinessTimer()
+            }
+            group.wait()
+        }
+        engine.stopReadinessTimer()
+    }
+
     /// PR #341: a console repeating `/fanous/show/mode 1` in a show runs no entry checks, which would drop the
     /// acknowledgement of an item that passes at that moment, so it blocked again at its next failure. Show mode is
     /// entered for real (power assertions for the test's duration), with no state file.

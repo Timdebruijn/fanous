@@ -24,6 +24,8 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Engine: a display driver whose `nextDrawable()` times out now ticks the compositor without a drawable instead of skipping the tick, counts it
   in `/metrics` `drawablesMissed` and logs the first miss of each run, every 60th miss in it and the drawables' return, so the other outputs,
   previews and sync get a tick about once a second instead of none; the 1 s wait stays (own clock: ADR-0006) (B275) (PR #567)
+- Engine: the show-mode readiness timer is swapped under a lock, so a show-mode change on the control queue and the
+  engine stop no longer race on it (B357) (PR #574)
 - Engine: two closures in the audio mixer no longer use `$0` inside a `defer`, which Swift 6.3 on the CI runner does not
   compile (main's CI could not build since PR #528; Swift 6.4 accepts it) (PR #561)
 - Engine: a library file being written settles only 2 s after the listing it is compared with, not at a second scan right after the first; a test baseline race on the hosted VM fixed with it (B430 follow-up) (PR #562)
