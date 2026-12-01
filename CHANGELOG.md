@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- Engine: the render threads no longer wait on the output set, test pattern or edit overlay locks Control holds; they draw what they read last (B309) (PR #N)
+- Engine: the render threads no longer wait on the output set, test pattern or edit overlay locks Control holds; they draw what they read last (B309) (PR #532)
 - Web: svelte-check 4.7.8 → 4.7.9; TypeScript 7 still outside its peer range (B247) (PR #507)
 - Web: svelte 5.59.1 → 5.59.2, runtime fixes (stale derived after a disconnect, effect flushing) (PR #506)
 
