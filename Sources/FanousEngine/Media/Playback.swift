@@ -445,8 +445,8 @@ public final class MediaLoader: @unchecked Sendable {
     /// Why a library number `resolver` has no file for is refused, when the engine says more than "no file" (B348: a file
     /// the engine stopped in twice while decoding it).
     public var refusal: (@Sendable (MediaKey) -> String?)?
-    /// The library's stamp of the file a number resolves to (its cache key: path, mtime, size), nil when it lists none:
-    /// a failed open is opened again when it changes (B299).
+    /// The library's stamp of the playable file a number resolves to (its cache key: path, mtime, size), nil when it lists
+    /// none or it is not playable: a failed open is opened again when it changes (B299).
     public var fileStamp: (@Sendable (MediaKey) -> String?)?
 
     /// A movie's or a still's file as an open thread hands it to the loader thread (B277): no decoder made yet.

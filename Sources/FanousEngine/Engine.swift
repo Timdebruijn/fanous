@@ -378,7 +378,7 @@ public final class Engine: @unchecked Sendable {
             service.loader.refusal = { [weak self] key in
                 self?.library?.item(key).flatMap { $0.reason == LibraryIndex.stoppedTwice ? "\($0.name): \(LibraryIndex.stoppedTwice)" : nil }
             }
-            service.loader.fileStamp = { [weak self] key in self?.library?.item(key).map(LibraryIndex.cacheKey) }
+            service.loader.fileStamp = { [weak self] key in self?.library?.playableStamp(key) }
             let open = service.loader.openFile
             service.loader.openFile = { [weak self] url, audio in  // B348: a file whose open stops the engine is marked unreadable
                 guard let library = self?.library else { return try open(url, audio) }
