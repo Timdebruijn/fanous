@@ -277,12 +277,12 @@ struct SlaveClockTests {
     /// on a 100-frame file (B372), so 99.2 and −0.4 are the master showing frames 99 and 0; on c97a5364 each counted as
     /// held and cut the slave's audio for a tick at every wrap (24 to 30 ticks in 12 wraps at equal rates). The window is
     /// in the master's frames: a 50p slave of a 25p master sees it as [−22/24, 199 + 26/24), a 25p slave of a 50p master
-    /// as [−11/48, 99 + 26/48); on ce73dcbe those were held at about every other wrap. 60 Hz ticks, 4 s files. Not here:
-    /// an entry old enough to extrapolate past the file's end before the master's wrap arrives (97 % at 8 ms) still reads
-    /// held for that tick; the master's range in the packet (B426) wraps it instead.
+    /// as [−11/48, 99 + 26/48); on ce73dcbe those were held at about every other wrap. 60 Hz ticks, 4 s files. The entry
+    /// carries the master's range (B426), so one old enough to extrapolate past the file's end before the master's wrap
+    /// arrives (97 % at 8 ms) wraps inside it instead of reading held.
     @Test(arguments: [
-        (25.0, 25.0, 100.0, 0.0), (25, 25, 100, 0.008), (25, 25, 97, 0), (25, 50, 100, 0), (25, 50, 97, 0), (50, 25, 100, 0),
-        (50, 25, 97, 0),
+        (25.0, 25.0, 100.0, 0.0), (25, 25, 100, 0.008), (25, 25, 97, 0), (25, 25, 97, 0.008), (25, 50, 100, 0), (25, 50, 97, 0),
+        (50, 25, 100, 0), (50, 25, 97, 0), (25, 50, 97, 0.008), (50, 25, 97, 0.008),
     ])
     func aSlaveOfTheSameDurationIsNeverHeld(masterFps: Double, slaveFps: Double, speed: Double, age: Double) {
         let masterFrames = Int(masterFps) * 4, slaveFrames = Int(slaveFps) * 4
@@ -293,7 +293,8 @@ struct SlaveClockTests {
         for _ in 0..<3000 {
             _ = master.advance(
                 dt: 1.0 / 60, fps: masterFps, speed: speed, mode: .loopForward, inFrame: 0, outFrame: masterFrames - 1, frameCount: masterFrames)
-            let entry = Self.entry(position: master.position, fps: Float(masterFps), rate: Float(masterFps * speed / 100))
+            var entry = Self.entry(position: master.position, fps: Float(masterFps), rate: Float(masterFps * speed / 100))
+            entry.range = SyncPacket.Range(inFrame: 0, outFrame: UInt32(masterFrames - 1), playMode: UInt8(PlayMode.loopForward.rawValue))
             let follow = SlaveClock.follow(&slave, entry: entry, age: age, dt: 1.0 / 60, interval: 1.0 / 60, fps: slaveFps, frameCount: slaveFrames)
             if follow.held { held += 1 }
         }
