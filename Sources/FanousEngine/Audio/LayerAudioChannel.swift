@@ -89,7 +89,8 @@ public final class LayerAudioChannel: @unchecked Sendable {
     /// The stamp of the last retrigger (`setState(jumped:)`) or stop (`setState(active: false)`, `end`) of the segment
     /// that was heard then (`holdSegment`): the picture shows it until then, so a callback whose buffer is heard before
     /// it plays that segment on, straight, and a drain waits for it (B406 review, B472). A hand-over keeps it: the stop
-    /// of the file that had the channel comes first. Stored after `holdSegment` (release).
+    /// of the file that had the channel comes first; the hold then plays at the next file's volume and pan (the same
+    /// layer's, at weight 1 on a cut). Stored after `holdSegment` (release).
     private let holdStampNanos = Atomic<UInt64>(0)
     private let holdSegment = Atomic<Int>(0)
     private let activeFlag = Atomic<Bool>(false)

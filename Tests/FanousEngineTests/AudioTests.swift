@@ -442,9 +442,9 @@ extension LayerAudioChannel {
     /// B472: a cut from file A to file B with an A/V offset (the output latency 28 ms, so the callback reads the clock
     /// `offset − 28` ms behind the picture). The picture shows A until the swap's stamp, so A's channel plays on,
     /// straight, until the callback's clock reaches it, and B starts at its in point there: on another channel (a plain
-    /// cut) or on the one A just let go of (a cut during a dissolve, where the outgoing holds the other). 10 ms
-    /// pulls, a producer fill before each. On the old code A went silent at the swap: 0, 3, 5, 9 and 17 to 19 silent
-    /// pulls at 0, 30, 60, 100 and 200 ms.
+    /// cut) or on the one A just let go of (a cut during a dissolve, where the outgoing holds the other; one silent
+    /// pull while that channel drains). 10 ms pulls, a producer fill before each. On the old code A went silent at
+    /// the swap: 0, 1, 4, 8 and 18 silent pulls at 0, 30, 60, 100 and 200 ms (1 at 0 ms on the same channel).
     @Test(arguments: [0, 30, 60, 100, 200], [false, true]) func aCutWithAnOffsetPlaysTheOldFileUntilTheSwapsStamp(offsetMillis: Int, sameChannel: Bool) {
         let channels = [LayerAudioChannel(), LayerAudioChannel()]
         let lead = Int64(28 - offsetMillis) * 1_000_000
@@ -452,27 +452,28 @@ extension LayerAudioChannel {
         let a = channels[0], b = sameChannel ? a : channels[1]
         let tokenA = a.handOver()
         var tokenB = 0
-        let first = RampSource(), next = RampSource()
+        let first = RampSource(), next = RampSource()  // left frame n, right −n
         var silent = 0
         var fromA = 0, fromB = 0, overlap = 0
         for k in 0..<70 {
             let now = t + UInt64(k) * 10_000_000
             let stamp = now + 16_700_000  // the tick's target
             if k < 30 {
-                a.setState(wantedPTS: 2 + Double(k) * 0.01, active: true, volume: 1, pan: 0, atHostNanos: stamp)
+                a.setState(wantedPTS: 2 + Double(k) * 0.01, active: true, volume: 1, pan: sameChannel ? 0 : -1, atHostNanos: stamp)
             } else {
                 if k == 30 {
                     a.end(atHostNanos: stamp)  // the swap: A retired (`releaseAudio`), then B handed the channel
                     tokenB = b.handOver()
                 }
-                b.setState(wantedPTS: 0.5 + Double(k - 30) * 0.01, active: true, volume: 1, pan: 0, atHostNanos: stamp)
+                b.setState(wantedPTS: 0.5 + Double(k - 30) * 0.01, active: true, volume: 1, pan: sameChannel ? 0 : 1, atHostNanos: stamp)
             }
             a.fill(now: now, producer: tokenA, read: { first.read($0, $1) }, seek: { first.seek($0) })
             if k >= 30 { b.fill(now: now, producer: tokenB, read: { next.read($0, $1) }, seek: { next.seek($0) }) }
-            let left = Self.render(channels, now: now, lead: lead).left
+            let (left, right) = Self.render(channels, now: now, lead: lead)
             guard k >= 30 else { continue }
-            if left.allSatisfy({ $0 == 0 }) { silent += 1 }
-            let a = left.contains { $0 >= 2 * 48_000 }, b = left.contains { $0 > 0 && $0 < 2 * 48_000 }
+            // A's frames are 2 s and later (≥ 96 000), B's from 0.5 s; on two channels A is on the left, B on the right
+            let a = left.contains { $0 >= 96_000 }, b = sameChannel ? left.contains { $0 > 0 && $0 < 96_000 } : right.contains { $0 != 0 }
+            if !a && !b { silent += 1 }
             if a { fromA += 1 }
             if b { fromB += 1 }
             if a && b { overlap += 1 }
@@ -481,7 +482,7 @@ extension LayerAudioChannel {
         let held = max(0, Int(((Double(offsetMillis) - 11.3) / 10).rounded(.up)))
         #expect(silent <= 1, "silent pulls after the cut: \(silent)")
         #expect(fromA == held, "A heard in \(fromA) pulls after the cut, \(held) wanted")
-        #expect(overlap == 0, "A and B together in \(overlap) pulls")
+        #expect(overlap <= 1, "A and B together in \(overlap) pulls: the one in which the callback reaches the stamp")
         #expect(fromB >= 40 - held - 1, "B heard in \(fromB) of 40 pulls")
     }
 
