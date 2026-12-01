@@ -246,14 +246,15 @@ struct OSCReceiverTests {
 
     /// B326: GO and BACK pressed while the engine starts are held as their net count, at most one press: GO then BACK
     /// (or BACK then GO) is nothing, where the last press alone would end a cue off; two GOs (pressed again because
-    /// nothing happened) are one GO, two BACKs one BACK.
+    /// nothing happened) are one GO, two BACKs one BACK. A go-to drops the count held before it: GO, go-to 5, BACK ends
+    /// on cue 4, as the operator did.
     @Test func heldGoAndBackCountAsTheirNet() throws {
         for (presses, expected) in [
             (["go", "back"], [OSCCommand]()), (["back", "go"], []), (["go", "go"], [.cueGo]), (["back", "back"], [.cueBack]),
-            (["go", "go", "back"], [.cueGo]),
+            (["go", "go", "back"], [.cueGo]), (["go", "goto", "back"], [.cueGoto(5), .cueBack]), (["back", "goto"], [.cueGoto(5)]),
         ] {
             let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
-            try feed(store, presses.map { OSCMessage("/fanous/cue/\($0)") })
+            try feed(store, presses.map { $0 == "goto" ? OSCMessage("/fanous/cue/goto", [.int32(5)]) : OSCMessage("/fanous/cue/\($0)") })
             let seen = Mutex<[OSCCommand]>([])
             store.wire(onCommand: { command in seen.withLock { $0.append(command) } })
             store.queue.sync {}

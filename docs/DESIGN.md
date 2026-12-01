@@ -4815,7 +4815,8 @@ same serial queue as MIDI's cue actions (commands that arrive in the second
 between the OSC listener's start and the end of `Engine.start`, where the engine
 wires its handler with `DMXStore.wire`, are held, MIDI cue actions with them:
 GO and BACK as their net count clamped to one press, otherwise the last go-to,
-show lock, show mode, timecode enable and project load; a held load drops the
+show lock, show mode, timecode enable and project load; a held go-to drops the
+held GO/BACK count, a held load drops the
 cue commands held before it and the engine queues those held after it behind the
 load's revert; they run first, in arrival order, B326), and run there one at a time in arrival
 order (arrival = the order the DMX queue takes the datagrams in: not kept when

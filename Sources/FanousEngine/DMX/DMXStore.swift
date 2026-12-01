@@ -221,7 +221,8 @@ public final class DMXStore: @unchecked Sendable {
     /// them), with their message and time, run in order by `wire`, held as an operator meant them: GO and BACK as their
     /// net count (GO +1, BACK −1, at most one press either way, none for a net 0: two GOs pressed because nothing
     /// happened would skip a cue); otherwise the last of each kind (go-to, show lock, show mode, timecode enable,
-    /// project load). A project load drops the cue commands held before it. At most six entries. DMX queue only.
+    /// project load). A go-to drops the GO/BACK count held before it (presses after it count from there and run after
+    /// it); a project load drops the cue commands held before it. At most six entries. DMX queue only.
     private var early: [(command: OSCCommand, message: OSCMessage?, at: TimeInterval)] = []
     private var presses = 0
     private var heldLogged = false
@@ -244,14 +245,15 @@ public final class DMXStore: @unchecked Sendable {
             logger.info("OSC/MIDI command held until the engine is ready", metadata: ["command": "\(command)"])
         }
         let kind = Self.kind(command)
-        early.removeAll { Self.kind($0.command) == kind || (kind == 5 && Self.kind($0.command) <= 1) }
+        // a load drops every held cue command, a go-to the held GO/BACK count: presses after it count from there
+        early.removeAll { Self.kind($0.command) == kind || (kind == 5 && Self.kind($0.command) <= 1) || (kind == 1 && Self.kind($0.command) == 0) }
         switch command {
         case .cueGo, .cueBack:
             presses += command == .cueGo ? 1 : -1
             guard presses != 0 else { return }
             let net: OSCCommand = presses > 0 ? .cueGo : .cueBack
             early.append((net, message.map { _ in OSCMessage(net == .cueGo ? "/fanous/cue/go" : "/fanous/cue/back") }, now))
-        case .projectLoad:
+        case .projectLoad, .cueGoto:
             presses = 0
             early.append((command, message, now))
         default:
