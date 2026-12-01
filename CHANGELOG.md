@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- OSC: a cue, show or timecode command that arrives in the second the engine is still starting runs once the engine has wired its handler instead of being dropped, the last of each kind only (B326) (PR #525)
+- OSC: a cue, show or timecode command that arrives in the second the engine is still starting runs once the engine has wired its handler instead of being dropped; GO and BACK as their net count, MIDI cue actions too (B326) (PR #525)
 - Web: vite 8.3.8 → 8.4.0 (rolldown 1.3.4); same bundle size, smaller source map (PR #505)
 - Web: svelte-check 4.7.8 → 4.7.9; TypeScript 7 still outside its peer range (B247) (PR #507)
 - Web: svelte 5.59.1 → 5.59.2, runtime fixes (stale derived after a disconnect, effect flushing) (PR #506)

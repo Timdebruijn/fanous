@@ -504,7 +504,8 @@ public final class Engine: @unchecked Sendable {
                 runReadiness: { [weak self] in self?.runReadiness() }))
         // MIDI control (B36): cue actions run as commands like OSC's; parameter values go straight to the resolvers
         let midi = MIDIInput(dmx: dmx, logger: logger)
-        midi.onCue = { [weak self] in self?.handOver($0, to: store) }
+        // through the DMX store as OSC's: held, like them, until the engine wires its handler at the end of start (B326)
+        midi.onCue = { [dmx] command in dmx.queue.async { dmx.apply(command) } }
         midi.onLearn = { mapping in
             guard let args = try? JSONValue(encoding: mapping) else { return "cannot encode" }
             if case .failure(let error) = store.execute("midi.map.set", args: args, role: .programmer) { return error.message }
@@ -686,7 +687,12 @@ public final class Engine: @unchecked Sendable {
         // OSC: cue, show and timecode commands (DESIGN.md §15.3); the parameter ones stay on the DMX queue. Those that
         // came since the OSC listener started run now, the last of each kind (B326): only from here is the engine whole
         // (project change handler, show mode handler and resume, timecode settings)
-        dmx.wire { [weak self] in self?.handOver($0, to: store) }
+        // a held cue command after a held project load runs once the load's revert has (both queues are serial: the load
+        // runs on the command queue and queues its revert on the versions queue first)
+        dmx.wire(onCommand: { [weak self] in self?.handOver($0, to: store) }, afterLoad: { [weak self] command in
+            guard let self else { return }
+            commandQueue.async { self.versionsQueue.async { self.handOver(command, to: store) } }
+        })
         stateServer.onDMXActive = { [weak self] active in self?.setDMXStream(active: active) }
         stateServerBox.withLock { $0 = stateServer }
         logger.info("engine start", metadata: ["step": "feeds"])

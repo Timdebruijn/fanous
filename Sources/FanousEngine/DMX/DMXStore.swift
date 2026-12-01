@@ -217,12 +217,14 @@ public final class DMXStore: @unchecked Sendable {
     /// Cue, show and timecode commands from OSC go to the engine (Phase 7). The engine sets it with `wire`; a test may
     /// set it directly before the first datagram.
     nonisolated(unsafe) public var onCommand: (@Sendable (OSCCommand) -> Void)?
-    /// B326: commands that came before `wire` (the OSC listener is up about a second before the engine can run them),
-    /// with their message and time, run in order by `wire`. Only the last of each kind is kept: an operator who saw
-    /// nothing happen during a restart presses GO again, and two held GOs would skip a cue. Kinds: one relative press
-    /// (the last GO or BACK), the last go-to, show lock, show mode, timecode enable and project load; so at most six.
-    /// DMX queue only.
+    /// B326: commands that came before `wire` (the OSC listener and MIDI are up about a second before the engine can run
+    /// them), with their message and time, run in order by `wire`, held as an operator meant them: GO and BACK as their
+    /// net count (GO +1, BACK −1, at most one press either way, none for a net 0: two GOs pressed because nothing
+    /// happened would skip a cue); otherwise the last of each kind (go-to, show lock, show mode, timecode enable,
+    /// project load). A project load drops the cue commands held before it. At most six entries. DMX queue only.
     private var early: [(command: OSCCommand, message: OSCMessage?, at: TimeInterval)] = []
+    private var presses = 0
+    private var heldLogged = false
 
     private static func kind(_ command: OSCCommand) -> Int {
         switch command {
@@ -236,16 +238,43 @@ public final class DMXStore: @unchecked Sendable {
         }
     }
 
+    private func hold(_ command: OSCCommand, _ message: OSCMessage?, at now: TimeInterval) {
+        if !heldLogged {
+            heldLogged = true
+            logger.info("OSC/MIDI command held until the engine is ready", metadata: ["command": "\(command)"])
+        }
+        let kind = Self.kind(command)
+        early.removeAll { Self.kind($0.command) == kind || (kind == 5 && Self.kind($0.command) <= 1) }
+        switch command {
+        case .cueGo, .cueBack:
+            presses += command == .cueGo ? 1 : -1
+            guard presses != 0 else { return }
+            let net: OSCCommand = presses > 0 ? .cueGo : .cueBack
+            early.append((net, message.map { _ in OSCMessage(net == .cueGo ? "/fanous/cue/go" : "/fanous/cue/back") }, now))
+        case .projectLoad:
+            presses = 0
+            early.append((command, message, now))
+        default:
+            early.append((command, message, now))
+        }
+    }
+
     /// Hands cue, show and timecode commands to `handler` from now on, first those that came before it (any thread; it
-    /// is set on the DMX queue, which reads it).
-    public func wire(onCommand handler: @escaping @Sendable (OSCCommand) -> Void) {
+    /// is set on the DMX queue, which reads it). A held cue command that came after a held project load goes to
+    /// `afterLoad` instead, which runs it after the load (the engine queues it behind the revert).
+    public func wire(
+        onCommand handler: @escaping @Sendable (OSCCommand) -> Void, afterLoad: (@Sendable (OSCCommand) -> Void)? = nil
+    ) {
         queue.async { [self] in
             onCommand = handler
+            var loaded = false
             for (command, message, at) in early {
                 if let message { log(message, at: at, sweeps: false) }
-                handler(command)
+                if loaded, Self.kind(command) <= 1 { (afterLoad ?? handler)(command) } else { handler(command) }
+                if case .projectLoad = command { loaded = true }
             }
             early = []
+            presses = 0
         }
     }
 
@@ -276,8 +305,7 @@ public final class DMXStore: @unchecked Sendable {
             if let onCommand {
                 onCommand(command)
             } else {
-                early.removeAll { Self.kind($0.command) == Self.kind(command) }
-                early.append((command, message, now))
+                hold(command, message, at: now)
             }
             return
         }

@@ -226,28 +226,54 @@ struct OSCReceiverTests {
 
     /// B326: the OSC listener is up about a second before the engine wires its command handler (at the end of
     /// `Engine.start`). A GO in that window used to be dropped ("OSC command not wired") and not listed; it is held and
-    /// runs, listed, when the handler is wired, before anything that comes after. Only the last of each kind is held:
-    /// an operator who saw nothing presses GO twice, and two GOs would skip a cue.
+    /// runs, listed, when the handler is wired, before anything that comes after; of the other kinds only the last.
     @Test func commandsBeforeTheHandlerRunOncePerKindWhenWired() async throws {
-        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        let lines = HTTPSServerLogTests.Lines()
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
         let early = [
-            OSCMessage("/fanous/cue/go"), OSCMessage("/fanous/cue/goto", [.int32(3)]), OSCMessage("/fanous/show/lock", [.int32(1)]),
-            OSCMessage("/fanous/cue/go"), OSCMessage("/fanous/cue/goto", [.int32(5)]),
+            OSCMessage("/fanous/cue/goto", [.int32(3)]), OSCMessage("/fanous/show/lock", [.int32(1)]), OSCMessage("/fanous/cue/goto", [.int32(5)]),
+            OSCMessage("/fanous/cue/go"),
         ]
         try feed(store, early)
         #expect(store.recentOSC().isEmpty)
+        #expect(lines.all.withLock { $0.filter { $0.hasPrefix("OSC/MIDI command held until the engine is ready") }.count } == 1)
         let seen = Mutex<[OSCCommand]>([])
-        store.wire { command in seen.withLock { $0.append(command) } }
+        store.wire(onCommand: { command in seen.withLock { $0.append(command) } })
         try feed(store, [OSCMessage("/fanous/cue/go")])
-        #expect(seen.withLock { $0 } == [.showLock(true), .cueGo, .cueGoto(5), .cueGo])
-        #expect(store.recentOSC().map(\.text) == ["/fanous/show/lock 1", "/fanous/cue/go", "/fanous/cue/goto 5", "/fanous/cue/go"])
+        #expect(seen.withLock { $0 } == [.showLock(true), .cueGoto(5), .cueGo, .cueGo])
+        #expect(store.recentOSC().map(\.text) == ["/fanous/show/lock 1", "/fanous/cue/goto 5", "/fanous/cue/go", "/fanous/cue/go"])
+    }
 
-        let flood = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
-        try feed(flood, (1...100).map { OSCMessage("/fanous/cue/goto", [.int32(Int32($0))]) } + [OSCMessage("/fanous/cue/back")])
-        let flooded = Mutex<[OSCCommand]>([])
-        flood.wire { command in flooded.withLock { $0.append(command) } }
-        flood.queue.sync {}
-        #expect(flooded.withLock { $0 } == [.cueGoto(100), .cueBack])
+    /// B326: GO and BACK pressed while the engine starts are held as their net count, at most one press: GO then BACK
+    /// (or BACK then GO) is nothing, where the last press alone would end a cue off; two GOs (pressed again because
+    /// nothing happened) are one GO, two BACKs one BACK.
+    @Test func heldGoAndBackCountAsTheirNet() throws {
+        for (presses, expected) in [
+            (["go", "back"], [OSCCommand]()), (["back", "go"], []), (["go", "go"], [.cueGo]), (["back", "back"], [.cueBack]),
+            (["go", "go", "back"], [.cueGo]),
+        ] {
+            let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+            try feed(store, presses.map { OSCMessage("/fanous/cue/\($0)") })
+            let seen = Mutex<[OSCCommand]>([])
+            store.wire(onCommand: { command in seen.withLock { $0.append(command) } })
+            store.queue.sync {}
+            #expect(seen.withLock { $0 } == expected, "\(presses)")
+        }
+    }
+
+    /// B326: a project load held while the engine starts drops the cue commands held before it (they were for the old
+    /// cue list); a cue command held after it goes to `afterLoad`, which the engine runs after the load's revert.
+    @Test func aHeldProjectLoadDropsEarlierCueCommandsAndOrdersLaterOnes() throws {
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        try feed(store, [
+            OSCMessage("/fanous/cue/goto", [.int32(3)]), OSCMessage("/fanous/cue/go"), OSCMessage("/fanous/show/mode", [.int32(1)]),
+            OSCMessage("/fanous/project/load", [.string("Show B")]), OSCMessage("/fanous/cue/go"),
+        ])
+        let direct = Mutex<[OSCCommand]>([]), later = Mutex<[OSCCommand]>([])
+        store.wire(onCommand: { command in direct.withLock { $0.append(command) } }, afterLoad: { command in later.withLock { $0.append(command) } })
+        store.queue.sync {}
+        #expect(direct.withLock { $0 } == [.showMode(true), .projectLoad("Show B")])
+        #expect(later.withLock { $0 } == [.cueGo])
     }
 
     /// B176: the ring keeps the newest 50 rows, oldest first, after it has wrapped; times are Unix seconds of now.

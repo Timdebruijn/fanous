@@ -247,10 +247,11 @@ public final class RenderService {
                 logger.warning("the render queue's completed handlers did not run within 1 s; the Syphon server is left running")
             }
         }
-        mixerBox.withLock { mixer in
-            mixer?.stop()
-            mixer = nil
+        let mixer = mixerBox.withLock { mixer in
+            defer { mixer = nil }
+            return mixer
         }
+        mixer?.stop()
     }
 
     /// Commits an empty command buffer on the render queue and waits (≤ 1 s) for its completed handler, which runs after
