@@ -31,7 +31,7 @@ public struct UniverseInfo: Encodable, Sendable {
     public var limits: Limits? = nil
 
     /// Packets of new sACN sources refused (16 per universe), sACN sources replaced by a higher priority, packets of a
-    /// third Art-Net sender ignored (one in control, one standby): per kind the count since the engine started and the
+    /// third Art-Net sender ignored (a universe takes two): per kind the count since the engine started and the
     /// seconds since the last one; a kind that never happened is absent.
     public struct Limits: Encodable, Sendable, Equatable {
         public var sourcesRefused: Count?, sourcesReplaced: Count?, sendersIgnored: Count?

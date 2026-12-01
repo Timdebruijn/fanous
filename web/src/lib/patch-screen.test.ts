@@ -93,13 +93,13 @@ describe('universe naming and lists', () => {
     expect(universeLimit({ ...base, limits })).toEqual({
       text: 'sACN source refused',
       short: 'refused',
-      title: 'sACN: 16 sources per universe; Art-Net: one sender in control and one standby. Since the engine started: 4985 packets of new sACN sources refused, the last one 3 s ago; 1 sACN source replaced by a higher priority, the last one 20 s ago',
+      title: 'sACN: 16 sources per universe; Art-Net: two senders per universe, packets of a third are ignored. Since the engine started: 4985 packets of new sACN sources refused, the last one 3 s ago; 1 sACN source replaced by a higher priority, the last one 20 s ago',
     });
     // each kind by its own time: refusals an hour ago, a replacement now, reads "replaced"
     expect(universeLimit({ ...base, limits: { ...limits, sourcesRefused: { count: 4985, ageSeconds: 3600 } } })).toMatchObject({ text: 'sACN source replaced', short: 'replaced' });
     expect(universeLimit({ ...base, conflict: true, limits: { sendersIgnored: { count: 88, ageSeconds: 0 } } })).toEqual({
       text: 'packets of a third Art-Net sender ignored', short: '3rd sender',
-      title: 'sACN: 16 sources per universe; Art-Net: one sender in control and one standby. Since the engine started: 88 packets of a third Art-Net sender ignored, the last one 0 s ago',
+      title: 'sACN: 16 sources per universe; Art-Net: two senders per universe, packets of a third are ignored. Since the engine started: 88 packets of a third Art-Net sender ignored, the last one 0 s ago',
     });
     // two Art-Net senders (B306): for as long as both send, named from the source text, with what to do
     const two = { ...base, id: 'artnet:0.0.0', source: '10.0.0.1 (10.0.0.2 standby)', conflict: true };

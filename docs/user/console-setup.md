@@ -425,9 +425,9 @@ flowchart TD
   pill in the status bar reads **S 1 · refused** or **S 1 · replaced** in
   yellow, also while another source keeps it receiving, and the Universes
   panel reads **sACN source refused** or **sACN source replaced**; the
-  tooltips have the counts. On Art-Net, a third sender next to the one in
-  control and the standby is ignored: **3rd sender** (panel: **packets of a
-  third Art-Net sender ignored**). Two Art-Net senders read **2 senders**
+  tooltips have the counts. On Art-Net a universe takes two senders and
+  ignores a third: **3rd sender** (panel: **packets of a third Art-Net
+  sender ignored**). Two Art-Net senders read **2 senders**
   (panel: "two Art-Net senders: 10.0.0.1 in control, 10.0.0.2 standby") for
   as long as both send. Send each universe from the consoles that need it,
   not from every node on the network.

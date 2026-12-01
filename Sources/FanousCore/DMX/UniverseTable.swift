@@ -341,7 +341,7 @@ public struct UniverseLimits: Equatable, Sendable {
         mutating func add(_ n: Int, at time: TimeInterval) { (count, at) = (count + n, time) }
     }
     /// Packets of new sACN sources refused (`SACNUniverseMerger.maxSources`), sACN sources replaced by a higher-priority
-    /// newcomer, and packets of a third Art-Net sender ignored (`ArtNetUniverseState`: one in control, one standby).
+    /// newcomer, and packets of a third Art-Net sender ignored (`ArtNetUniverseState`: a universe takes two).
     public var sourcesRefused = Count(), sourcesReplaced = Count(), sendersIgnored = Count()
     var isEmpty: Bool { self == UniverseLimits() }
 }

@@ -121,7 +121,7 @@ export interface UniverseInfo {
 }
 
 /** Packets of new sACN sources refused (16 per universe), sACN sources replaced by a higher priority, packets of a third
- * Art-Net sender ignored (one in control, one standby): per kind the count since the engine started and the seconds
+ * Art-Net sender ignored (a universe takes two): per kind the count since the engine started and the seconds
  * since the last one; absent: never. */
 export interface UniverseLimits {
   sourcesRefused?: LimitCount;
