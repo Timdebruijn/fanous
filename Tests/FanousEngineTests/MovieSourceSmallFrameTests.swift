@@ -23,4 +23,25 @@ struct MovieSourceSmallFrameTests {
         try source.decode(frame: 0, into: slot)
         #expect(slot.texture0 != nil)  // a decoded plane (v216 on the software decoder here)
     }
+
+    /// B149: the thumbnail of a packed 4:2:2 frame (v216 from the software decoder, at 256x64) fills its 320x80 canvas.
+    /// The still took its width from the texture, which holds two pixels per texel, so the picture was drawn 160 px wide
+    /// between black bars (columns 0-79 and 240-319 black).
+    @Test func aPackedThumbnailFillsItsWidth() async throws {
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let directory = try tempDir("fanous-tiny")
+        let url = directory.appending(path: "packed.mov")
+        try await writePatternMovie(to: url, size: (256, 64), fps: 25, frames: 3, codec: .proRes422)
+        let slot = DecodedFrame(poolIndex: 0)
+        try await MovieSource.open(url: url, device: device, poolSize: 1).decode(frame: 1, into: slot)
+        try #require(slot.kind == .v216, "the software decoder's packed output at this size (B5, M1 Pro)")
+        var metadata = MediaMetadata()
+        (metadata.width, metadata.height) = (256, 64)
+        let thumbnails = Thumbnailer(context: try MetalContext(), directory: directory.appending(path: "thumbs"), logger: testLogger)
+        let name = try #require(thumbnails.make(for: url, metadata: metadata, kind: .movie))
+        let pixels = try #require(GoldenTests.readPNG(directory.appending(path: "thumbs").appending(path: name)))
+        let width = Thumbnailer.width, row = pixels.count / 4 / width - 3  // below the pattern's frame-number bits: blue 128
+        let blue = [0, 40, 279, width - 1].map { pixels[(row * width + $0) * 4 + 2] }
+        #expect(blue.allSatisfy { $0 > 60 }, "blue across the width, not black bars: \(blue)")
+    }
 }
