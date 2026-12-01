@@ -10,6 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- Engine: each command buffer in flight has its own uniform set, so a headless or offscreen tick under GPU load no longer draws with a later tick's uniforms (B314) (PR #537)
 - Engine: a display driver whose `nextDrawable()` times out now ticks the compositor without a drawable instead of skipping the tick, counts it
   in `/metrics` `drawablesMissed` and logs the first miss, so the other outputs, previews and sync keep their clock (B275) (PR #567)
 - Engine: two closures in the audio mixer no longer use `$0` inside a `defer`, which Swift 6.3 on the CI runner does not

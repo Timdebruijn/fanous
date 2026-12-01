@@ -74,6 +74,58 @@ struct CompositorIdleTests {
         }
     }
 
+    /// B314: headless ticking keeps up to 8 command buffers in flight, and each tick writes its own uniform set, so no set is
+    /// rewritten while a buffer that read it is still uncompleted. The GPU is held by a command buffer that waits for an
+    /// event; each tick copies its canvas on its own command buffer. Eight ticks run on without waiting; the ninth reuses
+    /// the first tick's set and waits for that buffer (the ring's own wait) before it writes. Before, the uniforms rotated
+    /// through three sets: each buffer drew with the last of the ticks that shared its set (three or six later), only the
+    /// last three with their own.
+    @Test func headlessTicksNeverRewriteUniformsTheGPUHasNotRead() async throws {
+        let rig = try Rig(idleWork: false, offscreen: true)
+        let device = rig.context.device
+        let bytesPerRow = Self.width * 8  // rgba16Float
+        let ticks = 9
+        let copies = try (0..<ticks).map { _ in try #require(device.makeBuffer(length: bytesPerRow * Self.height, options: .storageModeShared)) }
+        let gate = try #require(device.makeSharedEvent())
+        let hold = try #require(rig.context.queue.makeCommandBuffer())
+        hold.encodeWaitForEvent(gate, value: 1)
+        hold.commit()
+        defer { gate.signaledValue = 1 }  // never leave the rig's queue blocked
+        let ticked = Atomic<Int>(0)
+        rig.compositor.canvasPublished = { canvas, buffer in
+            guard let blit = buffer.makeBlitCommandEncoder() else { return }
+            blit.copy(
+                from: canvas, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: Self.width, height: Self.height, depth: 1),
+                to: copies[ticked.load(ordering: .relaxed)], destinationOffset: 0, destinationBytesPerRow: bytesPerRow, destinationBytesPerImage: bytesPerRow * Self.height)
+            blit.endEncoding()
+        }
+        let intensities: [Float] = (1...ticks).map { Float($0) / Float(ticks) }
+        let (compositor, parameters) = (rig.compositor, rig.parameters)
+        Thread {
+            for (i, intensity) in intensities.enumerated() {
+                parameters.write { slot in
+                    slot.sequence = UInt64(100 + i)
+                    slot.layers[0].play(intensity: intensity)
+                }
+                compositor.tick(target: 3600 + Double(i) / 60, drawable: nil)
+                ticked.wrappingAdd(1, ordering: .relaxed)
+            }
+        }.start()
+        #expect(await waitUntil(.seconds(5)) { ticked.load(ordering: .relaxed) == 8 }, "eight buffers in flight: no tick waited for the GPU")
+        // the ninth tick reuses the first tick's set: it must wait for that buffer, which the held GPU has not run
+        #expect(!(await waitUntil(.milliseconds(200)) { ticked.load(ordering: .relaxed) > 8 }), "the ninth tick did not wait for the first buffer")
+        let whileHeld = ticked.load(ordering: .relaxed)
+        gate.signaledValue = 1
+        #expect(await waitUntil(.seconds(5)) { ticked.load(ordering: .relaxed) == ticks })
+        let done = try #require(rig.context.queue.makeCommandBuffer())
+        done.commit()
+        #expect(await waitUntil(.seconds(5)) { done.status == .completed }, "the queue drained")
+        // the centre's green, which the layer intensity scales (the last tick at 100 % wrote its own uniforms last)
+        let greens = copies.map { Float($0.contents().assumingMemoryBound(to: Float16.self)[(Self.height / 2 * Self.width + Self.width / 2) * 4 + 1]) }
+        print("B314: ticks done while the GPU was held: \(whileHeld), canvas greens \(greens)")
+        for (green, intensity) in zip(greens, intensities) { #expect(abs(green - greens[ticks - 1] * intensity) < 0.01, "\(greens)") }
+    }
+
     /// A bottom-up frame (Syphon) is sampled with v0 and v1 swapped, and the crop sides swap with them.
     @Test func bottomUpFramesSampleFlipped() {
         #expect(Compositor.uvRect(cropLeft: 0, cropTop: 0, cropRight: 0, cropBottom: 0, bottomUp: false) == SIMD4(0, 0, 1, 1))

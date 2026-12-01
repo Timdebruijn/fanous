@@ -222,3 +222,15 @@ newest copy is parked for the loader, and the loader allocates and frees its
 textures and the finished copying buffers outside the lock, as it does a
 superseded newest copy still counted; older copies are released by their
 holders.
+
+## Amendment 2026-12-01 (B314): one uniform set per buffer in flight
+
+The B105 ring keeps up to 8 committed buffers in flight, but the layer, output
+and mapped uniforms rotated through 3 shared buffers: under GPU load a headless
+or offscreen tick rewrote the uniforms of the buffer three ticks back before
+the GPU had read them. They now come in 9 sets, taken in turn with every commit,
+so a set is written again only after the tick that waits for the oldest of the
+8 has made sure its last reader completed. The ring and its wait stay as they
+were (a bound of 2 was measured and made the tick wait at GPU times far below
+the tick). An output or layer preview rotates its uniforms over its own cap of
+4 frames on the GPU.
