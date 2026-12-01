@@ -155,7 +155,10 @@ viewer gets an existing stream or JPEG at 5 fps.
 what changes by itself: `displays`, `outputs` (state, mode note, preset and
 keystone badges), `cue` (`current`, `currentName`, `next`, `nextName`,
 `fading`, `count`), `show` (mode, readiness), `timecode`, `osc` (recent
-messages, MIDI sources), `midi`, `audio`, `capture`, `syphon`, `citp`,
+messages, MIDI sources), `midi`, `audio` (`inputs`; `outputs` with each
+device's `uid`, `name`, `channels`, `default`; `output` with `device`,
+`offsetMs`, `state` `default`, `connected` or `missing`, and `error`),
+`capture`, `syphon`, `citp`,
 `sync`, `library`, `ingest`, `versions`, `system`, `engine`, `security`,
 `metrics`, `layers` and the DMX parts. It is rebuilt every 100 ms and sent
 every 50 ms, so a fixture value arrives about 10 times a second.
@@ -254,6 +257,7 @@ while the show is locked. A fixture is written `Layer n`, `Master`,
 | `show.lock`, `show.unlock` | none | The show lock | programmer | allowed | no |
 | `show.mode` | `on` | Enters or leaves show mode; refused with the blocking items. `on: true` while show mode is on does nothing | operator | allowed | no |
 | `sync.set` | `interface?, port?, target?` | The sync settings; refused in show mode | programmer | refused | no |
+| `audio.set` | `device?` (a UID from `live.audio.outputs`, or null for the system default), `offsetMs?` (−200 to 200) | The audio output device and A/V offset (`settings.json` › `audio`), applied at once; a device that is not connected plays nothing; refused in show mode | programmer | refused | no |
 | `syphon.forget` | `file?` | Frees a Syphon number (150–169) | programmer | refused | yes |
 | `syphon.renumber` | `file, to` | Moves a Syphon server to another number; refused in show mode | programmer | refused | yes |
 | `timecode.set` | `path, value` | `/source` (`off`, `ltc`, `mtc`), `/device`, `/channel` (0-based), `/offset` (frames), `/freewheel` (s), `/layerOffsets/<n>` (frames; `<n>` is the layer number as written, `3`, and a new `03` is refused; one a project already holds is kept) | programmer | refused | yes |

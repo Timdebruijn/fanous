@@ -239,7 +239,7 @@ Fanous/
 │   │   ├── Media/           sources: ProRes, HAP, still; frame rings; layer decoders, playback; live catalog
 │   │   ├── Capture/         camera/capture-card and screen inputs
 │   │   ├── Syphon/          Syphon input and the canvas output
-│   │   ├── Audio/           per-layer PCM rings, mixer source node (output device selection: not built, B4)
+│   │   ├── Audio/           per-layer PCM rings, mixer source node, output device by UID (B4)
 │   │   ├── DMX/             DMX store: universe table, one resolver per fixture
 │   │   ├── Net/             Art-Net/sACN/OSC/CITP transports; HTTPS+WSS server; state server
 │   │   ├── Sync/            multi-server sync: sender, receiver, slave clock (ADR-0021)
@@ -3564,8 +3564,9 @@ groundwork and small engine pieces first):
   supported), run by `AVAudioEngine` with a single `AVAudioSourceNode` whose
   real-time render callback mixes all layers' PCM rings: `out += ring.pull()
   × volume × pan`. Per-layer output pair selection (channels 1-2, 3-4, …) is
-  a project setting. Neither is built (B4, B76); their settings are designed
-  as the Outputs screen's Audio tab in §12.1 (2026-11-02).
+  a project setting. The device is built (B4, 2026-12-01: settings.json
+  `audio.device`, `audio.set`, the Outputs screen's Audio tab); the pairs are
+  not (B76). Both are designed as the Audio tab in §12.1 (2026-11-02).
 - Each layer's decoder fills its PCM ring (48 kHz float, 250 ms) from the
   movie's audio track, positioned by the layer clock. Audio plays only when
   `speed == 100 %` and direction is forward; otherwise the ring is muted
@@ -4487,11 +4488,26 @@ under another uid.
   speakers. The status bar's audio item (§12) then reads it in yellow, and a
   readiness item "Audio device connected" fails while a layer has audio. Like
   the capture items, it blocks show mode until acknowledged.
+  Built 2026-12-01 (B4): the setting, `audio.set` (applied live: the mixer
+  builds a new `AVAudioEngine` and sets the device on its output unit before
+  the graph is connected; nil builds one that follows the system default),
+  `live.audio.outputs` (with a `default` flag, read with the input list when
+  CoreAudio says a device or the default output changed) and
+  `live.audio.output`, whose `state` is `default`, `connected` or `missing`
+  and whose `error` is why the last open failed. The Audio tab has Device and
+  Offset and the state line. Differences from the above: the readiness item
+  `audiodevice` fails whenever the chosen device is missing, whether a layer
+  has audio or not, and there is no status bar audio item yet; a missing
+  device is logged at start, and the mixer tries again at the next channel
+  start (a cue) without logging the same error twice. A device that
+  disappears while the engine plays stops `AVAudioEngine` (B279: nothing
+  restarts it until an idle stop outside show mode or an `audio.set` to another
+  device).
 - *Latency (B4):* the mixer schedules by the device's reported latency
   (device and stream latency, safety offset, buffer), so sound leaves with the
   picture (built, B406: the buffer's host time already holds the safety offset
   and the buffer, the device and stream latency are added; the offset is read
-  from settings.json at start, `audio.set` is not built). Offset (ms, −200…+200) covers the room: positive sends the sound
+  from settings.json at start and set live by `audio.set`). Offset (ms, −200…+200) covers the room: positive sends the sound
   later than the picture (a projector that processes the picture), negative
   earlier (a PA with its own delay line). The decoder reads its clock with
   the same lead as the callback, and its reseek test lets a segment started

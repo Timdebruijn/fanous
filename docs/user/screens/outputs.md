@@ -21,7 +21,7 @@ nothing here changes anything for them.
 
 ![The Outputs screen on the Outputs tab with its numbered parts: the tabs, New projector wall, the output list, Add output on, the preview, the output settings](../images/screens-outputs.png)
 
-1. **Tabs**: **Canvases**, **Outputs**, **Warp & Slices**. The caption at
+1. **Tabs**: **Canvases**, **Outputs**, **Warp & Slices**, **Audio**. The caption at
    the right reads "N outputs · N displays connected".
 2. **New projector wall**, or the panel of each wall.
 3. **Output list**: one row per output.
@@ -192,3 +192,23 @@ spread over the slices, left to right.") with Undo.
 
 The console shows a preset with Output channel 6; channel 7 sets the glide
 time ([Warp, slices and masks](../warp-and-masks.md#from-the-console)).
+
+## Audio tab
+
+Where the sound of every layer plays: one stereo mix on one output device. It
+is a setting of this Mac (`settings.json` › `audio`), not of the project, so a
+project opened on another Mac plays on that Mac's choice.
+
+| Control | Does |
+|---|---|
+| State line | "Plays on MacBook Pro Speakers" (green); "Not connected: no sound plays. Connect the device, or choose another." (red) when the chosen device is unplugged; "Not playing: …" (red) with the reason when the output did not open |
+| **Device** | "System default (name)", which follows System Settings › Sound › Output, then every output device with its channel count ("UMC404HD · 4 ch"). A chosen device that is not connected stays in the list as "… (not connected)" |
+| **Offset (ms)** | −200 to 200: positive plays the sound later than the picture (a projector or LED processor that delays the picture), negative earlier (a PA with its own delay). The device's own latency is already taken off |
+| **Apply** | Saves both and switches at once, with a short dropout. Programmer; refused while the show is locked and in show mode |
+
+A chosen device that is not connected plays nothing, never the Mac's
+speakers instead; the readiness item **Audio device connected** then fails
+and blocks show mode until it is acknowledged. When the device comes back,
+the next cue that starts a sound opens it. A device unplugged while the
+sound plays goes silent until the engine closes its output (10 s after the
+last sound, outside show mode) or another device is applied (B279).

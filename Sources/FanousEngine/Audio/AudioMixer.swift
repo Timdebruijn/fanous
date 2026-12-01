@@ -189,7 +189,7 @@ public final class AudioMixer: @unchecked Sendable {
         // the engine reopens after an idle stop, so a device changed meanwhile is read then
         // ponytail: a route change while the engine runs keeps the old latency until the next idle stop; one to another
         // sample rate or channel count, or the chosen device unplugged, stops AVAudioEngine itself, and nothing restarts
-        // it (B279) until an idle stop outside show mode or an `audio.set`
+        // it (B279) until an idle stop outside show mode or an `audio.set` to another device
         let latency = engine.map { Self.outputLatency(device: $0.outputNode.auAudioUnit.deviceID) } ?? (0, "")
         outputLatencyNanos.store(latency.nanos, ordering: .relaxed)
         stampKinds.store(0, ordering: .relaxed)

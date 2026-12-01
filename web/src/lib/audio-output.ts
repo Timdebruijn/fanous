@@ -19,5 +19,5 @@ export function outputState(output: AudioOutputDoc, devices: AudioOutputDeviceDo
   if (output.state === 'missing') return { tone: 'red', text: 'Not connected: no sound plays. Connect the device, or choose another.' };
   if (output.error) return { tone: 'red', text: `Not playing: ${output.error}` };
   const device = output.device === null ? devices.find((d) => d.default) : devices.find((d) => d.uid === output.device);
-  return { tone: 'green', text: device ? `Playing on ${device.name}` : 'Playing on the system default' };
+  return { tone: 'green', text: device ? `Plays on ${device.name}` : 'Plays on the system default' };
 }

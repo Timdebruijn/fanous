@@ -149,6 +149,9 @@ public final class RenderService {
             let settings = MachineSettings.load(from: AppPaths.settingsFile).audio  // RoleAuth logs its problems
             mixer.offsetMs = settings?.offsetMs ?? 0
             mixer.use(device: settings?.device)  // B4; queued before the first start
+            if let uid = settings?.device, AudioMixer.outputDeviceID(uid: uid) == nil {
+                logger.warning("audio output device not connected; no sound plays until it is (Outputs › Audio)", metadata: ["device": "\(uid)"])
+            }
             mixer.onOutputLatency = { [unowned mixer] device, millis, clock in
                 let offset = mixer.offsetMs  // `audio.set` changes it while the engine runs
                 logger.info(

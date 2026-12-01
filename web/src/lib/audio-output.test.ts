@@ -21,8 +21,8 @@ describe('audio output', () => {
   });
   it('says where the sound plays, or that it plays nowhere', () => {
     const output = { device: null, offsetMs: 0, state: 'default' as const, error: null };
-    expect(outputState(output, devices)).toEqual({ tone: 'green', text: 'Playing on MacBook Pro Speakers' });
-    expect(outputState({ ...output, device: 'usb:1', state: 'connected' }, devices).text).toBe('Playing on UMC404HD');
+    expect(outputState(output, devices)).toEqual({ tone: 'green', text: 'Plays on MacBook Pro Speakers' });
+    expect(outputState({ ...output, device: 'usb:1', state: 'connected' }, devices).text).toBe('Plays on UMC404HD');
     expect(outputState({ ...output, device: 'usb:2', state: 'missing' }, devices).tone).toBe('red');
     expect(outputState({ ...output, error: 'AVAudioEngine error -10875' }, devices)).toEqual({ tone: 'red', text: 'Not playing: AVAudioEngine error -10875' });
   });
