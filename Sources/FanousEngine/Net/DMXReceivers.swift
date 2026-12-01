@@ -336,6 +336,7 @@ public final class OSCReceiver: @unchecked Sendable {
     }
 
     public func stop() {
+        stopped.store(true, ordering: .relaxed)
         udp.stop()
         tcp.stop()
         flows.stop()
@@ -375,10 +376,11 @@ public final class OSCReceiver: @unchecked Sendable {
 
     private func handle(_ bytes: [UInt8], from source: OSCSource) {
         guard let packet = try? OSCPacket.parse(bytes) else { return }
-        dispatch(packet, from: source)
+        dispatch(packet, from: source, latest: .now() + horizon)
     }
 
-    private func dispatch(_ packet: OSCPacket, from source: OSCSource) {
+    /// `latest`: the packet's arrival plus `horizon`; a nested bundle is held no later than that (B312), however deep.
+    private func dispatch(_ packet: OSCPacket, from source: OSCSource, latest: DispatchTime) {
         switch packet {
         case .message(let message):
             if let request = OSCFeedback.request(for: message) {
@@ -394,22 +396,24 @@ public final class OSCReceiver: @unchecked Sendable {
                 if delay <= horizon, held < heldLimit {
                     held += 1
                     if delay > Self.noticeable { delayed(by: delay) }
-                    store.queue.asyncAfter(deadline: .now() + delay) { [self] in
+                    store.queue.asyncAfter(deadline: min(.now() + delay, latest)) { [self] in
                         held -= 1
-                        for element in bundle.elements { dispatch(element, from: source) }
+                        guard !stopped.load(ordering: .relaxed) else { return }  // nothing reaches the store after stop()
+                        for element in bundle.elements { dispatch(element, from: source, latest: latest) }
                     }
                     return
                 }
                 runEarly(ahead: delay)
             }
-            for element in bundle.elements { dispatch(element, from: source) }
+            for element in bundle.elements { dispatch(element, from: source, latest: latest) }
         }
     }
 
     /// B312: a bundle timetag at most this many seconds ahead of the Mac's clock delays its contents; further ahead (a
     /// sender whose clock runs ahead: its GO must not wait for it) they run at once and are counted. At most `heldLimit`
     /// bundles wait at once (a flood of future bundles holds no more memory); over it they run at once too. Tests set
-    /// both before the receiver starts. `stop()` does not cancel held bundles: they run within `horizon` (1 s).
+    /// both before the receiver starts. A held bundle runs at most `horizon` after its packet arrived, nested ones too, and
+    /// not at all after `stop()`.
     var horizon: Double = 1
     var heldLimit = 256
     /// A bundle held longer than this is counted and logged (once a minute): a sender whose clock runs 0.1 to 1 s ahead
@@ -418,6 +422,7 @@ public final class OSCReceiver: @unchecked Sendable {
     /// DMX queue only: bundles waiting for their time, those run early, and those held longer than `noticeable`, since
     /// the receiver was made.
     private(set) var held = 0
+    private let stopped = Atomic(false)
     private(set) var ranEarly = 0
     private(set) var delayedLong = 0
     private var lastEarlyWarning: UInt64 = 0

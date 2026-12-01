@@ -88,6 +88,34 @@ struct OSCReceiverTests {
         #expect(lines.all.withLock { $0.contains { $0.contains("OSC bundle delayed by its timetag") } })
     }
 
+    /// B312: a nested bundle is held from its parent's run time, so eight levels could hold up to 8 s; it runs no later
+    /// than `horizon` (1 s) after its packet arrived. A held bundle does not run after `stop()`.
+    @Test func nestedBundlesKeepTheHorizonAndNothingRunsAfterStop() async throws {
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        let seen = Mutex<[(Double, Date)]>([])
+        store.onCommand = { if case .cueGoto(let n) = $0 { seen.withLock { $0.append((n, Date())) } } }
+        let receiver = OSCReceiver(store: store, logger: testLogger, port: 0)
+        try receiver.start()
+        let port = try await listeningPort { receiver.boundUDPPort }
+        #expect(await waitUntil(every: .milliseconds(50)) {
+            sendUDP(OSCMessage("/fanous/cue/goto", [.int32(0)]).encoded(), to: port)
+            return seen.withLock { $0.contains { $0.0 == 0 } }
+        })
+        // outer 0.9 s ahead, inner 1.8 s ahead of now: 0.9 s after the outer ran, inside the horizon on its own
+        let inner = OSCPacket.bundle(OSCBundle(timetag: timetag(1.8), elements: [.message(OSCMessage("/fanous/cue/goto", [.int32(7)]))]))
+        let sent = Date()
+        sendUDP(OSCPacket.bundle(OSCBundle(timetag: timetag(0.9), elements: [inner])).encoded(), to: port)
+        #expect(await waitUntil(.seconds(5)) { seen.withLock { $0.contains { $0.0 == 7 } } })
+        let ran = seen.withLock { $0.first { $0.0 == 7 }?.1 } ?? .distantFuture
+        #expect(ran.timeIntervalSince(sent) < 1.4, "the nested bundle ran \(ran.timeIntervalSince(sent)) s after it was sent")
+
+        sendUDP(gotoBundle(8, ahead: 0.3), to: port)
+        try await Task.sleep(for: .milliseconds(100))  // taken in and held
+        receiver.stop()
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(!seen.withLock { $0.contains { $0.0 == 8 } }, "a held bundle ran after stop()")
+    }
+
     /// B312: at most `heldLimit` future bundles wait at once; the ones over it run at once (counted), the held ones at
     /// their time, so a flood of future bundles holds a bounded number of closures.
     @Test func futureBundlesOverTheLimitRunAtOnce() async throws {
