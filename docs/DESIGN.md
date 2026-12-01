@@ -848,7 +848,7 @@ three existing modes and their footprints alone.
   switches, merge modes, AcnPriority, every other command: Fanous is not
   programmed over Art-Net) and answered with an ArtPollReply, as the
   specification asks. ArtPollReply's GoodOutput bit 3 ("merging") stays
-  clear: Fanous does not merge. A sender's silence counts from its last
+  clear in this mode, the default; the merge modes of §6.5a set it. A sender's silence counts from its last
   packet that passed the sequence gate. A console that changes its Physical
   value is a new sender (with a standby present, a third); two senders
   behind one address and Physical value are one sender. Before B306 the
@@ -878,12 +878,95 @@ three existing modes and their footprints alone.
 
 ### 6.5a Per-universe settings as built (2026-10-26, B28)
 
+- **Two Art-Net senders** (`artnetMerge`, B502, an owner request): `standby`
+  (§6.5, the default and the safe one for this fixture), or the
+  specification's merge (Art-Net 4, Document Revision 1.4dp, printed pages
+  64–66): `htp`, per slot the higher of the two senders' values (the
+  specification's default merge mode, AcMergeHtp on page 42), or `ltp`. Two
+  sources at most, a third ignored and counted (spec, p. 66). Each rule is
+  marked: "(spec, p. N)" where the specification says it, "(ours)" where it is
+  silent or we depart from its letter:
+  - LTP (ours: the specification names it, p. 42, and does not define it): a
+    packet writes into the merged frame the slots that differ from its
+    sender's own previous frame, so a sender repeating an unchanged value
+    takes nothing back.
+  - A join (ours): a joining sender's first frame only sets its LTP baseline
+    and writes nothing, so a console that boots with zeros, or comes back
+    after it left the merge (10 s silent), does not black the universe; its
+    changes win from then on. A console back within the hold is still in the
+    merge, and its first frame writes the slots that differ from its last one.
+  - An only source (ours): alone, after the other left, after a cancel's
+    discard ended, or a newcomer after a lone sender gave way, it shows its
+    full frame.
+  - A lone sender (ours): one that was the only sender and has been silent
+    for the takeover time (the loss timeout, at least 4.5 s, as in `standby`)
+    is no longer a sender. A newcomer after a lone sender has been silent
+    past the loss timeout (but not the takeover time): where the loss
+    handling replaced the frame (Hold on signal loss other than Hold last
+    values), the old sender gives way at once, so a frame the universe
+    already dropped never comes back; where the frame is held, the newcomer
+    joins and the old sender leaves after the takeover time from its own last
+    packet, not the 10 s hold, unless it sends again first. A lone sender on
+    a 4 s keep-alive with Hold last values stays a member; with Go to zero
+    and a 2.5 s timeout it already goes black between keep-alives, so a
+    newcomer then makes it give way and it rejoins at its next keep-alive.
+  - A leave (spec, p. 66, for the 10 s hold; ours for the rest): a merge
+    member silent for 10 s (`ArtNetUniverseState.mergeHold`) leaves, at a
+    packet or at the 0.5 s tick, and the other's full frame shows (the
+    visible jump; in LTP, a slot the leaver set falls to the other's value).
+    Both silent past the hold at once: the one seen last stays and the last
+    merge result holds (spec, p. 66). The universe's own loss handling (its
+    last packet against its loss timeout) starts only when neither sender
+    sends, so it can fire while two silent senders are still held. A leave
+    reaches the layers at that tick; a mode change at once, on a universe
+    that is receiving (a lost universe's held values are not restamped, so
+    newer UI values keep their layers under latest change wins). A leave and
+    a join in one packet (a third address's packet drops a member silent past
+    the hold and joins) are both reported, the leave first.
+  - AcCancelMerge (spec, p. 65, for the command; ours for the rule): it counts
+    only from one of the two senders (as in `standby`, §6.5); the asker's
+    next accepted packet makes it the only source with its full frame, and
+    every other address is discarded (counted as received, so the universe
+    is not lost; not applied) while the canceller is live. The discard ends
+    when the canceller has been silent for 10 s, or when the mode is changed;
+    then the next sender is the only source. A discarded third address is not
+    counted as ignored. (The specification keeps the discard for ever and lets
+    the next ArtDmx from anyone end the merge.)
+  - A mode change (ours) flushes nothing (sACN is untouched): the Art-Net
+    senders carry over with their last frames as baselines; the merged frame
+    starts as what was shown (HTP: the maximum at once); back to `standby`,
+    the first of the two is in control.
+  - A pair keyed on sACN (ours): `S n` with pair `A x` merges in `S n`'s
+    entry; the bare wire entry `A x`, when it has no settings of its own,
+    takes `S n`'s mode, so it does not read "A (B standby)" or raise a
+    conflict; GoodOutput for port-address x is "merging" if any universe it
+    feeds merges and "LTP" if any is set to `ltp`.
+  Source text: "A + B (HTP)", "A + B (LTP)", "A (B discarded)" during a
+  discard; `conflict` is false. Notices, logged at most once a minute per
+  universe and kind: a sender joined the merge, a sender left after the hold
+  (naming it), both stopped. ArtPollReply sets GoodOutput bit 3 ("merging")
+  on a port while two senders merge and bit 1 ("merge mode is LTP") on a port
+  set to `ltp` (page 29); it is not sent unasked when a merge starts (the
+  specification asks for that when ArtPoll's flags request it). The mode is
+  set in Fanous only: ArtAddress AcMergeLtp/AcMergeHtp are ignored. An
+  unknown `artnetMerge` value refuses that universe's whole entry (it runs
+  the defaults, logged, as for every field); an engine from before B502 runs
+  `standby` and drops the key when that universe is edited. The merged frame
+  is 512 bytes written in place: no allocation per packet. Not safe for a
+  main and a backup: a 16-bit pair can take its coarse byte from one console
+  and its fine byte from the other, a clip number is the higher of two
+  (HTP), Master Control at Blackout wins (HTP); under LTP the console that
+  last moved a channel has it, per byte of a 16-bit pair. For two consoles
+  that control different layers or parameters of one universe.
+
 - The project's `/universes` list holds one entry per changed universe,
   keyed by the patch's universe id: `protocol` (`artnet | sacn | both`),
   `interface` (`any`, a BSD name or an IPv4 address of the Mac),
   `holdOnLoss` (`hold | zero | internal`), `lossTimeout` (1–60 s; consoles
   that send only on change repeat every 0.8–1 s), `sacnPriorityMode`
-  (`highest | htp`) and `pair`. A universe without an entry runs the
+  (`highest | htp`), `artnetMerge` (`standby | htp | ltp`, B502; written
+  only when not `standby`, so older entries read and write the same) and
+  `pair`. A universe without an entry runs the
   defaults (own protocol, any interface, hold, 2.5 s, highest), which are the
   behaviour before B28; an entry set back to the defaults is removed.
   `universe.set {id, path, value}` (programmer, refused under show lock,

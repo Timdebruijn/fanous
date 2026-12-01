@@ -42,6 +42,21 @@ struct UniverseSettingsEngineTests {
         #expect(ProjectDocument.universeSettings(from: store.project)[Self.a0]?.lossTimeout == 5)
     }
 
+    /// B502: "Two Art-Net senders" is absent from an entry until it is not `standby`; set and reset round trip, a wrong
+    /// value is refused, and an entry without the key reads as `standby`.
+    @Test func artnetMergeRoundTrips() throws {
+        let (store, _) = testStore(layers: 1)
+        #expect(try Self.set(store, "/artnetMerge", "standby").get().rev == 0)
+        _ = try Self.set(store, "/artnetMerge", "ltp").get()
+        #expect(store.project["universes"]?.array?.first?["artnetMerge"] == "ltp")
+        #expect(ProjectDocument.universeSettings(from: store.project)[Self.a0]?.artnetMerge == .ltp)
+        #expect(throws: (any Error).self) { try Self.set(store, "/artnetMerge", "max").get() }
+        _ = try Self.set(store, "/artnetMerge", "standby").get()
+        #expect(store.project["universes"] == nil || store.project["universes"]?.array?.isEmpty == true)
+        let old: JSONValue = ["universes": [["id": "artnet:0.0.0", "protocol": "artnet", "holdOnLoss": "zero"]]]
+        #expect(ProjectDocument.universeSettings(from: old)[Self.a0]?.artnetMerge == .standby)
+    }
+
     @Test func validationAndRefusals() throws {
         let (store, _) = testStore(layers: 1)
         let bad: [(String, String, JSONValue)] = [
@@ -322,6 +337,75 @@ struct UniverseSettingsEngineTests {
         #expect(levels.last?.1 == 0x8080)
         #expect(lines.all.withLock { $0.filter { $0.hasPrefix("Art-Net control of a universe passed to the standby") }.count } == 1)
         #expect(lines.all.withLock { $0.contains { $0.contains("artnet:0.0.0 from 10.0.0.2 (standby)") } })
+    }
+
+    /// B502 at the store: a merge source that leaves at the tick changes the layer at that tick, with no packet after it
+    /// (the survivor may only resend every 4 s), and the leave is logged; a mode change shows at once.
+    @Test func aMergeLeaveAndAModeChangeReachTheLayerAtOnce() {
+        let lines = HTTPSServerLogTests.Lines()
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
+        var settings = UniverseSettings(for: Self.a0)
+        settings.artnetMerge = .htp
+        store.setUniverseSettings([Self.a0: settings])
+        store.queue.sync {
+            store.receive(artnet: Self.frame(0x80), from: "10.0.0.1", at: 0)
+            store.receive(artnet: Self.frame(0x40), from: "10.0.0.2", at: 0.1)
+            store.receive(artnet: Self.frame(0x40), from: "10.0.0.2", at: 9.9)
+        }
+        #expect(Self.intensity(store, at: 9.9)?.raw == 0x8080)
+        store.queue.sync { store.tick(at: 10.5) }
+        #expect(Self.intensity(store, at: 10.5)?.raw == 0x4040, "A left at the tick: B's level at once")
+        #expect(lines.all.withLock { $0.contains { $0.hasPrefix("Art-Net sender left the merge") } })
+
+        // time driven explicitly: the settings apply to a universe that is receiving
+        let modes = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        modes.queue.sync {
+            modes.receive(artnet: Self.frame(0x40), from: "10.0.0.1", at: 0)
+            modes.receive(artnet: Self.frame(0x80), from: "10.0.0.2", at: 0.1)
+        }
+        #expect(Self.intensity(modes, at: 0.1)?.raw == 0x4040)
+        modes.queue.sync { modes.configure([Self.a0: settings], at: 0.2) }
+        #expect(Self.intensity(modes, at: 0.2)?.raw == 0x8080, "standby→htp: the maximum at once")
+    }
+
+    /// B502: changing the mode of a universe that is lost does not restamp its held values: under latest change wins a
+    /// newer UI value keeps the layer.
+    @Test func aModeChangeOnALostUniverseKeepsNewerUIValues() {
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        store.setPolicy(.ltp, for: .layer(1))
+        store.queue.sync {
+            store.receive(artnet: Self.frame(0x40), from: "10.0.0.1", at: 0)
+            store.receive(artnet: Self.frame(0x80), from: "10.0.0.2", at: 0.1)
+            store.tick(at: 3)  // lost, held
+        }
+        store.setUI(.layer(1), .layer(.intensity), raw: 1000)
+        var settings = UniverseSettings(for: Self.a0)
+        settings.artnetMerge = .htp
+        store.setUniverseSettings([Self.a0: settings])
+        #expect(Self.intensity(store, at: 3.5)?.raw == 1000 && Self.intensity(store, at: 3.5)?.source == "ui")
+    }
+
+    /// B502: during a cancel's discard, a discarded sender is announced once ("DMX receiving"), not again at every tick.
+    @Test func aDiscardedSenderIsAnnouncedOnce() {
+        let lines = HTTPSServerLogTests.Lines()
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
+        var settings = UniverseSettings(for: Self.a0)
+        settings.artnetMerge = .htp
+        store.setUniverseSettings([Self.a0: settings])
+        store.queue.sync {
+            store.receive(artnet: Self.frame(0x80), from: "10.0.0.1", at: 0)
+            store.receive(artnet: Self.frame(0x40), from: "10.0.0.2", at: 0.05)
+            store.cancelMerge(from: "10.0.0.1", at: 0.1)
+            store.receive(artnet: Self.frame(0x80), from: "10.0.0.1", at: 0.15)
+            var t = 0.2
+            while t < 8 {
+                store.receive(artnet: Self.frame(0x80), from: "10.0.0.1", at: t)
+                store.receive(artnet: Self.frame(0x40), from: "10.0.0.2", at: t + 0.01)
+                store.tick(at: t + 0.25)
+                t += 0.5
+            }
+        }
+        #expect(lines.all.withLock { $0.filter { $0.hasPrefix("DMX receiving") && $0.contains("from 10.0.0.2") }.count } <= 1)
     }
 
     static func frame(_ level: UInt8) -> ArtDmx { ArtDmx(portAddress: 0, data: [UInt8](repeating: level, count: 512)) }

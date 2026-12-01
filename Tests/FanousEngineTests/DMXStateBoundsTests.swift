@@ -196,7 +196,7 @@ struct DMXStateBoundsTests {
         Self.expectBoundedLog(lines, "17 Art-Net senders")
         let universe = store.snapshot(at: 60).universes.first { $0.id == "artnet:0.0.0" }
         #expect(universe?.packets == packets && universe?.source == "10.0.0.0 (10.0.0.1 standby)", "owner and standby drop nothing")
-        #expect(lines.all.withLock { $0.contains { $0.hasPrefix("DMX limits reached") && $0.contains("packets of a third Art-Net sender ignored (an owner and a standby per universe)") && !$0.contains("; 0 packets of a third") } })
+        #expect(lines.all.withLock { $0.contains { $0.hasPrefix("DMX limits reached") && $0.contains("packets of a third Art-Net sender ignored (two senders per universe: in control and standby, or merged)") && !$0.contains("; 0 packets of a third") } })
     }
 
     /// B306: once the owner and the standby are known, their packets are written into each sender's 512-byte frame in
@@ -222,6 +222,45 @@ struct DMXStateBoundsTests {
         print("Art-Net owner and standby, 998 packets: \(count) allocations")
         #if !DEBUG
             #expect(count == 0)  // a debug build allocates in unspecialised generics (3 per packet measured)
+        #endif
+    }
+
+    /// B502 with B347: in a merge mode a third Art-Net sender is still counted as ignored, and the universe reports no
+    /// conflict (two senders are intended there).
+    @Test func aThirdSenderIsCountedInAMergeMode() {
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        var settings = UniverseSettings(for: UniverseID(.artnet, 0))
+        settings.artnetMerge = .ltp
+        store.setUniverseSettings([UniverseID(.artnet, 0): settings])
+        store.queue.sync {
+            for n in 0..<17 { store.receive(artnet: ArtDmx(portAddress: 0, data: [1, 0]), from: "10.0.0.\(n)", at: 0.8) }
+            store.tick(at: 1)
+        }
+        let a0 = store.snapshot(at: 3).universes.first { $0.id == "artnet:0.0.0" }
+        #expect(a0?.limits?.sendersIgnored?.count == 15 && a0?.conflict == false)
+    }
+
+    /// B502: the merge modes write the merged frame in place too: no allocation per packet (release; scripts/check-mallocs.sh).
+    @Test(.mallocCounter, arguments: [UniverseSettings.ArtnetMerge.htp, .ltp])
+    func mallocCounterArtNetMergeAllocatesNothing(mode: UniverseSettings.ArtnetMerge) throws {
+        try requireMallocCounter()
+        var state = ArtNetUniverseState()
+        let packets = (0..<1000).map { (n: Int) -> ArtDmx in
+            let level = UInt8(n % 256)
+            return ArtDmx(portAddress: 0, data: [UInt8](repeating: level, count: 512))
+        }
+        _ = state.apply(packets[0], from: "10.0.0.1", at: 0, merge: mode)
+        _ = state.apply(packets[1], from: "10.0.0.2", at: 0, merge: mode)
+        let count = MallocCounter.count {
+            var i = 2
+            while i < packets.count {
+                _ = state.apply(packets[i], from: i % 2 == 0 ? "10.0.0.1" : "10.0.0.2", at: Double(i) / 100, merge: mode)
+                i += 1
+            }
+        }
+        print("Art-Net \(mode) merge, 998 packets: \(count) allocations")
+        #if !DEBUG
+            #expect(count == 0)
         #endif
     }
 

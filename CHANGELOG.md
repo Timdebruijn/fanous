@@ -31,6 +31,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Engine: a released preview encoder goes to the oldest waiting viewer, also when room appears in the middle of a rebalance (B253) (PR #597)
 - A Syphon server gets a number (folder 0, 150–169) only when it is picked: Number on the Inputs screen (`syphon.number`); numbers a project has are kept (B343) (PR #606)
 - Tests: the OSC feedback server tests wait up to 60 s for a datagram, the mixer sum test sets the host clock it renders on, and the CITP stall tests run on a virtual server clock (`CITPServer.uptime`, default unchanged) instead of a 0.3 s or 2 s real one (PR #611)
+- Art-Net: a universe can merge two consoles, highest value (HTP) or latest change (LTP), in its Two Art-Net senders setting; standby stays the default (B502) (PR #564)
 - Docs: backlog rows B231, B247, B89 and B108 keep the five-cell table layout (a sixth cell, bare or escaped pipes in cells), and the finished rows B19 and B62 are struck (PR #570)
 - Docs: backlog rows B274 and B359 struck as done by PR #560 and PR #532, B276 narrowed to what is still open (PR #571)
 - Docs: DESIGN §4.2 describes the decoder request, the frame selection and the ring depth as the code has them (B374) (PR #572)

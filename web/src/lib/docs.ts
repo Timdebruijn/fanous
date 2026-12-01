@@ -48,6 +48,7 @@ export interface UniverseSettingsDoc {
   holdOnLoss: 'hold' | 'zero' | 'internal';
   lossTimeout: number; // seconds
   sacnPriorityMode: 'highest' | 'htp';
+  artnetMerge?: 'standby' | 'htp' | 'ltp'; // two Art-Net senders (B502); absent = standby
   pair: string; // the other protocol's universe
 }
 
@@ -115,7 +116,7 @@ export interface UniverseInfo {
   packets: number;
   source: string;
   ageSeconds: number; // -1 = never seen
-  conflict?: boolean; // two Art-Net senders: the first in control, the other standby (B306); always sent by the engine
+  conflict?: boolean; // two Art-Net senders, the first in control and the other standby (B306); false while they merge (B502); always sent
   /** B347: what the engine's caps did on this universe since it started; absent when nothing */
   limits?: UniverseLimits;
 }

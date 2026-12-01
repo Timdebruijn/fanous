@@ -82,7 +82,7 @@ public final class ArtNetReceiver: @unchecked Sendable {
         let (ip, mac) = Self.replyAddress(for: source, in: store.interfaceList())
         let replies = ArtPollReply.replies(
             universes: store.universes, ipAddress: ip, shortName: nodeName, longName: "\(Attribution.projectName) Media Server",
-            nodeReport: "#0001 [0000] \(Attribution.projectName) \(FanousVersion.string)")
+            nodeReport: "#0001 [0000] \(Attribution.projectName) \(FanousVersion.string)", merge: store.artnetMerge)
         for var reply in replies {
             reply.mac = mac
             connection.send(content: Data(reply.encoded()), completion: .idempotent)

@@ -103,7 +103,8 @@ The universe pill:
   or a third Art-Net sender was ignored; the tooltip has the counts since
   the engine started ([Console setup](console-setup.md#two-consoles)).
 - **Green · 2 senders**: two Art-Net consoles send the universe, one in
-  control and one standby, for as long as both send: a main and a backup,
+  control and one standby (the "First in control, second standby" setting),
+  for as long as both send: a main and a backup,
   no warning on screen (the log notes it); the tooltip says what to do if it
   is not meant
   ([Console setup](console-setup.md#two-consoles)).

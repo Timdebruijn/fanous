@@ -170,6 +170,11 @@ public final class DMXStore: @unchecked Sendable {
     /// expiry clock.
     func tick(at now: TimeInterval) {
         table.expire(at: now)
+        for notice in table.takeNotices() {
+            // a merge source left: the frame is the survivor's now, not at its next packet (B502)
+            if notice.kind == .mergeLeft { resolve(universe: notice.universe, at: now, receivedAt: 0) }
+            tell(notice, at: now)
+        }
         noteLimits(at: now)
         var expired = false
         for i in shows.indices where shows[i].preset != 0 && now >= shows[i].until { (shows[i], expired) = ((0, 0), true) }
@@ -187,6 +192,9 @@ public final class DMXStore: @unchecked Sendable {
         }
         for notice in table.takeNotices() { tell(notice, at: now) }
     }
+
+    /// GoodOutput "merging" and "LTP" for an Art-Net port-address, for ArtPollReply (B502); on the queue.
+    func artnetMerge(_ address: Int) -> (merging: Bool, ltp: Bool) { table.artnetMerge(address) }
 
     /// ArtAddress AcCancelMerge from `source` (B306): on every universe with two senders the next ArtDmx decides.
     func cancelMerge(from source: String, at now: TimeInterval = DMXStore.now) {
@@ -208,6 +216,16 @@ public final class DMXStore: @unchecked Sendable {
                 metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)"])
         case .takenByCancel:
             logger.info("Art-Net control of a universe taken (AcCancelMerge)", metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)"])
+        case .mergeJoined:
+            logger.info("Art-Net sender joined the merge", metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)", "joined": "\(notice.other)"])
+        case .mergeLeft:
+            logger.info(
+                "Art-Net sender left the merge after \(Int(ArtNetUniverseState.mergeHold)) s of silence; the other's levels alone from now",
+                metadata: ["universe": "\(notice.universe)", "left": "\(notice.other)", "senders": "\(notice.source)"])
+        case .mergeStopped:
+            logger.info(
+                "both Art-Net senders of a merge stopped; the last merge result holds",
+                metadata: ["universe": "\(notice.universe)", "dropped": "\(notice.other)", "kept": "\(notice.source)"])
         case .takenByTimeout:
             logger.info(
                 "Art-Net control of a universe passed to the standby: the sender in control was silent for \(String(format: "%.1f", notice.silence)) s",
@@ -233,7 +251,14 @@ public final class DMXStore: @unchecked Sendable {
     /// Per-universe settings (B28): routing, loss timeout and priority mode in the table, interface filters, and the
     /// internal fallback of the fixtures on universes that use it.
     func configure(_ settings: [UniverseID: UniverseSettings], at now: TimeInterval) {
+        let old = table.settings
         table.configure(settings, at: now)
+        // a changed Art-Net merge mode changes what the universe shows at once (B502)
+        // only where something is received: a lost universe's held values stamped now would beat newer UI values (LTP)
+        for id in Set(old.keys).union(settings.keys)
+        where old[id]?.artnetMerge ?? .standby != settings[id]?.artnetMerge ?? .standby && table.status(for: id, at: now).active {
+            resolve(universe: id, at: now, receivedAt: 0)
+        }
         refreshInterfaces()
         applyLossModes()
         _ = applyLoss(at: now, settingsChanged: true)
@@ -499,7 +524,7 @@ public final class DMXStore: @unchecked Sendable {
             return
         }
         logger.warning(
-            "DMX limits reached in the last minute: \(limits.universes) packets of universes past \(UniverseTable.maxEntries) held refused; \(limits.sources) packets of new sACN sources refused, \(limits.replaced) sACN sources replaced by a higher priority (\(SACNUniverseMerger.maxSources) per universe); \(limits.senders) packets of a third Art-Net sender ignored (an owner and a standby per universe)")
+            "DMX limits reached in the last minute: \(limits.universes) packets of universes past \(UniverseTable.maxEntries) held refused; \(limits.sources) packets of new sACN sources refused, \(limits.replaced) sACN sources replaced by a higher priority (\(SACNUniverseMerger.maxSources) per universe); \(limits.senders) packets of a third Art-Net sender ignored (two senders per universe: in control and standby, or merged)")
         limits = UniverseTable.Refusals()
         lastWarned = now
     }
