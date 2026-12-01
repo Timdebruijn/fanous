@@ -232,6 +232,7 @@ public final class OutputCoordinator {
         }
         if !joined { logger.warning("a render thread did not stop within 1 s; a tick may still be in flight") }
         bound.removeAll()
+        compositor.secondaryOutputs.store(false, ordering: .relaxed)
         compositor.outputSet = nil
     }
 
@@ -279,6 +280,8 @@ public final class OutputCoordinator {
                 guard let screen = NSScreen.screens.first(where: { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == displayID })
                 else {
                     logger.warning("display has no screen", metadata: ["display": "\(display.name)"])
+                    // listed but not drawable yet (a hot-plug window): its outputs show as lost until a rebind finds the screen
+                    for id in ids { statuses.append(OutputStatus(id: id, state: .lost, display: display.name, width: 0, height: 0, hz: 0, isMaster: false)) }
                     continue
                 }
                 window = OutputWindow(screen: screen, device: context.device)
@@ -324,6 +327,7 @@ public final class OutputCoordinator {
                 bound[displayID] = Bound(window: window, display: display, set: set, secondary: secondary)
             }
         }
+        compositor.secondaryOutputs.store(bound.values.contains { $0.secondary != nil }, ordering: .relaxed)
         // nothing ticks the compositor: no bound output, or a master display without a screen yet (a hot-plug window: it
         // gets no window and no driver until a later rebind finds its screen; that rebind's master takes over from here)
         if masterDriver == nil, headless == nil {

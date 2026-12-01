@@ -354,8 +354,13 @@ public final class Compositor: @unchecked Sendable {
     }
 
     private func needsPixels(drawable: CAMetalDrawable?) -> Bool {
-        !skipsIdleWork || drawable != nil || offscreenOutput != nil || previewWanted?() == true || canvasPublishedWanted?() == true
+        !skipsIdleWork || drawable != nil || offscreenOutput != nil || secondaryOutputs.load(ordering: .relaxed) || previewWanted?() == true
+            || canvasPublishedWanted?() == true
     }
+
+    /// Secondary displays present the latest canvas (set by the coordinator at every rebind): a headless tick renders it
+    /// for them, as when the master display has no screen yet the headless driver ticks in its place.
+    public let secondaryOutputs = Atomic<Bool>(false)
 
     /// Canvas 1 as completed by the previous tick (for previews and other outputs).
     public var latestCanvas: MTLTexture { targets[0].textures[(canvasIndex + 2) % 3] }
