@@ -99,4 +99,18 @@ import Testing
         #expect(throws: HAPError.self) { try source.decode(frame: 1, into: frame) }
         #expect(frame.texture0 == nil, "nothing uploaded")
     }
+
+    /// B362: a frame larger than its track in an 8-byte-block format (128x64 or 64x128 blocks in a 64x64 track) fits the
+    /// decode buffer, which is sized for 16-byte blocks; it was uploaded as the first 2048 of its 4096 bytes, sheared or
+    /// cropped. More than twice the size already failed in HapDecode (buffer too small), and in the 16-byte formats any
+    /// larger frame does.
+    @Test(arguments: ["Hap1", "HapA"], [(128, 64), (64, 128)])
+    func aFrameLargerThanItsTrackIsRefused(codec: String, encoded: (Int, Int)) async throws {
+        let url = try tempDir("fanous-hap-sizes").appending(path: "\(codec)-\(encoded.0)x\(encoded.1)-long.mov")
+        _ = try await Self.writeMovie(to: url, codec: codec, size: (64, 64), encoded: encoded)
+        let source = try await MovieSource.open(url: url, device: try #require(MTLCreateSystemDefaultDevice()), poolSize: 1)
+        let frame = DecodedFrame(poolIndex: 0)
+        #expect(throws: HAPError.self) { try source.decode(frame: 1, into: frame) }
+        #expect(frame.texture0 == nil, "nothing uploaded")
+    }
 }

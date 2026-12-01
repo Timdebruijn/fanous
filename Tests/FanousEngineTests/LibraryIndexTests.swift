@@ -15,6 +15,23 @@ import Testing
 
 @Suite(.cleansTempFiles)
 struct LibraryIndexTests {
+    /// B470: a thumbnail is written to a temporary file and renamed into place, so its name never holds a part-written
+    /// JPEG (a write stopped by a full disk left the bytes written so far there, which `make` then served). Shown by the
+    /// file's identity: a hard link to the earlier file keeps the earlier bytes; a write in place changed them.
+    @Test func aThumbnailIsWrittenByRename() throws {
+        let directory = try tempDir("fanous-thumbnail-write")
+        let url = directory.appending(path: "t.jpg"), link = directory.appending(path: "link.jpg")
+        func image(_ grey: UInt8) throws -> CGImage {
+            try #require(Thumbnailer.image(rgba: [UInt8](repeating: grey, count: 16 * 16 * 4), width: 16, height: 16))
+        }
+        #expect(Thumbnailer.writeJPEG(try image(0), to: url))
+        let first = try Data(contentsOf: url)
+        try FileManager.default.linkItem(at: url, to: link)
+        #expect(Thumbnailer.writeJPEG(try image(255), to: url))
+        #expect(try Data(contentsOf: url) != first, "the new picture is at the name")
+        #expect(try Data(contentsOf: link) == first, "the earlier file was replaced, not rewritten in place")
+    }
+
     static func touch(_ url: URL, bytes: Int = 16) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(repeating: 0, count: bytes).write(to: url)
