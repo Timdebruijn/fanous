@@ -39,7 +39,9 @@ readiness list; when an item blocks, the switch snaps back, the page scrolls
 to Readiness and the yellow banner names the items. The status bar's tag does
 the same with a popover. While a library root change is in progress the switch snaps back without scrolling, and the banner says to try again in a few seconds. While show mode is on the Mac and the displays stay
 awake, the ingest queue and the library's thumbnails are paused, the cursor is hidden on the outputs, each
-display runs the mode its output asks for, and the state is written to disk
+display runs the mode its output asks for, the log holds warnings and errors only, live layer pictures come once a
+second, previews share one H.264 encoder per canvas
+([Show-day checklist](../show-day-checklist.md#show-mode)), and the state is written to disk
 every 30 s so the engine resumes show mode when it starts within two hours
 of the last write, after a crash, a restart or a power cut
 ([Show-day checklist](../show-day-checklist.md#what-comes-back-after-the-engine-stops));

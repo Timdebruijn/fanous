@@ -97,7 +97,8 @@ of that program quitting; the readiness items **Art-Net port 6454
 available**, **sACN port 5568 available** and **OSC port 8000 available** warn meanwhile ([known limitations](reference/known-limitations.md#show-mode-and-the-machine)).
 The OSC item covers TCP 8000 too: a program that holds only TCP 8000 (a
 development web server, say) keeps it on a warning while OSC over UDP
-works; "OSC TCP listening" in the log says when TCP is back.
+works; "OSC TCP listening" in the log says when TCP is back (not in show
+mode: [Logs](#logs)).
 
 ## An iPad or browser is refused or dropped
 
@@ -159,7 +160,9 @@ page does not load at all, check the address
 
 A preview that is a still image updating five times a second is the JPEG
 fallback instead of H.264: the browser cannot decode the stream, or the
-engine's four encoders are taken. The engine keeps at most 8 preview
+engine's four encoders are taken. In show mode each canvas has one encoder:
+an output or a layer preview shows its canvas's stream, another size the size
+that encodes, until show mode ends. The engine keeps at most 8 preview
 streams across every browser: past that a preview shows the canvas ("·
 canvas fallback") or "no preview · at most 8 preview streams…". Such a
 preview does not come back by itself: open the screen again once another
@@ -225,7 +228,7 @@ The fixtures hold their last values meanwhile, unless the universe's
    a switch restarted, the Mac woke from sleep): the [log](#logs) says
    "Art-Net listener failed; trying again" (or "OSC UDP failed; trying
    again") with the error once, and "Art-Net listening" when it listens
-   again. The engine makes the listener again 1, 2 and 4 s after the
+   again (not in show mode: [Logs](#logs)). The engine makes the listener again 1, 2 and 4 s after the
    failure and then every 5 s, so Art-Net and OSC come back by themselves
    within 5 s of the network; no restart is needed. Meanwhile readiness
    reads "not listening: …" on **Art-Net port 6454 available** or **OSC
@@ -303,7 +306,8 @@ skipped: the layer keeps what it showed before, the frame before the seek
 or the previous clip, until a frame decodes. When no frame decodes for half
 a second, the Layers row shows the decoder error (see above) and the log
 says `decode failing`, then `decode still failing` with a count, and
-`decode recovered` when a frame decodes again. These lines too come at most
+`decode recovered` when a frame decodes again (not in show mode:
+[Logs](#logs)). These lines too come at most
 once every 10 seconds, each with the number of lines held back, so a
 damaged clip that loops does not fill the log.
 
@@ -535,6 +539,18 @@ The same lines are in the unified log under the subsystem `org.fanous`:
 log show --predicate 'subsystem == "org.fanous"' --last 1h
 ```
 
+In show mode the engine writes warnings and errors only, to the file, the
+unified log and the terminal alike; "show mode entered" and "show mode left"
+are warnings, so they are always there, and leaving brings the info lines
+back. These info lines on this page are not written while show mode is on:
+"HTTPS listening", "Art-Net listening", "OSC listening", "OSC TCP
+listening", "sACN listening" and "CITP listening" (a listener back: for
+Art-Net, sACN and OSC the next "readiness changed in show mode" lists the
+item under `passing`), `decode recovered` (the same, item `decoders`),
+"media open answered after a newer selection, dropped", "OSC/MIDI command
+held until the engine is ready" and "DMX receiving". The readiness lines,
+"CITP client closed: stalled" and "CITP client behind: …" are warnings.
+
 | Line | Means |
 |---|---|
 | "HTTPS listener failed; trying again", "Art-Net listener failed; trying again", "OSC UDP failed; trying again", "OSC TCP failed; trying again" | That listener could not open or stopped working (a port another program holds, the network gone); the engine runs without it and makes it again every 5 s at most, logging the next line only when the outcome changes: "HTTPS listening", "Art-Net listening", "OSC listening" (UDP), "OSC TCP listening" when it is back |
@@ -548,7 +564,7 @@ log show --predicate 'subsystem == "org.fanous"' --last 1h
 | "project file not readable" | The section above |
 | "stale show state ignored" | The engine or the Mac was down for more than 2 hours since show mode was last written: a normal start |
 | "show mode resumed after an unclean stop", "show mode kept across a restart" | Show mode came back; the second is a deliberate Restart Engine |
-| "readiness changed in show mode" | A check during the show found an item that started failing or passes again: `failing`, `acknowledged` (of those failing), `passing` and `blocking` (what blocks now). A warning when an item started blocking. An acknowledged item that fails again is here only, not in the status bar |
+| "readiness changed in show mode" | A check during the show found an item that started failing or passes again: `failing`, `acknowledged` (of those failing), `passing` and `blocking` (what blocks now). An acknowledged item that fails again is here only, not in the status bar |
 | "readiness acknowledged in show mode", "readiness acknowledgement taken back in show mode" | The programmer acknowledged or took back `item` on System during the show; `blocking` is what blocks now |
 | "the engine stopped while reading this library file", "the engine stopped twice while reading this library file" | `file` was being read (probed or thumbnailed) when the engine last stopped: a crash, a kill or a power cut. The first time it is read once more; the second time the Media screen lists it as unreadable, "the engine stopped twice while reading it: replace or re-save the file to try again", and the engine starts without reading it. A copy of the file, or saving it again, is read again; Rescan alone does not |
 | "the engine stopped while a layer or a mask decoded this library file", "the engine stopped twice while a layer or a mask decoded this library file" | The same for a file a layer was opening or decoding its first frames of (or a frame that had taken over a second, which logs "decode call not returning" first), or a still an image mask was decoding, when the engine last stopped. The first time it is opened once more (an open of the file whose first frames come through in between starts the count again; a stop in a frame that had taken over a second counts apart, `in` says which: `decode` or `long decode call`, and a playback of the file that decoded its first frames and has stopped without such a frame starts that count again); the second time in two starts in a row the Media screen lists it as unreadable with the same reason, a layer that selects it shows that reason as its error instead of playing it, and an image mask on it covers nothing (the readiness check lists the mask as "(unreadable)") |

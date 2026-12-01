@@ -125,7 +125,7 @@ curl -sk https://127.0.0.1:8443/healthz
 | `ack` | from Fanous | `id`, `ok`; on success `rev` and `result` (null when the command returns nothing); on failure `error` with `code` and `message` |
 | `patch` | from Fanous | `rev`, `doc` (`project` or `live`), `ops` (RFC 6902 add, remove and replace with RFC 6901 paths, `~0` and `~1` escaped). Project patches go out at once on every change; live patches are collected and sent every 50 ms, latest value per path. An array that changed length is replaced whole |
 | `sub` | to Fanous | `stream`: `dmx` with `universe` (`artnet:0.0.1` or `sacn:1`); `preview` with `codec` (`avc` or `jpeg`), `target` (`canvas`, `canvas:2`, `output:1`, `layer:3`) and `w` (160–1280, rounded up to 320, 640, 960 or 1280); or `thumbs`. No role is needed beyond `hello` |
-| `sub` | from Fanous | The stream's `id` and what it delivers: for dmx the `universe`; for a preview `codec`, `w`, `h` (the real encoded size), `fps`, `target` and `fallback` (true when the request was served from another stream or as JPEG at the encoder limit); for thumbs `w` 160 and `fps` 4. A universe that does not parse is accepted and sends nothing |
+| `sub` | from Fanous | The stream's `id` and what it delivers: for dmx the `universe`; for a preview `codec`, `w`, `h` (the real encoded size), `fps`, `target` and `fallback` (true when the request was served from another stream or as JPEG at the encoder limit); for thumbs `w` 160 and `fps` 4 (in show mode the frames come once a second, and the reply still says 4). A universe that does not parse is accepted and sends nothing |
 | `stream` | from Fanous | For an H.264 preview: `id`, `codec` (`avc1.…`), the `description` (avcC, base64), `w`, `h`, `fps`, `fallback`; sent before the first frame and when the description changes |
 | `unsub` | to Fanous | `id`; no reply |
 | `error` | from Fanous | `code` and `message`; with `id` and `stream` for a refused subscription, with `id` alone when a stream went away |
@@ -142,7 +142,9 @@ timestamp in µs][AVCC data]`), kind 2 a JPEG (for thumbs: `[u8 layer,
 nothing; every layer comes in the one thumbs stream), kind 3 the 512 slot
 bytes received for a DMX universe, every 50 ms, with no universe inside:
 map frames to universes by stream id. At most 4 H.264 encoders run at
-once, and at most 8 preview streams of either codec (the canvas one
+once (in show mode one per canvas: the viewers of the others move to a
+stream of their target or their canvas, with a new `stream` description,
+and back when show mode ends), and at most 8 preview streams of either codec (the canvas one
 counted), shared by every viewer of the same target and size; beyond that a
 viewer gets an existing stream of its target or of its canvas (then
 `fallback: true`) or JPEG at 5 fps, and the error `tooManyStreams` when
@@ -282,7 +284,7 @@ while the show is locked. A fixture is written `Layer n`, `Master`,
 | WebSocket clients | 64 connections per address together with every other HTTPS connection, this Mac not counted; `/metrics` counts the clients and the lagging ones |
 | Live patches | Every 50 ms, latest value per path; the live document is rebuilt every 100 ms |
 | DMX stream | One 512-byte frame per subscription every 50 ms; at most 16 per connection, the next `sub` gets the error `tooManyStreams` (with `id` and `stream`, as a refused preview) |
-| H.264 preview encoders | 4 in total, shared per target and size; the preview width is 160–1280 in four classes |
+| H.264 preview encoders | 4 in total, shared per target and size, one per canvas in show mode; the preview width is 160–1280 in four classes |
 | Preview streams | 8 in total, H.264 and JPEG, the canvas one counted; past it a new target and size shares the nearest stream of its target or its canvas, else the `sub` gets the error `tooManyStreams` (with `id` and `stream`) |
 | Undo history | 500 steps |
 | Layers | 32 exist (`caps.maxLayers`); `layers.setCount` accepts up to 64, but 33 to 64 are not rendered |
