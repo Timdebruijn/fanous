@@ -197,8 +197,10 @@ export function droppedTone(dropped: number, showMode: boolean): Tone {
   return dropped > 0 ? (showMode ? 'red' : 'yellow') : '';
 }
 
-/** The stat tiles of the Live metrics panel; `null` (nothing received yet) renders dashes. */
-export function metricTiles(m: Metrics | null, showMode: boolean): Tile[] {
+/** The stat tiles of the Live metrics panel; `null` (nothing received yet) renders dashes. `previous` is the poll before
+ * `m`: stale frames turn yellow only when both had some, since about one per layer at a retrigger, a seek or a play
+ * mode switch is by design (B371) and a decoder that stays behind shows up in every second. */
+export function metricTiles(m: Metrics | null, showMode: boolean, previous: Metrics | null = null): Tile[] {
   const ms = (v: number) => v.toFixed(1);
   const triple = (a: number, b: number, c: number) => (m ? `${ms(a)} / ${ms(b)} / ${ms(c)}` : '—');
   const dropped = m ? m.missed + m.late : 0;
@@ -216,7 +218,7 @@ export function metricTiles(m: Metrics | null, showMode: boolean): Tile[] {
       tone: '',
     },
     { id: 'textureMisses', value: m ? String(m.textureMisses) : '—', caption: 'texture misses', tone: m && m.textureMisses > 0 ? 'yellow' : '' },
-    { id: 'staleFrames', value: m ? String(m.staleFrames) : '—', caption: 'stale frames', tone: m && m.staleFrames > 0 ? 'yellow' : '' },
+    { id: 'staleFrames', value: m ? String(m.staleFrames) : '—', caption: 'stale frames', tone: m && m.staleFrames > 0 && (previous?.staleFrames ?? 0) > 0 ? 'yellow' : '' },
     { id: 'clients', value: m ? String(m.clients) : '—', caption: m ? `clients · ${m.lagging} lagging` : 'clients · lagging', tone: m && m.lagging > 0 ? 'yellow' : '' },
     {
       id: 'preview',

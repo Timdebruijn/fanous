@@ -311,7 +311,7 @@ Live metrics is red, and the status bar's item is red while the show is
 locked. The tile to read is **dropped**; the graph shows the GPU's p99
 against the frame budget ([System screen](screens/system.md#live-metrics)).
 
-<img src="images/metrics.png" width="1396" alt="System › Live metrics: tiles for fps, dropped, GPU and CPU time, DMX to photon, texture misses, clients, preview and audio, and the GPU graph">
+<img src="images/metrics.png" width="1396" alt="System › Live metrics: tiles for fps, dropped, GPU and CPU time, DMX to photon, texture misses, stale frames, clients, preview and audio, and the GPU graph">
 
 - Heat or power: System › Machine › Thermal nominal (fair still passes the
   readiness item); AC power. Fix airflow first; the engine only reports the
