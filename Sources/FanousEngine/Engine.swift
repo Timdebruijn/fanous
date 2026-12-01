@@ -412,6 +412,13 @@ public final class Engine: @unchecked Sendable {
             on: store, auth: auth, showModeOn: { [weak self] in self?.showMode.isOn ?? false },
             checkLibraryRoot: { [weak self] root in if let refusal = self?.libraryRootRefusal(root) { throw refusal } },
             applySync: { [weak self] in try self?.applySync($0) },
+            // `audio.set`: the mixer plays to the new device and offset at once; without rendering there is no mixer, and
+            // the saved settings apply at the next start
+            applyAudio: { [weak self] audio in
+                guard let mixer = self?.render?.mixer else { return }
+                mixer.offsetMs = audio.offsetMs
+                mixer.use(device: audio.device)
+            },
             liveRunning: { [weak self] in
                 Set((self?.liveCatalogs ?? []).flatMap(\.entries).filter(\.running).map(\.file))  // the ranges do not overlap
             },
@@ -1178,6 +1185,30 @@ public final class Engine: @unchecked Sendable {
             })
     }
 
+    /// `live.audio.outputs` (B4): every output device with its UID (what `audio.set` takes) and channel count; `default`
+    /// on the system default output.
+    static func audioOutputsLive(_ devices: [AudioMixer.OutputDevice]) -> JSONValue {
+        .array(
+            devices.map { d in
+                var entry: JSONValue = ["uid": .string(d.uid), "name": .string(d.name), "channels": .number(Double(d.channels))]
+                if d.isDefault { try? entry.set(true, at: "/default") }
+                return entry
+            })
+    }
+
+    /// `live.audio.output` (B4): the setting and its state, as `live.sync` carries its settings. `state`: `default` (the
+    /// system default output), `connected` (the chosen device is in the list) or `missing` (it is not: nothing plays);
+    /// `error`: why the output did not open the last time it tried. null without rendering (no mixer).
+    private func audioOutputLive(_ devices: [AudioMixer.OutputDevice]) -> JSONValue {
+        guard let mixer = render?.mixer else { return .null }
+        let uid = mixer.deviceUID
+        let state = uid == nil ? "default" : devices.contains { $0.uid == uid } ? "connected" : "missing"
+        return [
+            "device": uid.map { .string($0) } ?? .null, "offsetMs": .number(mixer.offsetMs), "state": .string(state),
+            "error": mixer.lastError.map { .string($0) } ?? .null,
+        ]
+    }
+
     /// B284, on the cue queue: keeps the newest state and queues one write on the feed queue unless one is pending.
     private func handOverCueState(_ current: Cue?, _ targets: [UUID: [CueValue]]) {
         let queued = unsavedCueState.withLock { pending in
@@ -1341,6 +1372,7 @@ public final class Engine: @unchecked Sendable {
         context.screenPermission = render?.captureCatalog.permissions.screen ?? true ? "granted" : "denied"
         context.ltcInUse = ltcInUse.load(ordering: .relaxed)
         context.microphonePermission = Self.permissionWord(render?.captureCatalog.permissions.microphone ?? .authorized)
+        context.audioDeviceMissing = render?.mixer?.chosenDeviceMissing()
         var masters: [Int: Int] = [:]
         for layer in projectLayers {
             let s = layer.syncStatus.withLock { $0 }
@@ -1866,6 +1898,7 @@ public final class Engine: @unchecked Sendable {
         var at: CFTimeInterval = 0
         var midiSources: [String] = []
         var audioInputs: [LTCInput.Device] = []
+        var audioOutputs: [AudioMixer.OutputDevice] = []
         var addresses: [String] = []
         var interfaces: [NetworkInterface] = []
     }
@@ -1882,7 +1915,7 @@ public final class Engine: @unchecked Sendable {
     private func listenForAudioDevices() {
         var statuses: [OSStatus] = []
         // the device list, and the default input (the Inputs screen marks it, B137)
-        for var address in [LTCInput.devicesAddress, LTCInput.defaultInputAddress] {
+        for var address in [LTCInput.devicesAddress, LTCInput.defaultInputAddress, AudioMixer.defaultOutputAddress] {
             statuses.append(
                 AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, nil) { [weak self] _, _ in
                     self?.audioDevicesChanged.store(true, ordering: .relaxed)
@@ -1909,13 +1942,15 @@ public final class Engine: @unchecked Sendable {
                 }
                 if first { listenForAudioDevices() }
                 let midi = timed("midi", MTCInput.sources)
-                let audio = audioDevicesChanged.exchange(false, ordering: .relaxed) || !audioListening.load(ordering: .relaxed) ? timed("audio", LTCInput.inputDevices) : facts.audioInputs
-                if audio.isEmpty { audioDevicesChanged.store(true, ordering: .relaxed) }  // an empty answer (a HAL error, or no device yet) is asked again
+                let reread = audioDevicesChanged.exchange(false, ordering: .relaxed) || !audioListening.load(ordering: .relaxed)
+                let audio = reread ? timed("audio", LTCInput.inputDevices) : facts.audioInputs
+                let outputs = reread ? timed("audioOutputs", AudioMixer.outputDevices) : facts.audioOutputs
+                if audio.isEmpty || outputs.isEmpty { audioDevicesChanged.store(true, ordering: .relaxed) }  // an empty answer (a HAL error, or no device yet) is asked again
                 let addresses = timed("addresses") { SystemInfo.ipv4Addresses }
                 let interfaces = timed("interfaces") { SystemInfo.ipv4Interfaces }
                 let metadata: Logger.Metadata = seconds.mapValues { "\(String(format: "%.2f", $0)) s" }
                 if first { logger.info("host lookups", metadata: metadata) } else if seconds.values.reduce(0, +) > 0.5 { logger.warning("host lookups slow", metadata: metadata) }
-                hostFacts.withLock { $0 = HostFacts(at: CACurrentMediaTime(), midiSources: midi, audioInputs: audio, addresses: addresses, interfaces: interfaces) }
+                hostFacts.withLock { $0 = HostFacts(at: CACurrentMediaTime(), midiSources: midi, audioInputs: audio, audioOutputs: outputs, addresses: addresses, interfaces: interfaces) }
                 feedQueue.async { self.hostFactsRefreshing = false }
             }
         }
@@ -2018,7 +2053,7 @@ public final class Engine: @unchecked Sendable {
             "show": showLive(),
             "system": systemLive(addresses: facts.addresses, interfaces: facts.interfaces),
             "osc": ["port": 8000, "recent": .array(dmx.recentOSC().map { ["at": .number($0.at), "command": .string($0.text)] }), "refused": refusedLive(), "midiSources": .array(facts.midiSources.map { .string($0) })],
-            "audio": ["inputs": Self.audioInputsLive(facts.audioInputs)],
+            "audio": ["inputs": Self.audioInputsLive(facts.audioInputs), "outputs": Self.audioOutputsLive(facts.audioOutputs), "output": audioOutputLive(facts.audioOutputs)],
             "midi": midiLive(),
             "citp": citpLive(),
             "versions": versions?.live ?? .null,

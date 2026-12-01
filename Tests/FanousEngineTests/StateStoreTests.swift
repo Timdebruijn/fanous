@@ -427,6 +427,54 @@ extension StateStoreTests {
         #expect(applied.withLock { $0.count } == 2)
     }
 
+    /// B4: `audio.set` validates, writes `settings.json` › `audio` next to the passwords, applies, and is refused in show
+    /// mode; `device` null is the system default.
+    @Test func audioSetValidatesSavesAndApplies() throws {
+        let directory = try tempDir("audio")
+        let file = directory.appending(path: "settings.json")
+        let auth = RoleAuth(settingsURL: file, shellTokenURL: nil, iterations: 1000, logger: testLogger)
+        try auth.setPassword("pw", for: .programmer)
+        let store = StateStore(project: testProject(layers: 1, outputs: 1, libraryRoot: "/x"), logger: testLogger)
+        let showMode = Mutex(false), applied = Mutex<[AudioOutputSettings]>([])
+        ProjectDocument.registerCommands(
+            on: store, auth: auth, showModeOn: { showMode.withLock { $0 } }, applyAudio: { a in applied.withLock { $0.append(a) } })
+        func stored() throws -> JSONValue? { try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: file))["audio"] }
+
+        _ = try store.execute("audio.set", args: ["device": "BuiltInSpeakerDevice"], role: .programmer).get()
+        #expect(try stored() == ["device": "BuiltInSpeakerDevice"], "only the members given are written")
+        _ = try store.execute("audio.set", args: ["offsetMs": 40], role: .programmer).get()
+        #expect(try stored() == ["device": "BuiltInSpeakerDevice", "offsetMs": 40], "fields left out keep their value")
+        _ = try store.execute("audio.set", args: ["device": .null], role: .programmer).get()
+        #expect(try stored() == ["device": .null, "offsetMs": 40])
+        #expect(applied.withLock { $0.map(\.device) } == ["BuiltInSpeakerDevice", "BuiltInSpeakerDevice", nil])
+        #expect(applied.withLock { $0.map(\.offsetMs) } == [0, 40, 40])
+        #expect(auth.verify("pw", for: .programmer), "the passwords stay in the file")
+        #expect(MachineSettings.load(from: file).audio == applied.withLock { $0.last })
+        #expect(store.rev == 0, "a machine setting, not a project change")
+
+        for bad: JSONValue in [[:], ["device": ""], ["device": 3], ["offsetMs": 200.5], ["offsetMs": -201], ["offsetMs": "10"]] {
+            #expect(store.execute("audio.set", args: bad, role: .programmer).failureCode == "invalidArgs", "\(bad)")
+        }
+        #expect(store.execute("audio.set", args: ["offsetMs": 0], role: .operator).failureCode == "forbidden")
+        showMode.withLock { $0 = true }
+        #expect(store.execute("audio.set", args: ["offsetMs": 0], role: .programmer).failureCode == "showMode")
+        #expect(try stored()?["offsetMs"]?.int == 40)
+        #expect(applied.withLock { $0.count } == 3)
+    }
+
+    /// B4: settings.json `audio.device` read by hand: a string is the UID, absent or null the system default, and an
+    /// empty or non-string one is a problem that leaves the default and keeps `offsetMs`.
+    @Test func audioDeviceIsReadFromTheSettingsFile() throws {
+        func read(_ json: String) throws -> MachineSettings { try JSONDecoder().decode(MachineSettings.self, from: Data(json.utf8)) }
+        #expect(try read(#"{"audio":{"device":"AppleUSBAudioEngine:1","offsetMs":30}}"#).audio?.device == "AppleUSBAudioEngine:1")
+        #expect(try read(#"{"audio":{"device":null}}"#).audio?.device == nil)
+        #expect(try read(#"{"audio":{"offsetMs":30}}"#).audio?.device == nil)
+        for bad in [#"{"audio":{"device":"","offsetMs":30}}"#, #"{"audio":{"device":7,"offsetMs":30}}"#] {
+            let settings = try read(bad)
+            #expect(settings.audio?.device == nil && settings.audio?.offsetMs == 30 && settings.problems.contains { $0.hasPrefix("audio.device") }, "\(bad)")
+        }
+    }
+
     /// B31: undo in show mode changes the project but not the render until show mode ends; a failed switch puts the
     /// rendered canvas back into the project and reports the error.
     @MainActor @Test func canvasSwitchDefersInShowModeAndRevertsOnFailure() async throws {

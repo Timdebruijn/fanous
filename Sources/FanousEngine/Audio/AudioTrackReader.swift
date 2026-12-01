@@ -10,11 +10,14 @@ import Foundation
 public enum AudioError: Error, CustomStringConvertible {
     case unsupportedFormat(FourCharCode)
     case converter(OSStatus)
+    /// settings.json `audio.device` names an output device that is not connected: the engine plays nowhere (B4).
+    case outputDeviceMissing(String)
 
     public var description: String {
         switch self {
         case .unsupportedFormat(let f): "unsupported audio format \(fourCCString(f)) (the library stores interleaved LPCM, ADR-0019)"
         case .converter(let s): "AudioConverter error \(s)"
+        case .outputDeviceMissing(let uid): "the chosen output device is not connected (UID \(uid)); playing nowhere"
         }
     }
 }

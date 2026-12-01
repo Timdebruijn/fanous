@@ -74,4 +74,33 @@ import Testing
         await waitUntil { !mixer.isRunning }
         #expect(!mixer.isRunning, "and it goes once show mode is off")
     }
+
+    /// B4: a chosen output device that is not connected plays nowhere (never the system default), says why once, and the
+    /// readiness item names it; choosing the system default again opens the output at once while a channel is active.
+    @Test func aChosenDeviceThatIsNotConnectedPlaysNowhere() async throws {
+        let counts = Counts()
+        let mixer = Self.mixer(counts: counts)
+        let errors = Atomic<Int>(0)
+        mixer.onError = { _ in errors.add(1, ordering: .relaxed) }
+        let uid = "fanous-test-no-such-device"
+        mixer.use(device: uid)
+        mixer.channels[0].setState(wantedPTS: 0, active: true, volume: 1, pan: 0)
+        #expect(await waitUntil { mixer.lastError != nil })
+        mixer.channels[0].setState(wantedPTS: 0, active: false, volume: 1, pan: 0)
+        mixer.channels[0].setState(wantedPTS: 0, active: true, volume: 1, pan: 0)  // tried again: the same error is not logged twice
+        mixer.ensureRunning()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!mixer.isRunning && counts.starts.load(ordering: .relaxed) == 0, "nothing opened, not the default either")
+        #expect(mixer.lastError?.contains("not connected") == true && mixer.lastError?.contains(uid) == true)
+        #expect(errors.load(ordering: .relaxed) == 1)
+        #expect(mixer.chosenDeviceMissing() == uid && mixer.deviceUID == uid)
+
+        mixer.use(device: nil)  // the system default: opened at once, a channel is active
+        #expect(await waitUntil { mixer.isRunning })
+        #expect(counts.starts.load(ordering: .relaxed) == 1 && mixer.lastError == nil && mixer.chosenDeviceMissing() == nil)
+        mixer.use(device: uid)  // while running: closed, and the missing device plays nowhere
+        #expect(await waitUntil { !mixer.isRunning })
+        #expect(counts.stops.load(ordering: .relaxed) == 1 && mixer.lastError != nil)
+        mixer.stop()
+    }
 }

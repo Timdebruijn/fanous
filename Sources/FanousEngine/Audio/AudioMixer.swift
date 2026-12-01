@@ -30,7 +30,7 @@ public final class AudioMixer: @unchecked Sendable {
         set { offsetNanos.store(Int64((min(200, max(-200, newValue.isFinite ? newValue : 0)) * 1e6).rounded()), ordering: .relaxed) }
     }
 
-    /// Plays to the system default output (device selection: B4).
+    /// Plays to the system default output until `use(device:)` names another (B4).
     public init(channels: Int) {
         self.channels = (0..<max(0, channels)).map { _ in LayerAudioChannel() }
         for channel in self.channels { channel.onActivate = { [weak self] in self?.ensureRunning() } }
@@ -57,22 +57,67 @@ public final class AudioMixer: @unchecked Sendable {
     nonisolated(unsafe) public var onOutputLatency: (@Sendable (_ device: String, _ millis: Double, _ clock: String) -> Void)?
     /// Set by the render callback: 1 = it used the buffer's host time, 2 = the stamp had none (callback time).
     private let stampKinds = Atomic<UInt8>(0)
-    /// A failed start (no device, wrong configuration): the layers play silent until the next attempt.
+    /// A failed start (no device, wrong configuration, the chosen device not connected): the layers play silent until
+    /// the next attempt (a channel turning active). Called once per different error, not for every attempt.
     nonisolated(unsafe) public var onError: (@Sendable (Error) -> Void)?
     public var isRunning: Bool { runningFlag.load(ordering: .relaxed) }
+
+    /// settings.json `audio.device` (B4): the UID of the output device, nil = the system default.
+    private let device = Mutex<String?>(nil)
+    /// Why the last start failed; nil after a start that worked (`live.audio.output.error`).
+    private let startError = Mutex<String?>(nil)
+    public var deviceUID: String? { device.withLock { $0 } }
+    public var lastError: String? { startError.withLock { $0 } }
 
     /// Starts the engine in the background if it is not running (first media with audio opened, a channel turned active).
     /// Never blocks the caller; a running engine makes this one atomic load.
     public func ensureRunning() {
         guard !runningFlag.load(ordering: .relaxed) else { return }
-        control.async { [self] in
-            do { try startLocked() } catch { onError?(error) }
+        control.async { [self] in tryStart() }
+    }
+
+    /// Control queue.
+    private func tryStart() {
+        do {
+            try startLocked()
+            startError.withLock { $0 = nil }
+        } catch {
+            let text = "\(error)"
+            if startError.withLock({ defer { $0 = text }; return $0 != text }) { onError?(error) }
         }
+    }
+
+    /// Plays to the output device with this UID from now on (nil: the system default). A running engine is stopped and
+    /// built again on it at once, a glitch of a few milliseconds; a chosen device that is not connected plays nowhere,
+    /// not on the default (DESIGN §12.1: never the Mac's speakers in a venue), and is tried again at the next start.
+    public func use(device uid: String?) {
+        control.async { [self] in
+            guard device.withLock({ defer { $0 = uid }; return $0 != uid }) else { return }
+            let reopen = runningFlag.load(ordering: .relaxed) || channels.contains(where: \.isActive)
+            if runningFlag.load(ordering: .relaxed) { stopLocked() }
+            engine = nil  // a new engine: one whose output was set to a device no longer follows the system default
+            startError.withLock { $0 = nil }
+            if reopen { tryStart() }
+        }
+    }
+
+    /// The chosen output device's UID when it is not connected (the readiness item); nil with the system default.
+    public func chosenDeviceMissing() -> String? {
+        guard let uid = deviceUID, Self.outputDeviceID(uid: uid) == nil else { return nil }
+        return uid
     }
 
     private func startLocked() throws {
         guard !runningFlag.load(ordering: .relaxed) else { return }
-        if let startHook { try startHook() } else { try start() }
+        var deviceID: AudioDeviceID?
+        if let uid = device.withLock({ $0 }) {
+            guard let id = Self.outputDeviceID(uid: uid) else {
+                engine = nil  // it may hold the device that went: built again when it is back
+                throw AudioError.outputDeviceMissing(uid)
+            }
+            deviceID = id
+        }
+        if let startHook { try startHook() } else { try start(deviceID: deviceID) }
         runningFlag.store(true, ordering: .relaxed)
         lastBusy = ProcessInfo.processInfo.systemUptime
         watchdog = DispatchSource.repeating(every: 1, on: control) { [weak self] in self?.checkIdle() }
@@ -113,8 +158,9 @@ public final class AudioMixer: @unchecked Sendable {
 
     // MARK: Engine
 
-    /// Builds the engine on first use (so constructing a mixer never touches audio hardware) and starts it.
-    public func start() throws {
+    /// Builds the engine on first use (so constructing a mixer never touches audio hardware) and starts it, on the output
+    /// device `deviceID` when one is chosen (B4; nil: the system default). Control queue (`startLocked`).
+    func start(deviceID: AudioDeviceID?) throws {
         if engine == nil {
             guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(LayerAudioChannel.sampleRate), channels: 2, interleaved: false) else {
                 throw AudioError.converter(kAudioFormatUnsupportedDataFormatError)
@@ -130,6 +176,8 @@ public final class AudioMixer: @unchecked Sendable {
                 return noErr
             }
             let engine = AVAudioEngine()
+            // before the graph is connected, so the main mixer takes the device's format
+            if let deviceID { try engine.outputNode.auAudioUnit.setDeviceID(deviceID) }
             engine.attach(node)
             // The main mixer feeds the default output device. `connect(_:to:format:)` is deprecated since macOS 27, but its
             // successor `connectNode` exists only in the macOS 27 SDK and CI builds with an older one; the floor is 15.
@@ -140,7 +188,8 @@ public final class AudioMixer: @unchecked Sendable {
         // read at every open, before the first callback (whose landing would otherwise keep a lag of the latency):
         // the engine reopens after an idle stop, so a device changed meanwhile is read then
         // ponytail: a route change while the engine runs keeps the old latency until the next idle stop; one to another
-        // sample rate or channel count stops AVAudioEngine itself, and nothing restarts it (B279)
+        // sample rate or channel count, or the chosen device unplugged, stops AVAudioEngine itself, and nothing restarts
+        // it (B279) until an idle stop outside show mode or an `audio.set`
         let latency = engine.map { Self.outputLatency(device: $0.outputNode.auAudioUnit.deviceID) } ?? (0, "")
         outputLatencyNanos.store(latency.nanos, ordering: .relaxed)
         stampKinds.store(0, ordering: .relaxed)
@@ -174,13 +223,48 @@ public final class AudioMixer: @unchecked Sendable {
         return (nanos, named ? (name?.takeRetainedValue() as String?) ?? "" : "")
     }
 
+    /// One output device for the Audio tab (B4): CoreAudio's UID, its name and output channels.
+    public struct OutputDevice: Equatable, Sendable {
+        public var uid: String
+        public var name: String
+        public var channels: Int
+        public var isDefault: Bool
+    }
+
+    /// The system's default output device; a listener on it (Engine's host facts) hears the default change.
+    static let defaultOutputAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+
+    /// Output devices (CoreAudio): UID, name, output channel count, and which one is the system default.
+    public static func outputDevices() -> [OutputDevice] {
+        var address = defaultOutputAddress
+        var defaultID = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        if AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &defaultID) != noErr { defaultID = 0 }
+        return LTCInput.deviceIDs().compactMap { id in
+            let channels = LTCInput.channels(id, scope: kAudioDevicePropertyScopeOutput)
+            guard channels > 0, let name = LTCInput.name(of: id), let uid = uid(of: id) else { return nil }
+            return OutputDevice(uid: uid, name: name, channels: channels, isDefault: id == defaultID)
+        }
+    }
+
+    /// The connected output device with this UID.
+    static func outputDeviceID(uid: String) -> AudioDeviceID? {
+        LTCInput.deviceIDs().first { self.uid(of: $0) == uid && LTCInput.channels($0, scope: kAudioDevicePropertyScopeOutput) > 0 }
+    }
+
+    static func uid(of id: AudioDeviceID) -> String? {
+        var uid: Unmanaged<CFString>?
+        return read(id, kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal, into: &uid) ? uid?.takeRetainedValue() as String? : nil
+    }
+
     /// One fixed-size HAL property into `value`; false, `value` untouched, when `object` does not have it.
     private static func read<T>(
         _ object: AudioObjectID, _ selector: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope, into value: inout T
     ) -> Bool {
         var address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
         var size = UInt32(MemoryLayout<T>.size)
-        return AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr
+        return withUnsafeMutableBytes(of: &value) { AudioObjectGetPropertyData(object, &address, 0, nil, &size, $0.baseAddress!) } == noErr
     }
 
     /// `frames` at `sampleRate` in nanoseconds; 0 without a rate.
@@ -238,24 +322,36 @@ public final class AudioMixer: @unchecked Sendable {
     }
 }
 
-/// `settings.json` › `audio` (DESIGN.md §12.1, Audio tab): the A/V offset, read at start. The device choice (B4) is
-/// not built.
+/// `settings.json` › `audio` (DESIGN.md §12.1, Audio tab): the output device and the A/V offset, read at start and
+/// set by `audio.set`.
 public struct AudioOutputSettings: Codable, Sendable, Equatable {
+    /// The output device's CoreAudio UID; nil (absent or null) = the system default (B4).
+    public var device: String?
     /// −200…+200 ms; positive plays the sound later than the picture.
     public var offsetMs = 0.0
 
     /// Fields that could not be read and kept their default; never written back.
     public private(set) var problems: [String] = []
 
-    enum CodingKeys: String, CodingKey { case offsetMs }
+    enum CodingKeys: String, CodingKey { case device, offsetMs }
 
     public init() {}
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         do {
+            let value = try c.decodeIfPresent(String.self, forKey: .device)
+            if value?.isEmpty == true { problems.append("device: empty; the system default plays") } else { device = value }
+        } catch { problems.append("device: \(error)") }
+        do {
             let value = try c.decodeIfPresent(Double.self, forKey: .offsetMs) ?? offsetMs
             if (-200...200).contains(value) { offsetMs = value } else { problems.append("offsetMs: \(value) is outside -200...200") }
         } catch { problems.append("offsetMs: \(error)") }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(device, forKey: .device)
+        try c.encode(offsetMs, forKey: .offsetMs)
     }
 }

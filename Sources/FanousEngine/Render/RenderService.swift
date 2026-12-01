@@ -146,9 +146,11 @@ public final class RenderService {
             mixer.keepRunning = audioKeepRunning
             let logger = logger
             mixer.onError = { logger.warning("audio output unavailable; playing silent", metadata: ["error": "\($0)"]) }
-            mixer.offsetMs = MachineSettings.load(from: AppPaths.settingsFile).audio?.offsetMs ?? 0  // RoleAuth logs its problems
-            let offset = mixer.offsetMs
-            mixer.onOutputLatency = { device, millis, clock in
+            let settings = MachineSettings.load(from: AppPaths.settingsFile).audio  // RoleAuth logs its problems
+            mixer.offsetMs = settings?.offsetMs ?? 0
+            mixer.use(device: settings?.device)  // B4; queued before the first start
+            mixer.onOutputLatency = { [unowned mixer] device, millis, clock in
+                let offset = mixer.offsetMs  // `audio.set` changes it while the engine runs
                 logger.info(
                     "audio output opened",
                     metadata: [

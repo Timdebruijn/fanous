@@ -275,6 +275,35 @@ extension LiveCatalogTests {
             ])
     }
 
+    /// `live.audio.outputs` (B4): UID, name and channel count per output device, `default` only on the system default.
+    @Test func audioOutputsLiveFeed() {
+        let devices = [
+            AudioMixer.OutputDevice(uid: "BuiltInSpeakerDevice", name: "MacBook Pro Speakers", channels: 2, isDefault: true),
+            AudioMixer.OutputDevice(uid: "AppleUSBAudioEngine:Behringer:UMC404HD:1", name: "UMC404HD", channels: 4, isDefault: false),
+        ]
+        #expect(
+            Engine.audioOutputsLive(devices) == [
+                ["uid": "BuiltInSpeakerDevice", "name": "MacBook Pro Speakers", "channels": 2, "default": true],
+                ["uid": "AppleUSBAudioEngine:Behringer:UMC404HD:1", "name": "UMC404HD", "channels": 4],
+            ])
+    }
+
+    /// Readiness item `audiodevice` (B4): fails, and blocks until acknowledged, while settings.json chooses an output
+    /// device that is not connected (nothing plays then); the system default or a connected device passes.
+    @Test func audioDeviceReadinessItem() throws {
+        func item(missing: String?, acknowledged: Set<String> = []) throws -> ReadinessItem {
+            var context = ReadinessContext()
+            context.audioDeviceMissing = missing
+            return try #require(Readiness.check(context, acknowledged: acknowledged).first { $0.id == "audiodevice" })
+        }
+        let fine = try item(missing: nil)
+        #expect(fine.state == .ok && fine.detail == "connected, or the system default")
+        let missing = try item(missing: "AppleUSBAudioEngine:1")
+        #expect(missing.state == .fail && missing.blocks && missing.title == "Audio device connected")
+        #expect(missing.detail == "not connected, so no sound plays: AppleUSBAudioEngine:1" && missing.fix == "Connect it, or choose another device (Outputs › Audio)")
+        #expect(try !item(missing: "AppleUSBAudioEngine:1", acknowledged: ["audiodevice"]).blocks)
+    }
+
     /// B137 step 3: running entries move when the project names each of them once, on numbers of their own (a
     /// renumber, its undo or redo); a value that lacks one (an older version) leaves them where they are, and one
     /// named twice stays where it is while the others may move.

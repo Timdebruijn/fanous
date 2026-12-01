@@ -393,6 +393,8 @@ public struct ReadinessContext: Sendable {
     /// permission LTC needs (B137, as the camera's).
     public var ltcInUse = false
     public var microphonePermission = "granted"
+    /// The UID of the output device settings.json chooses when it is not connected: nothing plays (B4).
+    public var audioDeviceMissing: String?
     /// The library volume's read and how long a check waits for it (B197); a test replaces them with a read that hangs.
     var readVolume: @Sendable (String) -> Readiness.LibraryVolume = Readiness.libraryVolume
     var volumeTimeout = Readiness.toolTimeout
@@ -477,6 +479,10 @@ public enum Readiness {
         add(
             "microphone", "Microphone permission granted", !context.ltcInUse || context.microphonePermission == "granted",
             context.ltcInUse ? "microphone: \(context.microphonePermission)" : "timecode not on LTC", "Inputs › Authorize microphone, or System Settings › Privacy & Security › Microphone")
+        add(
+            "audiodevice", "Audio device connected", context.audioDeviceMissing == nil,
+            context.audioDeviceMissing.map { "not connected, so no sound plays: \($0)" } ?? "connected, or the system default",
+            "Connect it, or choose another device (Outputs › Audio)")
         add("decoders", "No decoder errors", context.layerErrors.isEmpty, context.layerErrors.isEmpty ? "none" : context.layerErrors.joined(separator: "; "), "Fix or replace the failing media")
         // a missing image mask covers nothing: an add mask's slice may go black, a subtract mask cuts no hole
         add(
