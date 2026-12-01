@@ -738,8 +738,14 @@ three existing modes and their footprints alone.
 - **One source protocol per universe** (project setting). Within sACN,
   priority and sequence numbers are honoured (highest priority wins; equal
   priorities → LTP by arrival; per-address priority (0xDD) is `[OPEN-10]`).
-  Within Art-Net, the latest `ArtDmx` for the port-address wins; sequence
-  wrap is handled.
+  Within Art-Net, two senders of a port-address (two IP addresses, or one
+  with two Physical ports) merge HTP, the spec's default (Art-Net 4, Data
+  Merging); a third is ignored while two merge, a sender silent for 10 s
+  leaves the merge, and when both stop the last merge result holds
+  (B306; until then the latest `ArtDmx` won, so two senders flickered per
+  packet). ArtAddress (LTP, AcCancelMerge) is not parsed, and ArtPollReply
+  does not set GoodOutput bit 3 (merging). Sequence wrap is handled per
+  sender.
 - Loss of signal: after 2.5 s without packets on a universe, its fixtures
   **hold last values** (Catalyst behaviour) and the universe turns red in the
   status bar. Hold-vs-release is a project setting (per universe, §6.5a).
@@ -797,11 +803,9 @@ three existing modes and their footprints alone.
   refused otherwise; the winner is never replaced, so "highest priority wins"
   holds. The merge equals the uncapped one except when 16 sources already sit
   at the top priority: a 17th at that priority is refused, so it neither joins
-  an HTP merge nor wins `highest` by arriving last. Art-Net checks sequence
-  numbers for at most 16 senders per universe; a new one replaces the sender
-  seen longest ago. With 17 or more live senders every packet replaces one, so
-  each sender comes back with a fresh gate: no packet is dropped, but reordered
-  packets are no longer filtered (the last-wins flicker of B306 anyway).
+  an HTP merge nor wins `highest` by arriving last. Art-Net holds at most the
+  two senders it merges per universe (B306); a third sender's packets are
+  ignored and counted.
   "DMX receiving" logs each (universe, source) once, not again for a new
   priority, out of one budget for the engine: 512 lines that refill one per
   15 s, then one "held back" line until it is full again. A pair whose source

@@ -82,7 +82,7 @@ browser's find for a word. Back to the [index](../README.md).
 |---|---|
 | **Fixture** | On the console, one patched unit with a DMX address. Fanous has one fixture type, "Fanous", with five modes: Layer (64 ch), Master (8), Output (8), Keystone (16) and Timecode (8, optional; nothing reads it yet). |
 | **Universe** | 512 DMX channels. Fanous writes Art-Net universes as `A net.subnet.universe` (`A 0.0.1`) and sACN universes as `S n`. `A 0.0.0` is port-address 0; a console that counts from 1 calls it universe 1. sACN universes run from 1 to 63999: there is no sACN universe 0. |
-| **Art-Net** | DMX over Ethernet, UDP port 6454, usually broadcast. Fanous does not merge Art-Net: the latest packet for a universe wins, so two consoles on one Art-Net universe fight. Send each universe from one console. |
+| **Art-Net** | DMX over Ethernet, UDP port 6454, usually broadcast. Two senders on one Art-Net universe merge by highest value per channel (the Art-Net 4 default); a third is ignored, and a sender silent for 10 s drops out. |
 | **sACN** (E1.31) | DMX over Ethernet, UDP port 5568, multicast, with a **priority** per source: the highest priority wins; at equal priority the latest packet wins, or the channels merge by highest value if the universe is set so. A source silent for 2.5 s drops out. Per-address priority is not supported. |
 | **Who controls** | The project setting that decides how the console's values combine with values from the UI, cues, OSC and MIDI: Console only, Fanous only, or both with latest change wins (LTP) or highest value wins (HTP). On the Patch screen. |
 | **Source** | Where a layer's current values come from: the badge on the Layers screen says Console, Fanous, Both · latest or Both · highest. |
