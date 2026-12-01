@@ -199,7 +199,7 @@ Error codes in an
 locked), `showMode` (refused in show mode), `notReady` (show mode blocked
 by readiness items), `invalidArgs`, `nothingToUndo`, `historyConflict`,
 `notFound`, `corrupt`, `liveChanged`, `ingestBusy`, `failed`,
-`badMessage`. In a message: `badMessage`, `helloFirst`, `schema`,
+`stopping` (the engine is stopping; nothing was changed), `badMessage`. In a message: `badMessage`, `helloFirst`, `schema`,
 `authRequired`, `badStream`, `noPreview`, `badTarget`, `tooManyStreams`.
 
 Undo and redo are global: 500 steps, and edits of the same path from the
