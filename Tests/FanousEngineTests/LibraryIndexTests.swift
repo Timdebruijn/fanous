@@ -181,11 +181,17 @@ struct LibraryIndexTests {
         #expect(!LibraryIndex.ignoredEvent("/elsewhere/_x", watched: "/r"), "a path outside the root rescans")
     }
 
-    /// B329: a rescan that finds the files the last one left keeps `scannedAt` and calls no change hook; a changed file does,
-    /// once it is no longer being written (B430).
+    /// B329: a rescan that finds the files the last one left keeps `scannedAt` and calls no change hook. B430: a file that
+    /// changes starts waiting (a change: its tile reads "probing…"), stays waiting while it changes again (no change), and
+    /// is a change once more when it is no longer being written. No step depends on how long the test takes: the file
+    /// starts with an old date (with the date of its making it counted as being written for 2 s, and the checks held only
+    /// while the test got that far within them: seen failing on a loaded Mac), and "still being written" is judged against
+    /// the last scan, never the clock.
     @Test func aRescanOfTheSameFilesKeepsScannedAt() async throws {
         let root = try tempDir("fanous-library")
-        try Self.touch(root.appending(path: "001_Show/001_a.mov"))
+        let file = root.appending(path: "001_Show/001_a.mov")
+        try Self.touch(file)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -120)], ofItemAtPath: file.path)
         let index = LibraryIndex(root: root, cacheDirectory: try tempDir("fanous-library-cache"), logger: testLogger)
         final class Changes: Sendable { let count = Atomic<Int>(0) }
         let changes = Changes()
@@ -193,18 +199,28 @@ struct LibraryIndexTests {
         index.rescan()
         let stamp = index.snapshot.scannedAt
         #expect(stamp > 0 && changes.count.load(ordering: .relaxed) == 1)
-        try await Task.sleep(for: .milliseconds(20))
+        try await Task.sleep(for: Self.pause)
         index.rescan()
         #expect(index.snapshot.scannedAt == stamp && changes.count.load(ordering: .relaxed) == 1)
-        try Self.touch(root.appending(path: "001_Show/001_a.mov"), bytes: 32)
+        try Self.touch(file, bytes: 32)
+        try await Task.sleep(for: Self.pause)
         index.rescan()
-        #expect(index.snapshot.scannedAt == stamp && changes.count.load(ordering: .relaxed) == 1, "a file still being written changed")  // B430
-        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: root.appending(path: "001_Show/001_a.mov").path)
+        let waiting = index.snapshot.scannedAt
+        #expect(waiting > stamp && changes.count.load(ordering: .relaxed) == 2, "a file that changed since the last scan starts waiting: a change")
+        try Self.touch(file, bytes: 64)
+        try await Task.sleep(for: Self.pause)
         index.rescan()
-        #expect(index.snapshot.scannedAt == stamp, "a new date since the last scan: still being written")
+        #expect(index.snapshot.scannedAt == waiting && changes.count.load(ordering: .relaxed) == 2, "a file still being written changed")  // B430
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: file.path)
+        try await Task.sleep(for: Self.pause)
         index.rescan()
-        #expect(index.snapshot.scannedAt > stamp && changes.count.load(ordering: .relaxed) == 2, "settled: a change")
+        #expect(index.snapshot.scannedAt == waiting, "a new date since the last scan: still being written")
+        try await Task.sleep(for: Self.pause)
+        index.rescan()
+        #expect(index.snapshot.scannedAt > waiting && changes.count.load(ordering: .relaxed) == 3, "settled: a change")
     }
+    /// Between the steps of `aRescanOfTheSameFilesKeepsScannedAt`; 2.5 s here (past the 2 s date window) must not change its result.
+    static let pause: Duration = .milliseconds(20)
 
     /// B430: a file whose date lies in the past but whose size grew since the last scan (a server clock that is off, a date
     /// set only at close, a 2 s date resolution) is still being written: not queued for a probe until a scan finds it as the
