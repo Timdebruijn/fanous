@@ -165,3 +165,26 @@ and 0.05 ms from another client's WebSocket (its `execute` still takes
 Control, behind the welcomes' copies only). A WebSocket GO from a client whose
 own snapshot is being encoded waits for it, behind the welcomes queued ahead of
 it on the encoding queue: no longer than on Control before.
+
+## Amendment 2026-12-01 (B309): the output path tries its locks
+
+The output pass read three things behind a blocking `withLock` on every frame
+of every render thread that draws a display (the compositor, each secondary
+display, an output preview): the compositor's output set, the test pattern
+leases (`PatternLeases`) and the edit overlay's lines (`EditOverlay`). Their
+writers are on Control and the main actor, and an edit can free a set's or a
+lease's Metal buffers while it holds the lock. All three are now try-locks: on
+a busy lock the thread draws the set, pattern or lines it read last (kept on
+the compositor or on the plan, written by the one thread that renders the
+plan's set).
+
+One blocking lock stays on this path: a new output set's `previous`, which the
+thread that renders the set takes once, on its first frame, to carry Freeze
+across an edit (B111). The other side only retains or clears the reference.
+It cannot be a try-lock: a busy lock would hold the frozen output afresh, with
+a different picture. It is taken once per set, not per frame.
+
+The preview path takes no blocking lock on a tick either. `PreviewHub` walks
+the active streamer list the tick took last (a try-lock), and `wantsFrames`,
+`wantsH264` and the thumbnails' `hasSubscribers` read subscriber counts that
+the subscribes and unsubscribes store under the subscribers' lock.
