@@ -470,8 +470,8 @@ public final class MediaLoader: @unchecked Sendable {
     /// more, and with that many on volumes that do not answer, further file opens wait until one does.
     var maxOpens = 4
     var maxOpenThreads = 8
-    /// Loader thread: the open each layer waits for; nil when none, or given up.
-    private var opening: [(id: Int, key: MediaKey, url: URL, deadline: ContinuousClock.Instant)?]
+    /// Loader thread: the open each layer waits for; nil when none, or given up. `stamp`: `fileStamp` when it started (B299).
+    private var opening: [(id: Int, key: MediaKey, url: URL, deadline: ContinuousClock.Instant, stamp: String?)?]
     /// Loader thread: the id of each layer's newest open (file or not). An answer is played only when its id is the
     /// newest and the layer still wants its key, so neither an older open nor one the layer has moved away from (a
     /// selection still waiting for a slot) replaces the last selection.
@@ -487,8 +487,8 @@ public final class MediaLoader: @unchecked Sendable {
     private var notCome: [String?]
     /// Loader thread: the last hand-over of the layer was no playback (B363: Clear error opens such a selection again).
     private var blank: [Bool]
-    /// Loader thread: the last hand-over of the layer was a failed open of a library file, with `fileStamp` at the
-    /// failure ("" when it had none); a library change that gives the file another stamp opens it again (B299).
+    /// Loader thread: the last hand-over of the layer was a failed open of a library file, with `fileStamp` when that open
+    /// started ("" when it had none); a library change that gives the file another stamp opens it again (B299).
     private var failedStamp: [String?]
     typealias Answer = (layer: Int, id: Int, key: MediaKey, url: URL, result: Result<OpenedFile, Error>)
     /// What the open threads hand back. They hold this box, not the loader, so a thread stuck on a gone volume keeps no
@@ -767,7 +767,7 @@ public final class MediaLoader: @unchecked Sendable {
         lastID += 1
         let id = lastID
         newest[layer] = id
-        opening[layer] = (id, key, url, .now + openDeadline)
+        opening[layer] = (id, key, url, .now + openDeadline, fileStamp?(key))
         openThreads += 1
         let audio = mixer.map { layer * 2 + 1 < $0.channels.count } ?? false
         let openFile = openFile, answers = answers, wake = wake
@@ -801,6 +801,7 @@ public final class MediaLoader: @unchecked Sendable {
             let i = answer.layer
             openThreads -= 1
             let givenUp = opening[i]?.id != answer.id
+            let stamp = givenUp ? nil : opening[i]?.stamp
             if !givenUp { opening[i] = nil }
             guard answer.id == newest[i], layers[i].wanted.load(ordering: .relaxed) == answer.key.packed else {
                 if answer.id == newest[i] {
@@ -821,7 +822,12 @@ public final class MediaLoader: @unchecked Sendable {
             let playback = autoreleasepool { finish(answer.key, layer: i, url: answer.url, answer.result) }
             (syphonOpen[i], captureOpen[i]) = (nil, nil)
             hand(playback, of: answer.key.packed, to: i)
-            if playback == nil, answer.key.folder != 0, media[answer.key] == nil { failedStamp[i] = fileStamp?(answer.key) ?? "" }  // B299
+            // B299: the stamp of when the open started: a file replaced (and probed) while it ran has another one now, and the
+            // library change that said so was passed over while the open was in flight, so the next pass compares again
+            if playback == nil, answer.key.folder != 0, media[answer.key] == nil {
+                failedStamp[i] = stamp ?? ""
+                changed(.missingLibrary)
+            }
         }
     }
 

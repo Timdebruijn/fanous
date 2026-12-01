@@ -223,7 +223,7 @@ import Testing
         let (loader, layers) = try Self.loader(layers: 1, opens: opens, media: [])
         let stamp = Atomic<Int>(1), resolves = Atomic<Bool>(true)
         loader.resolver = { key in resolves.load(ordering: .relaxed) ? URL(fileURLWithPath: "/nonexistent/\(key.folder)-\(key.file).png") : nil }
-        loader.fileStamp = { _ in "\(stamp.load(ordering: .relaxed))" }
+        loader.fileStamp = { _ in resolves.load(ordering: .relaxed) ? "\(stamp.load(ordering: .relaxed))" : nil }
         loader.start()
         defer { loader.stop() }
         defer { opens.held.withLock { $0 = [] } }
@@ -251,6 +251,37 @@ import Testing
         try await Task.sleep(for: .milliseconds(300))
         #expect(opened() == 2, "the file was opened again while or after its retry")
         #expect(Self.take(layers[0]) == nil)
+    }
+
+    /// B299: the file is replaced (and listed playable under a new stamp) while its open runs, and the open then fails: the
+    /// failure is compared with the stamp from when the open started, so the replacement is opened, without a further
+    /// library change. Stamped at the answer, the failure took the new stamp and the layer stayed black.
+    @Test func aFileReplacedWhileItsOpenRanIsOpenedAgain() async throws {
+        let (loader, layers) = try Self.loader(layers: 1, opens: nil, media: [])
+        // the first open waits until let go, then fails (it read the file being replaced); later ones play
+        let calls = Atomic<Int>(0), release = Atomic<Bool>(false)
+        loader.openFile = { _, _ in
+            if calls.wrappingAdd(1, ordering: .relaxed).newValue == 1 {
+                while !release.load(ordering: .relaxed) { usleep(1000) }
+                throw Opens.Failed()
+            }
+            return .still(DecodedFrame(poolIndex: 0))
+        }
+        let stamp = Atomic<Int>(1)
+        loader.resolver = { key in URL(fileURLWithPath: "/nonexistent/\(key.folder)-\(key.file).png") }
+        loader.fileStamp = { _ in "\(stamp.load(ordering: .relaxed))" }
+        loader.start()
+        defer { loader.stop() }
+        defer { release.store(true, ordering: .relaxed) }
+        Self.select(layers[0], 1, loader)
+        #expect(await waitUntil { calls.load(ordering: .relaxed) == 1 })
+        stamp.store(2, ordering: .relaxed)
+        loader.changed(.missingLibrary)  // the replacement listed and probed while the open runs
+        try await Task.sleep(for: .milliseconds(200))  // nothing to wait for: two loader passes with the open in flight
+        release.store(true, ordering: .relaxed)  // fails: handed over as no media, then the replacement plays
+        #expect(await waitUntil { calls.load(ordering: .relaxed) == 2 }, "the replacement was not opened")
+        #expect(await waitUntil { layers[0].pending.withLock { $0.playback?.key } == MediaKey(folder: 1, file: 1) })
+        #expect(layers[0].mediaStatus.withLock { $0.kind == "still" && $0.error == nil })
     }
 
     /// A missing number that resolves is opened once: a library change while its open is in flight (a copy rescans every
