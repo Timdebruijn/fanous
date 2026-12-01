@@ -57,7 +57,9 @@ extension LayerAudioChannel {
     }
 }
 
-@Suite(.cleansTempFiles) struct AudioTests {
+// every test at most 2 min: the suite writes ProRes and LPCM movies on the hosted runner too (B379), where a stalled
+// encoder would otherwise hold the run (MovieWriter waits for the writer without a deadline)
+@Suite(.cleansTempFiles, .timeLimit(.minutes(2))) struct AudioTests {
     // MARK: Helpers
 
     /// 320×180 ProRes 422 HQ at 30 fps, `seconds` long, with the `TestTone` track when `audio` is set.

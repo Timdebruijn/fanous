@@ -20,7 +20,9 @@ concurrency:
 jobs:
   swift:
     # Core tests need no GPU; golden-image and benchmark workflows run on a self-hosted Apple Silicon runner (DESIGN.md §18).
+    # A stalled encoder or decoder (B144) ends the job here instead of holding the macOS runner for the 6 h default
     runs-on: macos-26
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - run: swift --version
