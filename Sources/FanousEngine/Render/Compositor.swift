@@ -816,6 +816,8 @@ public final class Compositor: @unchecked Sendable {
             if master.clock.rate == 0 {
                 direction = playback.followMotion(
                     from: before, reach: Double(playback.ring?.capacity ?? 0),
+                    // ponytail: a master's retrigger within reach reads as a move (the entry has no retrigger flag; one would be a
+                    // wire change): a retrigger back in Scrub or Freeze can turn the slave until its next moves
                     turn: LayerPlayback.motionTurnFrames * max(1, playback.frameRate / Double(master.clock.fps)), seekTakesSign: false, retriggered: false)
             } else {
                 direction = playback.clock.direction < 0 ? -1 : 1

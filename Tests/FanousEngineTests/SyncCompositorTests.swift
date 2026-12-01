@@ -319,6 +319,14 @@ struct SyncCompositorTests {
             directions.append(decoder.direction.load(ordering: .relaxed))
         }
         #expect(directions.allSatisfy { $0 == 1 }, "\(directions)")
+        // and from above: a dip of 2.5 master frames (5 of its own, the scaled threshold), in two steps within the ring's
+        // reach, turns it on the second
+        rig.inject(group: 1, position: 5.5, rate: 0, fps: 5)
+        rig.tick()
+        #expect(decoder.direction.load(ordering: .relaxed) == 1, "1.5 master frames back")
+        rig.inject(group: 1, position: 4.5, rate: 0, fps: 5)
+        rig.tick()
+        #expect(decoder.direction.load(ordering: .relaxed) == -1, "2.5 master frames back")
     }
 
     /// Freeze-all holds a locked slave like any other layer; the release relocks it.

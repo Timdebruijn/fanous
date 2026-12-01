@@ -345,6 +345,29 @@ struct StaleFrameTests {
         #expect(rig.stale == before, "\(rig.stale - before) stale ticks after the flick")
     }
 
+    // B373 review: the mirror of the flick: a scrub forward, a jump back past the ring's reach, then slowly forward. The first
+    // move after the seek sets the direction outright; waiting for the 2.5-frame turn cost about 3 stale ticks
+    @Test func aJumpBackThenAScrubForwardFetchesForward() async throws {
+        let rig = try await Rig(mode: .scrub, frames: 100, inOut: (40.0 / 99, 40.0 / 99))
+        rig.decoder.start(name: "test.decode")
+        rig.decoder.request(frame: 40, direction: 1)
+        defer { rig.decoder.stop() }
+        await rig.tick()
+        for f in 41...50 {
+            rig.setInOut(Float(f) / 99, Float(f) / 99, mode: .scrub)
+            await rig.tick()
+        }
+        rig.setInOut(30.0 / 99, 30.0 / 99, mode: .scrub)
+        await rig.tick()
+        let before = rig.stale
+        for f in 31...35 {
+            rig.setInOut(Float(f) / 99, Float(f) / 99, mode: .scrub)
+            await rig.tick()
+            #expect(rig.decoder.direction.load(ordering: .relaxed) == 1, "In at \(f)")
+        }
+        #expect(rig.stale - before <= 1, "\(rig.stale - before) stale ticks after the jump")
+    }
+
     final class Live: LiveTextureSource, @unchecked Sendable {
         let frame: LiveFrame
         init(_ texture: MTLTexture) { frame = LiveFrame(texture0: texture, texture1: nil, kind: .rgba, bottomUp: false) }
