@@ -1404,6 +1404,30 @@ struct OutputPassTests {
         #expect(drawn() == (255, 0), "the pattern and lines read last")
     }
 
+    /// B309 review: after the driver that ticked has joined, the coordinator forgets the set the compositor took last, so
+    /// the next driver's first tick never draws the previous driver's set when it finds the lock busy (it draws no set).
+    @Test func aForgottenSetIsNotDrawnOnABusyFirstTick() throws {
+        let rig = try Rig(nil, value: 200)
+        var white = OutputConfig(id: 1)
+        white.testPattern = TestPattern.white.rawValue
+        try rig.setOutput(white)
+        #expect(rig.tick(.normal, master: 1, layer: 1) == 255, "the set's own White")
+        rig.compositor.outputSet = nil  // the master's stop, then its join
+        rig.compositor.forgetTickOutputSet()
+        let compositor = rig.compositor
+        let locked = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        Thread {
+            compositor.outputSetLock.withLock { _ in
+                locked.signal()
+                _ = release.wait(timeout: .now() + 2)
+            }
+        }.start()
+        locked.wait()
+        let green = rig.tick(.normal, master: 1, layer: 1)
+        release.signal()
+        #expect(green == 200, "the canvas without a set, not the forgotten set's White")
+    }
+
     /// The keystone moves the lines with the mapping and they are extruded after it: still 2 px where it halves the picture.
     @MainActor @Test func theOverlayFollowsTheKeystoneAndKeepsItsWidth() throws {
         let rig = try Rig(nil, value: 200)

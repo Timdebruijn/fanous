@@ -79,7 +79,7 @@ final class SecondaryDriver: @unchecked Sendable {
         var current = set  // this thread's only: the set it presents, taken from `setBox` when the lock is free
         thread = PacedThread(name: "org.fanous.output.secondary", hz: max(1, hz)) { [self] target in
             guard let drawable = layer.nextDrawable() else { return }
-            self.setBox.withLockIfAvailable { current = $0 }
+            if let taken = self.setBox.withLockIfAvailable({ $0 }) { current = taken }  // the replaced set is released after the unlock
             compositor.present(current, to: drawable, uniforms: uniforms[next], scratch: scratch, at: target)
             next = (next + 1) % uniforms.count
         }
@@ -217,6 +217,7 @@ public final class OutputCoordinator {
         }
         defer { rebind(stale: stale) }
         guard stopped else { throw RenderError.pipeline("a render thread did not stop within 1 s; canvas unchanged") }
+        compositor.forgetTickOutputSet()
         try change()
     }
 
@@ -238,6 +239,7 @@ public final class OutputCoordinator {
         if !joined { logger.warning("a render thread did not stop within 1 s; a tick may still be in flight") }
         bound.removeAll()
         compositor.outputSet = nil
+        if joined { compositor.forgetTickOutputSet() }
     }
 
     /// `stale`: displays whose driver did not stop (B118), on top of those found here.
@@ -310,7 +312,11 @@ public final class OutputCoordinator {
                 // before the set is published: a headless tick hands `compositor.outputSet` to the preview tap. A failed join
                 // (a tick over 1 s, B128) is logged and not acted on: it was not logged before, and no other join on this
                 // hardware was ever seen to fail (5.5 days of fanousd.log); CI's e2e binds no display, so no master takes over there
-                if headless?.stop() == false { logger.warning("the headless render thread did not stop within 1 s while a master took over; its last tick may read the new set", metadata: ["display": "\(display.name)"]) }
+                if headless?.stop() == false {
+                    logger.warning("the headless render thread did not stop within 1 s while a master took over; its last tick may read the new set", metadata: ["display": "\(display.name)"])
+                } else {
+                    compositor.forgetTickOutputSet()
+                }
                 headless = nil
                 compositor.outputSet = set
                 if masterDriver == nil {
@@ -351,6 +357,7 @@ public final class OutputCoordinator {
         masterDriver = nil
         masterDisplay = nil
         compositor.outputSet = nil
+        if joined { compositor.forgetTickOutputSet() }
         return joined
     }
 }

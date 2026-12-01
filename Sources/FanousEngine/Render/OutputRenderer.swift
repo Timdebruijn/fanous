@@ -455,6 +455,9 @@ enum OutputPass {
             return p
         }) else { return }
         adopt(previous, canvas: canvas, outputs: outputs)  // a replaced set that never rendered takes its own first
+        // the lease pattern read last, so a busy leases lock on the new plan's first frame does not blink it off (B309); the
+        // overlay lines belong to the new mapping and are read afresh
+        for plan in set.plans { if let old = previous.plans.first(where: { $0.id == plan.id }) { plan.leased = old.leased } }
         for plan in set.plans where plan.held.isEmpty && fixture(for: plan, in: outputs).control == .freeze {
             guard let old = previous.plans.first(where: { $0.id == plan.id }),
                 plan.canvases.allSatisfy({ id in

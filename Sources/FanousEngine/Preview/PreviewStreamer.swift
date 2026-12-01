@@ -215,7 +215,7 @@ public final class PreviewStreamer: @unchecked Sendable {
             canvas = layerTexture
         }
         // Freeze holds the output preview too (B107); before the render encoder, as `holdFrozen` blits
-        outputSetBox.withLockIfAvailable { tapOutputSet = $0 }  // busy: the set taken last (B273)
+        if let taken = outputSetBox.withLockIfAvailable({ $0 }) { tapOutputSet = taken }  // busy: the set taken last (B273); the replaced one is released after the unlock
         let outputSet = tapOutputSet
         if let set = outputSet, let plan = set.plans.first {
             if let shown = live?.plans.first(where: { $0.id == plan.id }) {

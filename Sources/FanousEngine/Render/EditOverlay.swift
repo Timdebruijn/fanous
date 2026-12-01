@@ -87,13 +87,8 @@ public final class EditOverlay: @unchecked Sendable {
     /// Show mode and show lock end every lease at once.
     @MainActor func endAll() { entries.withLock { $0.removeAll() } }
 
-    /// What output `id` draws at `now` (host time): its lines while its lease runs.
-    func lines(_ id: Int, at now: Double) -> Lines? {
-        entries.withLock { $0[id].flatMap { now < $0.until ? $0.lines : nil } }
-    }
-
-    /// `lines` for the render threads, which never wait (B309): nil (the outer optional) while the main actor holds the
-    /// lock. Allocates nothing.
+    /// What output `id` draws at `now` (host time): its lines while its lease runs; nil (the outer optional) while the main
+    /// actor holds the lock, as the render threads never wait (B309). Allocates nothing.
     func linesIfAvailable(_ id: Int, at now: Double) -> Lines?? {
         entries.withLockIfAvailable { $0[id].flatMap { now < $0.until ? $0.lines : nil } }
     }

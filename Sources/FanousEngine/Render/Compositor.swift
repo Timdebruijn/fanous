@@ -47,7 +47,13 @@ public final class Compositor: @unchecked Sendable {
         set { _ = outputSetLock.withLock { old in defer { old = newValue }; return old } }  // the old set is freed after the unlock, not under it
     }
     let outputSetLock = Mutex<OutputSet?>(nil)  // internal: a test holds it (B309)
+    /// The set the last tick drew: the compositor thread's, except `forgetTickOutputSet`.
     private var tickOutputSet: OutputSet?
+
+    /// Main actor, only after the driver that ticked has joined: the next driver's first tick must not draw the previous
+    /// driver's set when its first try finds the lock busy (B309 review), nor touch the `held` of a set another display's
+    /// thread may now adopt as its `previous`.
+    func forgetTickOutputSet() { tickOutputSet = nil }
     /// Engine only: with nothing consuming the canvas (no drawable, preview, Syphon client or CITP stream) a tick
     /// still runs hand-off, clocks, audio and decoder requests, but encodes no GPU work. Off by default (tests read back).
     nonisolated(unsafe) public var skipsIdleWork = false
@@ -541,7 +547,8 @@ public final class Compositor: @unchecked Sendable {
         }
         tickIndex = reuse ? (canvasIndex + 2) % 3 : canvasIndex
         let canvas = targets[0].textures[tickIndex]
-        outputSetLock.withLockIfAvailable { tickOutputSet = $0 }  // busy: the set taken last (B110, B309)
+        // busy: the set taken last (B110, B309); a replaced set is released here, after the unlock, on this thread
+        if let taken = outputSetLock.withLockIfAvailable({ $0 }) { tickOutputSet = taken }
         let set = tickOutputSet
         let outputTarget = drawable?.texture ?? offscreenOutput
         canvasPublished?(canvas, commandBuffer)
