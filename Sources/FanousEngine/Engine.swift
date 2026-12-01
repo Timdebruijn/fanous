@@ -176,7 +176,7 @@ public final class Engine: @unchecked Sendable {
     /// feed queue, so each document is written at most once and never after a newer one.
     private let unsavedProject = Mutex<(document: JSONValue, showLock: Bool, file: URL)?>(nil)
     /// B23: project versions; their file work (start, show mode, 10-minute timer, OSC load) runs on `versionsQueue`.
-    private var versions: ProjectVersions?
+    var versions: ProjectVersions?
     private var versionTimer: DispatchSourceTimer?
     let versionsQueue = DispatchQueue(label: "org.fanous.versions", qos: .utility)
     /// Versions queue only: the last OSC project load, so a repeat of the same version within the window is ignored.
@@ -2287,12 +2287,11 @@ public final class Engine: @unchecked Sendable {
         osc?.stop()
         oscFeedback?.stop()
         dmx?.stop()
-        // B243: the last flush, once the live feed, the library queue, the listener and queued OSC/MIDI commands change the
-        // project no more; the control-queue turn lets a change being committed finish first, so its document is the one
-        // written. Not covered (B244): a command on a WebSocket or REST connection still open (`server.stop()` cancels the
-        // listener only), a command already running (B198), an OSC project load on the versions queue and the MIDI map id
-        // correction, when they commit after this turn
-        store?.queue.sync {}
+        // B243: the last flush. B244: the store is closed first, so nothing commits after it: a command on a WebSocket or
+        // REST connection still open (`server.stop()` cancels the listener only), an OSC/MIDI command already running
+        // (B198), an OSC project load on the versions queue and the MIDI map id correction are refused from here. A change
+        // being committed finishes first, so its document is the one written.
+        store?.close()
         flushProjectSave()
         logger.info("fanousd stopped")
     }

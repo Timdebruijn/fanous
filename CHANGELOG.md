@@ -20,6 +20,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Docs: backlog rows B274 and B359 struck as done by PR #560 and PR #532, B276 narrowed to what is still open (PR #571)
 - Docs: DESIGN §4.2 describes the decoder request, the frame selection and the ring depth as the code has them (B374) (PR #572)
 - Docs: the release checklist pins the readiness probes to the macOS release the notes name (B38) (PR #573)
+- Engine: no project change commits after the stop's last flush; a command arriving then (on an open WebSocket or REST connection, a running OSC or MIDI command, an OSC project load) is refused with `stopping`, and an engine correction (the MIDI map ids) is dropped and logged, instead of being lost at the exit (B244) (PR #589)
 - Tests: the AVAssetReader frame reads of the ingest tests run off the cooperative pool (B157) (PR #583)
 - Engine: a timecode settings change applied during or after the engine stop no longer starts an LTC or MTC input that
   nothing stops (B360) (PR #577)
