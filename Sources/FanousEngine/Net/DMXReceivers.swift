@@ -390,12 +390,41 @@ public final class OSCReceiver: @unchecked Sendable {
         case .bundle(let bundle):
             // NTP timetag: seconds since 1900 in the high word, fraction in the low word; 1 = immediately
             let delay = bundle.timetag <= 1 ? 0 : (Double(bundle.timetag >> 32) - 2_208_988_800 + Double(bundle.timetag & 0xFFFF_FFFF) / 4_294_967_296) - Date().timeIntervalSince1970
-            if delay > 0.001, delay < 3600 {
-                store.queue.asyncAfter(deadline: .now() + delay) { [self] in for element in bundle.elements { dispatch(element, from: source) } }
-            } else {
-                for element in bundle.elements { dispatch(element, from: source) }
+            if delay > 0.001 {
+                if delay <= horizon, held < heldLimit {
+                    held += 1
+                    store.queue.asyncAfter(deadline: .now() + delay) { [self] in
+                        held -= 1
+                        for element in bundle.elements { dispatch(element, from: source) }
+                    }
+                    return
+                }
+                runEarly(ahead: delay)
             }
+            for element in bundle.elements { dispatch(element, from: source) }
         }
+    }
+
+    /// B312: a bundle timetag at most this many seconds ahead of the Mac's clock delays its contents; further ahead (a
+    /// sender whose clock runs ahead: its GO must not wait for it) they run at once and are counted. At most `heldLimit`
+    /// bundles wait at once (a flood of future bundles holds no more memory); over it they run at once too. Tests set
+    /// both before the receiver starts.
+    var horizon: Double = 1
+    var heldLimit = 256
+    /// DMX queue only: bundles waiting for their time, and those run early since the receiver was made.
+    private(set) var held = 0
+    private(set) var ranEarly = 0
+    private var lastEarlyWarning: UInt64 = 0
+
+    private func runEarly(ahead: Double) {
+        ranEarly += 1
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard lastEarlyWarning == 0 || now - lastEarlyWarning > 60_000_000_000 else { return }
+        lastEarlyWarning = now
+        logger.warning(
+            "OSC bundle timetag ignored: run at once", metadata: [
+                "ahead": "\(String(format: "%.3f", ahead)) s", "horizon": "\(horizon) s", "waiting": "\(held)", "limit": "\(heldLimit)", "total": "\(ranEarly)",
+            ])
     }
 }
 

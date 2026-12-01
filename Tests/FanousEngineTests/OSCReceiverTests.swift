@@ -38,6 +38,61 @@ struct OSCReceiverTests {
         #expect(seen.withLock { $0.count } == count)
     }
 
+    /// An NTP timetag `seconds` from now (the Mac's clock).
+    private func timetag(_ seconds: Double) -> UInt64 {
+        let t = Date().timeIntervalSince1970 + seconds + 2_208_988_800
+        return UInt64(t) << 32 | UInt64((t - t.rounded(.down)) * 4_294_967_296)
+    }
+
+    private func gotoBundle(_ n: Int32, ahead seconds: Double) -> [UInt8] {
+        OSCPacket.bundle(OSCBundle(timetag: timetag(seconds), elements: [.message(OSCMessage("/fanous/cue/goto", [.int32(n)]))])).encoded()
+    }
+
+    /// B312: a sender whose clock runs 40 s ahead stamps its GO 40 s in the future; beyond the horizon (1 s) it runs at
+    /// once and is counted, where it used to wait the 40 s (pressed again, it then fired twice).
+    @Test func bundleFarAheadRunsAtOnce() async throws {
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        let seen = Mutex<[Double]>([])
+        store.onCommand = { if case .cueGoto(let n) = $0 { seen.withLock { $0.append(n) } } }
+        let receiver = OSCReceiver(store: store, logger: testLogger, port: 0)
+        try receiver.start()
+        defer { receiver.stop() }
+        let port = try await listeningPort { receiver.boundUDPPort }
+        #expect(await waitUntil(every: .milliseconds(50)) {
+            sendUDP(OSCMessage("/fanous/cue/goto", [.int32(0)]).encoded(), to: port)
+            return seen.withLock { $0.contains(0) }
+        })
+        sendUDP(gotoBundle(5, ahead: 40), to: port)
+        #expect(await waitUntil(.seconds(5)) { seen.withLock { $0.contains(5) } })
+        #expect(store.queue.sync { (receiver.held, receiver.ranEarly) } == (0, 1))
+    }
+
+    /// B312: at most `heldLimit` future bundles wait at once; the ones over it run at once (counted), the held ones at
+    /// their time, so a flood of future bundles holds a bounded number of closures.
+    @Test func futureBundlesOverTheLimitRunAtOnce() async throws {
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        let seen = Mutex<[Double]>([])
+        store.onCommand = { if case .cueGoto(let n) = $0 { seen.withLock { $0.append(n) } } }
+        let receiver = OSCReceiver(store: store, logger: testLogger, port: 0)
+        receiver.heldLimit = 3
+        receiver.horizon = 10  // room for a loaded Mac between the two checks
+        try receiver.start()
+        defer { receiver.stop() }
+        let port = try await listeningPort { receiver.boundUDPPort }
+        #expect(await waitUntil(every: .milliseconds(50)) {
+            sendUDP(OSCMessage("/fanous/cue/goto", [.int32(0)]).encoded(), to: port)
+            return seen.withLock { $0.contains(0) }
+        })
+        seen.withLock { $0 = [] }
+        sendUDP((1...5).map { gotoBundle(Int32($0), ahead: 3) }, to: port)
+        #expect(await waitUntil(.seconds(5)) { seen.withLock { $0.filter { $0 != 0 }.count } >= 2 })
+        #expect(store.queue.sync { (receiver.held, receiver.ranEarly) } == (3, 2))
+        #expect(seen.withLock { $0.filter { $0 != 0 } } == [4, 5])  // a late probe aside
+        #expect(await waitUntil(.seconds(8)) { seen.withLock { $0.filter { $0 != 0 }.count } == 5 })
+        #expect(seen.withLock { $0.filter { $0 != 0 } } == [4, 5, 1, 2, 3])
+        #expect(store.queue.sync { receiver.held } == 0)
+    }
+
     /// The Phase 5 demo burst: 4 layers x (media, intensity, scale, position) back-to-back must all land in the resolvers.
     @Test func layerParameterBurstResolvesEveryLayer() async throws {
         let store = DMXStore(patch: .standard(layers: 4, outputs: 1), logger: testLogger)
