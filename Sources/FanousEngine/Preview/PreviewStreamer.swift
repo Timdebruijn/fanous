@@ -215,14 +215,17 @@ public final class PreviewStreamer: @unchecked Sendable {
             canvas = layerTexture
         }
         // Freeze holds the output preview too (B107); before the render encoder, as `holdFrozen` blits
-        outputSetBox.withLockIfAvailable { tapOutputSet = $0 }  // busy: the set taken last (B273)
+        if let taken = outputSetBox.withLockIfAvailable({ $0 }) { tapOutputSet = taken }  // busy: the set taken last (B273); the replaced one is released after the unlock
         let outputSet = tapOutputSet
         if let set = outputSet, let plan = set.plans.first {
             if let shown = live?.plans.first(where: { $0.id == plan.id }) {
                 // on the clock-master display: the frame its projector holds, no copy. The tick holds before it taps
                 // (B110), so on the engage tick this is the copy blitted earlier on the same command buffer
                 (plan.held, plan.heldMaster) = (shown.held, shown.heldMaster)
-                set.previous.withLock { $0 = nil }  // the live plan carries the hold across a recompile (B111)
+                if !set.adopted {  // the live plan carries the hold across a recompile (B111); the lock once per set (B309)
+                    set.adopted = true
+                    set.previous.withLock { $0 = nil }
+                }
             } else {
                 // a secondary display holds on its own thread, an unbound output nowhere: a copy of its own, from the
                 // first preview frame after Freeze engaged

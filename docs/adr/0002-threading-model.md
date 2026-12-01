@@ -165,3 +165,41 @@ and 0.05 ms from another client's WebSocket (its `execute` still takes
 Control, behind the welcomes' copies only). A WebSocket GO from a client whose
 own snapshot is being encoded waits for it, behind the welcomes queued ahead of
 it on the encoding queue: no longer than on Control before.
+
+## Amendment 2026-12-01 (B309): the output path tries its locks
+
+The output pass read three things behind a blocking `withLock` on every frame
+of every render thread that draws a display (the compositor, each secondary
+display, an output preview): the compositor's output set, the test pattern
+leases (`PatternLeases`) and the edit overlay's lines (`EditOverlay`). Their
+writers are on Control and the main actor, and an edit can free a set's or a
+lease's Metal buffers while it holds the lock. All three are now try-locks: on
+a busy lock the thread draws the set, pattern or lines it read last (kept on
+the compositor or on the plan, written by the one thread that renders the
+plan's set). A replaced set is released on the render thread at its next
+successful try, after the unlock; the coordinator clears the compositor's
+last set only after every join succeeded, so the next driver does not draw
+it. A driver that did not join is kept as a stray and asked again, without
+waiting, at each later forget; while one still runs, the set is kept and an
+error logged (the next driver may then draw it on a busy lock), and a canvas
+reconfigure is refused. A recompiled plan starts with
+the pattern and overlay lines its predecessor read.
+
+Besides B71's parameter copy (each secondary display, every frame) and B73's
+live-source slots, two blocking locks stay on the render path. The vendored
+Syphon server's `@synchronized(self)` in `prepareToDrawFrameOfSize`, which
+`publishFrameTexture` takes on every tick while a Syphon client is attached.
+And a new output set's `previous`, which the thread that renders the set
+takes once, on its first frame, to carry Freeze across an edit (B111). The other side only retains or clears the reference.
+It cannot be a try-lock: a busy lock would hold the frozen output afresh, with
+a different picture. It is taken once per set, not per frame. Locks inside
+Metal, CoreVideo's pixel buffer pools and texture caches are outside this
+census.
+
+The preview path still takes three blocking locks on the compositor thread:
+`PreviewHub`'s active streamer list on every tick that encodes (`tap` copies it)
+and on every headless tick (`previewWanted`), each `PreviewStreamer`'s
+subscriber list on every tick for each active streamer, and the
+`ThumbnailStreamer`'s subscriber list on every headless tick and every
+thumbnail tap. The writers are subscribes and unsubscribes; the thumbnails'
+`subscribe` holds its lock across the `sub` reply's send.
