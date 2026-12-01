@@ -828,8 +828,8 @@ three existing modes and their footprints alone.
   Art-Net standby's packets keep the universe alive (B306), so it is not lost
   while the standby streams and the owner is silent.
 - The server answers `ArtPoll` with `ArtPollReply` (name; IP, BindIp and MAC
-  of the interface whose subnet holds the poller, else the first non-loopback
-  one, B166; port addresses; unicast back to the poller, one reply per Net/Sub-Net group of
+  of the interface whose subnet holds the poller, the longest mask when
+  several do, else the first non-loopback one, B166; port addresses; unicast back to the poller, one reply per Net/Sub-Net group of
   four ports). It sends no sACN universe discovery in v1 as it only
   receives; E1.31 universe discovery packets it receives are ignored (not
   parsed).
