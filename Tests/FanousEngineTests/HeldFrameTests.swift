@@ -65,7 +65,9 @@ import Testing
 
     /// B296: whatever the ticks do (play, seek, turn, a decoder behind or ahead), the frame a tick returns is either the
     /// playback's own held frame or a slot between the ring's head and tail, which the decode thread's `slotForWriting`
-    /// cannot hand out until a later tick pops it. Before B386 a drain returned the freed slot it had just shown.
+    /// cannot hand out until a later tick pops it; and no slot the decode thread may write owns the returned frame's pool
+    /// texture, so it cannot decode into the picture on screen (a HAP frame decodes in place). Before B386 a drain
+    /// returned the freed slot it had just shown.
     @Test func noTickReturnsASlotTheDecodeThreadMayWrite() async throws {
         let directory = try tempDir("fanous-held-frame-tests")
         let url = directory.appending(path: "clip.mov")
@@ -83,7 +85,12 @@ import Testing
         var index = 0
         var direction = 1
         var next = 0  // the decoder's next frame
+        var lastPool = -1  // the pool texture of the frame the last tick returned
+        func writable() -> [DecodedFrame] { ring.slots.filter { slot in !(0..<ring.count).contains { ring.peek($0) === slot } } }
         for tick in 0..<5000 {
+            if lastPool >= 0 {
+                #expect(!writable().contains { $0.poolIndex == lastPool }, "tick \(tick): a free slot owns pool texture \(lastPool), on screen")
+            }
             switch random(20) {
             case 0: index = random(n); next = index  // a seek, with the request the tick makes
             case 1: direction = -direction; next = index  // a turn
@@ -101,6 +108,7 @@ import Testing
             let isSlot = ring.slots.contains { $0 === frame }
             #expect(inRing || !isSlot, "tick \(tick): returned slot \(frame.poolIndex) (frame \(frame.frameIndex)) is free for the decode thread")
             if isSlot && !inRing { return }
+            lastPool = frame.poolIndex
         }
     }
 
