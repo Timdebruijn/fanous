@@ -96,20 +96,32 @@ public final class IngestQueue: @unchecked Sendable {
     private let state = Mutex(State())
     private let wake = DispatchSemaphore(value: 0)
     private let exited = DispatchSemaphore(value: 0)
+    /// B158: the job list is the one saved: the file was read and decoded, or there was none. False after a read error or
+    /// an undecodable file (the queue then starts empty), so nothing may conclude from the list that a file is no job's.
+    public let loadedCleanly: Bool
 
     /// Loads the queue persisted at `persistenceURL` (if any); every later change is saved there.
     public init(persistenceURL: URL, logger: Logger = Logger(label: "fanous.ingest")) {
         url = persistenceURL
         self.logger = logger
         var jobs: [IngestJob] = []
-        if let data = try? Data(contentsOf: persistenceURL) {
+        var clean = true
+        do {
+            let data = try Data(contentsOf: persistenceURL)
             do {
                 jobs = try Self.decoder.decode([IngestJob].self, from: data)
             } catch {
+                clean = false
                 logger.error("ingest queue file unreadable, starting empty", metadata: ["file": "\(persistenceURL.path)", "error": "\(error)"])
                 try? FileManager.default.moveItem(at: persistenceURL, to: persistenceURL.appendingPathExtension("corrupt"))
             }
+        } catch CocoaError.fileReadNoSuchFile {
+            // no queue saved yet: clean and empty
+        } catch {
+            clean = false
+            logger.error("ingest queue file cannot be read, starting empty", metadata: ["file": "\(persistenceURL.path)", "error": "\(error)"])
         }
+        loadedCleanly = clean
         var changed = false
         for index in jobs.indices {
             if case .running = jobs[index].state {

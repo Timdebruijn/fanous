@@ -101,16 +101,51 @@ import Testing
     }
 
     /// B158: at start, an upload the process exited during (its partial file, claimed and half written, with no job) is
-    /// removed; an upload whose job is queued keeps its copy. Before, the partial file stayed in `_incoming` for ever
-    /// (measured on a test instance: 2 MiB of a 4 MiB upload, then SIGTERM, still there after the next start).
+    /// taken away; an upload whose job is queued keeps its copy, and a hidden name (`.DS_Store`) is left alone. Before,
+    /// the partial file stayed in `_incoming` for ever (measured on a test instance: 2 MiB of a 4 MiB upload, then
+    /// SIGTERM, still there after the next start). The remover is the test's: the real one moves files to the Trash.
     @Test func uploadsNoJobHoldsAreRemovedAtStart() throws {
         let (api, library) = try Self.api()
+        api.discard = { try FileManager.default.removeItem(at: $0) }
         #expect(api.handle(try Self.put("/api/upload/1/queued.mov", body: [1, 2, 3]), uploadedFile: nil).status == 202)
         let partial = try #require(api.uploadTarget(for: try Self.put("/api/upload/1/partial.mov")))
         try Data(count: 1000).write(to: partial)
+        let hidden = library.incomingDirectory.appending(path: ".DS_Store")
+        try Data([1]).write(to: hidden)
         api.removeUnheldUploads()
         #expect(!FileManager.default.fileExists(atPath: partial.path), "the partial upload stayed")
         #expect(FileManager.default.fileExists(atPath: library.incomingDirectory.appending(path: "queued.mov").path), "the queued job lost its copy")
+        #expect(FileManager.default.fileExists(atPath: hidden.path), "a hidden file was taken")
+    }
+
+    /// B158: a queue file that cannot be decoded, or cannot be read (here a folder in its place), leaves the queue empty
+    /// but not clean: the jobs it held are unknown, so nothing in `_incoming` is taken. A file the remover refuses (a
+    /// volume without a Trash) stays too.
+    @Test func noCleanupWithoutACleanQueueOrATrash() throws {
+        for broken in ["corrupt", "unreadable"] {
+            let root = try tempDir("ingest-unclean")
+            let queueFile = root.appending(path: "queue.json")
+            if broken == "corrupt" {
+                try Data("not json".utf8).write(to: queueFile)
+            } else {
+                try FileManager.default.createDirectory(at: queueFile, withIntermediateDirectories: true)
+            }
+            let library = LibraryIndex(root: root, cacheDirectory: root.appending(path: "cache"), logger: testLogger)
+            let queue = IngestQueue(persistenceURL: queueFile, logger: testLogger)
+            #expect(!queue.loadedCleanly, "\(broken)")
+            let api = IngestAPI(library: { library }, queue: queue, encoder: JSONEncoder(), logger: testLogger)
+            api.discard = { try FileManager.default.removeItem(at: $0) }
+            try FileManager.default.createDirectory(at: library.incomingDirectory, withIntermediateDirectories: true)
+            let upload = library.incomingDirectory.appending(path: "upload.mov")
+            try Data([1, 2, 3]).write(to: upload)
+            api.removeUnheldUploads()
+            #expect(FileManager.default.fileExists(atPath: upload.path), "\(broken): a file a lost job may have held was taken")
+        }
+        let (api, library) = try Self.api()
+        #expect(try #require(api.uploadTarget(for: try Self.put("/api/upload/1/left.mov"))).lastPathComponent == "left.mov")
+        api.discard = { _ in throw CocoaError(.featureUnsupported) }
+        api.removeUnheldUploads()
+        #expect(FileManager.default.fileExists(atPath: library.incomingDirectory.appending(path: "left.mov").path), "a file the Trash refused was lost")
     }
 
     /// Two parallel uploads with the same name: each gets its own file the moment it asks, so B's refusal (a hold → 409)

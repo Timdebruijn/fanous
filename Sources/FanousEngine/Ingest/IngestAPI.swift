@@ -46,20 +46,36 @@ public final class IngestAPI: @unchecked Sendable {
         return try? IngestQueue.claimURL(for: name, in: library.incomingDirectory)
     }
 
-    /// B158: removes every file in `_incoming` that no listed ingest job holds as its source: an upload the process
-    /// exited during (a stop, a crash, a power cut; the connection's own cleanup never ran), one that finished just
-    /// before its job was queued, a cancelled job's copy after the job left the list. Call before the server listens, so
-    /// no upload is being written; a listed job (queued, failed, cancelled) keeps its copy.
+    /// Whether a listed job holds `file` as its source; paths compared with symlinks resolved (/tmp and /private/tmp are one).
+    static func held(_ file: URL, by jobs: [IngestJob]) -> Bool {
+        let path = file.resolvingSymlinksInPath().path
+        return jobs.contains { $0.source.resolvingSymlinksInPath().path == path }
+    }
+
+    /// How `removeUnheldUploads` takes a file away: to the Trash, so a file that was not the engine's can be put back.
+    /// A test replaces it, so it never touches the real Trash.
+    var discard: @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+
+    /// B158: moves to the Trash every regular file in `_incoming` (the engine's own folder) that no listed ingest job
+    /// holds as its source: in practice an upload the process exited during (a stop, a crash, a power cut; the
+    /// connection's own cleanup never ran), one that finished just before its job was queued, or a cancelled job's copy
+    /// after the job left the list. Call before the server listens, so no upload is being written. Does nothing when the
+    /// queue did not load cleanly (its list is not the saved one), and skips hidden names (`.DS_Store`). A file the Trash
+    /// refuses (a volume without one) stays, with a warning.
     public func removeUnheldUploads() {
-        let held = Set(queue.jobs.map { $0.source.resolvingSymlinksInPath().path })  // /tmp and /private/tmp are one
-        let files = (try? FileManager.default.contentsOfDirectory(at: library.incomingDirectory, includingPropertiesForKeys: [.isRegularFileKey])) ?? []
-        // regular files only: an upload is one, a folder there is not the engine's
-        for file in files where !held.contains(file.resolvingSymlinksInPath().path) && (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
+        let directory = library.incomingDirectory
+        guard queue.loadedCleanly else {
+            return logger.warning("_incoming not cleaned up: the ingest queue did not load cleanly", metadata: ["directory": "\(directory.path)"])
+        }
+        let jobs = queue.jobs
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey])) ?? []
+        for file in files where !file.lastPathComponent.hasPrefix(".") && !Self.held(file, by: jobs) {
+            guard (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { continue }  // a folder there is not an upload
             do {
-                try FileManager.default.removeItem(at: file)
-                logger.notice("removed an upload no ingest job holds", metadata: ["file": "\(file.lastPathComponent)"])
+                try discard(file)
+                logger.notice("moved a file in _incoming that no ingest job held to the Trash", metadata: ["file": "\(file.lastPathComponent)"])
             } catch {
-                logger.warning("cannot remove an upload no ingest job holds", metadata: ["file": "\(file.lastPathComponent)", "error": "\(error)"])
+                logger.warning("kept a file in _incoming that no ingest job held: it cannot go to the Trash", metadata: ["file": "\(file.lastPathComponent)", "error": "\(error)"])
             }
         }
     }
