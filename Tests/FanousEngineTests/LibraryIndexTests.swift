@@ -193,6 +193,7 @@ struct LibraryIndexTests {
         try Self.touch(file)
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -120)], ofItemAtPath: file.path)
         let index = LibraryIndex(root: root, cacheDirectory: try tempDir("fanous-library-cache"), logger: testLogger)
+        index.settleTime = 0.3  // the last step waits it out
         final class Changes: Sendable { let count = Atomic<Int>(0) }
         let changes = Changes()
         index.onChange = { changes.count.wrappingAdd(1, ordering: .relaxed) }
@@ -215,23 +216,25 @@ struct LibraryIndexTests {
         try await Task.sleep(for: Self.pause)
         index.rescan()
         #expect(index.snapshot.scannedAt == waiting, "a new date since the last scan: still being written")
-        try await Task.sleep(for: Self.pause)
+        try await Task.sleep(for: max(Self.pause, .milliseconds(350)))  // the settle time since that scan
         index.rescan()
         #expect(index.snapshot.scannedAt > waiting && changes.count.load(ordering: .relaxed) == 3, "settled: a change")
     }
-    /// Between the steps of `aRescanOfTheSameFilesKeepsScannedAt`; 2.5 s here (past the 2 s date window) must not change its result.
+    /// Between the steps of `aRescanOfTheSameFilesKeepsScannedAt`; 2.5 s here (past its 0.3 s settle time and the 2 s
+    /// default) must not change its result.
     static let pause: Duration = .milliseconds(20)
 
     /// B430: a file whose date lies in the past but whose size grew since the last scan (a server clock that is off, a date
     /// set only at close, a 2 s date resolution) is still being written: not queued for a probe until a scan finds it as the
     /// one before. No probe thread: the queue is read right after each scan.
-    @Test func aFileThatGrewSinceTheLastScanWaitsWhateverItsDate() throws {
+    @Test func aFileThatGrewSinceTheLastScanWaitsWhateverItsDate() async throws {
         let root = try tempDir("fanous-library")
         let file = root.appending(path: "001_Show/001_a.mov")
         let date = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 - 60).rounded())
         try Self.touch(file)
         try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
         let index = LibraryIndex(root: root, cacheDirectory: try tempDir("fanous-library-cache"), logger: testLogger)
+        index.settleTime = 0.3
         index.rescan()
         #expect(index.pendingProbeCount == 1, "a new file with an old date is queued at once")
         try Self.touch(file, bytes: 32)
@@ -239,8 +242,33 @@ struct LibraryIndexTests {
         index.rescan()
         #expect(index.pendingProbeCount == 0, "queued although it grew since the last scan")
         #expect(index.snapshot.folders.first?.items.first?.status == .probing)
+        try await Task.sleep(for: .milliseconds(350))
         index.rescan()
         #expect(index.pendingProbeCount == 1, "not queued once settled")
+    }
+
+    /// B430: a waiting file settles only at a scan `settleTime` after the listing it is compared with: two scans back to back
+    /// (a settle rescan and an event's, a Rescan) both see the same size and date between two writes of a copy, which
+    /// settled it in the middle of the copy. A change moves the listing it is compared with. No probe thread, no clock: the
+    /// queue is read right after each scan.
+    @Test func aWaitingFileDoesNotSettleAtAScanTooSoon() throws {
+        let root = try tempDir("fanous-library")
+        let file = root.appending(path: "001_Show/001_a.mov")
+        let date = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 - 60).rounded())
+        try Self.touch(file)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        let index = LibraryIndex(root: root, cacheDirectory: try tempDir("fanous-library-cache"), logger: testLogger)
+        index.settleTime = 30  // never reached here
+        index.rescan()
+        try Self.touch(file, bytes: 32)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        index.rescan()
+        #expect(index.pendingProbeCount == 0, "queued although it grew")
+        index.rescan()
+        #expect(index.pendingProbeCount == 0, "settled at a scan right after the one that saw it grow")
+        index.rescan()
+        #expect(index.pendingProbeCount == 0)
+        #expect(index.snapshot.folders.first?.items.first?.status == .probing)
     }
 
     /// B430: a queued probe whose file a later scan listed under another key (being written again) reads nothing.
@@ -289,6 +317,9 @@ struct LibraryIndexTests {
         index.start()
         defer { index.stop() }
         #expect(await waitUntil(every: .milliseconds(20)) { index.resolve(MediaKey(folder: 1, file: 1)) != nil }, "an old file is probed at once")
+        // its cache write comes at the drain, after it resolves: on the hosted VM it came after the baseline below once and
+        // counted as a write during the copy (0 probes of the copy, run 46727491887)
+        if !inShow { #expect(await waitUntil(every: .milliseconds(20)) { index.cacheWrites.load(ordering: .relaxed) == 1 }) }
         let (scans, probes, changed) = (index.rescans.load(ordering: .relaxed), index.probes.load(ordering: .relaxed), changes.count.load(ordering: .relaxed))
         let writes = index.cacheWrites.load(ordering: .relaxed)
         let copy = root.appending(path: "001_Show/002_copy.mov")
