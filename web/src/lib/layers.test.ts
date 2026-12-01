@@ -98,6 +98,12 @@ describe('mediaLine and layerState', () => {
     expect(layerState(layer())).toMatchObject({ dot: 'green', chip: 'OK' });
     expect(layerState(layer({ kind: 'live' })).chip).toBe('Live');
   });
+  it('shows a warning on a movie that plays without sound (B471)', () => {
+    const silent = layer({ warning: 'plays without sound: audio sample rate 0.5 Hz outside 1 Hz–768 kHz' });
+    expect(mediaLine(silent)).toMatchObject({ detail: 'HEVC · 1080p25 · plays without sound: audio sample rate 0.5 Hz outside 1 Hz–768 kHz', tone: 'normal' });
+    expect(layerState(silent)).toMatchObject({ dot: 'yellow', chip: 'Warning', label: 'Plays without sound: audio sample rate 0.5 Hz outside 1 Hz–768 kHz' });
+    expect(layerState({ ...silent, error: 'decoder failed' }).chip).toBe('Decoder error');
+  });
 });
 
 describe('parameters', () => {

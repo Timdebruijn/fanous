@@ -333,6 +333,9 @@ public struct LayerMediaStatus: Sendable, Equatable {
     /// Non-square pixels (B147): `width` is the shown width; nil = 1, like the library's metadata (B146).
     public var pixelAspect: Double? = nil
     public var error: String? = nil
+    /// The layer plays, with less than the file holds (B471: a movie whose audio track the reader refuses plays without
+    /// sound); not a failure, so neither the error nor the readiness item "No decoder errors".
+    public var warning: String? = nil
     /// A capture layer's counters (frames, dropped, outOfBuffers, unusable), nil for other media.
     public var capture: CaptureInput.Counters? = nil
     public init() {}
@@ -449,7 +452,8 @@ public final class MediaLoader: @unchecked Sendable {
     /// A movie's or a still's file as an open thread hands it to the loader thread (B277): no decoder made yet.
     enum OpenedFile: @unchecked Sendable {
         case still(DecodedFrame)
-        case movie(MovieSource, audio: AudioTrackReader?)
+        /// `audio`: nil when the layer has no mixer channels; a failure plays the picture without sound (B471).
+        case movie(MovieSource, audio: Result<AudioTrackReader, Error>?)
     }
     /// Opens a library or scene file on an open thread of its own (B277), the audio track too when `audio`; tests stand
     /// in one that blocks.
@@ -517,7 +521,7 @@ public final class MediaLoader: @unchecked Sendable {
         openFile = { url, audio in
             if StillSource.extensions.contains(url.pathExtension.lowercased()) { return .still(try StillSource.load(url: url, device: device)) }
             let source = try blockingAwait(priority: .userInitiated) { try await MovieSource.open(url: url, device: device, poolSize: ringCapacity + 1) }  // one spare for the held frame (B386)
-            return .movie(source, audio: audio ? try blockingAwait(priority: .userInitiated) { try await AudioTrackReader.open(url: url) } : nil)
+            return .movie(source, audio: audio ? Result { try blockingAwait(priority: .userInitiated) { try await AudioTrackReader.open(url: url) } } : nil)
         }
     }
 
@@ -948,7 +952,12 @@ public final class MediaLoader: @unchecked Sendable {
                 status.width = playback.width
                 status.height = playback.height
                 return playback
-            case .movie(let movie, let audio): (source, reader) = (movie, audio)
+            case .movie(let movie, let audio):
+                (source, reader) = (movie, try? audio?.get())
+                if case .failure(let error) = audio {  // B471: the picture plays; the layer and the log say why it is silent
+                    logger.warning("audio track not played", metadata: ["layer": "\(layer + 1)", "media": "\(key)", "error": "\(error)"])
+                    status.warning = "plays without sound: \(error.clientText)"
+                }
             }
             // B389: a ProRes movie the library had not shown yet (a scene's file, one still being probed)
             if warmsDecoders, MovieSource.proResCodecs.contains(source.info.codec) { DecoderWarmUp.startOnce(logger: logger) }
