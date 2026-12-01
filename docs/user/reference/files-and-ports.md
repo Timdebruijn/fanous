@@ -19,7 +19,7 @@ next to the installed one.
 | Path | What |
 |---|---|
 | `~/Movies/Fanous Library/` | The media library: numbered folders with numbered files. Change it under System › Machine › Library |
-| `…/_incoming/` | Uploads on their way in; emptied when the ingest finishes. The folder belongs to the engine: keep nothing of your own there. At each start a file there that no ingest job holds is moved to the Trash (for example an upload the engine stopped or crashed during); hidden files stay, and nothing is moved when the ingest queue could not be read |
+| `…/_incoming/` | Uploads on their way in; emptied when the ingest finishes. The folder belongs to the engine: keep nothing of your own there. At each start, a file there that no ingest job holds is moved to the Trash, for example an upload the engine stopped or crashed during. On an external volume that is the volume's own Trash: Finder shows it as the Trash, it frees no space until it is emptied, and it is not there while the volume is unplugged. Hidden files stay. Nothing is moved while the ingest queue could not be read, nor while a set-aside queue (`ingest-queue.json.corrupt`) is still next to it: move that file away to let the cleanup run again |
 | `…/NNN_name/_originals/` | The files a transcode replaced |
 
 ### Application Support
