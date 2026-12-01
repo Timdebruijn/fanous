@@ -19,6 +19,7 @@ the log is under [Logs](#logs).
 | An import or transcode ends "failed" | [An ingest job fails](#an-ingest-job-fails) |
 | The picture is frozen | [The picture is frozen](#the-picture-is-frozen) |
 | A projector is black | [Outputs stay black although the layers play](#outputs-stay-black-although-the-layers-play) |
+| An output shows the desktop (wallpaper, icons, the Dock, the pointer) | [An output shows the desktop](#an-output-shows-the-desktop) |
 | Lines and a yellow cross on a projector | [Lines on the projector](#lines-and-a-yellow-cross-on-the-projector) |
 | The picture stutters, "dropped" above 0 | [Dropped frames](#dropped-frames) |
 | No sound | [No sound](#no-sound) |
@@ -296,6 +297,22 @@ damaged clip that loops does not fill the log.
   Privacy & Security › Screen & System Audio Recording, then Engine ›
   Restart Engine; macOS asks again about once a month, on the main
   display ([Live inputs](live-inputs.md#displays-2128)).
+
+## An output shows the desktop
+
+An output display shows the Mac's desktop while the engine has no window
+on it: from Engine › Restart Engine until the engine is back (a moment, longer
+when it takes time to save and stop), after a crash until macOS
+has started it again, and while the output is not bound to that display.
+
+1. Engine down: wait for it ([The engine died during the show](#the-engine-died-during-the-show)).
+   The desktop goes when the outputs are bound again.
+2. Output not bound: the Outputs screen ([Outputs stay black although the
+   layers play](#outputs-stay-black-although-the-layers-play)).
+3. Before the next show: the desktop items of the
+   [Show-day checklist](show-day-checklist.md#mac-settings-once-per-show-machine)
+   (black wallpaper, nothing on the desktop, menu bar and Dock hidden, the
+   pointer on the operator's display), so what shows meanwhile is black.
 
 ## Lines and a yellow cross on the projector
 
