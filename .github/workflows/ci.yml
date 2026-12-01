@@ -32,6 +32,19 @@ jobs:
       - run: scripts/core-purity.sh
       - run: scripts/check-generated.sh
 
+  tsan:
+    # B361: the thread sanitizer over the hosted suites written for races (B273's reference swaps, the triple buffer).
+    # Pushes to main only, so it never holds up a pull request on the one macOS runner and blocks no merge; a race
+    # report turns the job red (the sanitizer aborts the test process at exit and `scripts/test.sh` exits 1: checked with
+    # `Engine.mtc` unguarded, 2026-12-01). The sanitized build and the run took about 1.5 min plus a few seconds on an
+    # M1 Pro; the timeout keeps a hang off the runner
+    if: github.event_name == 'push'
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/test.sh --sanitize=thread --no-parallel --filter 'FanousEngineTests\.(ReferenceSwapTests|TripleBufferTests)/'
+
   web:
     runs-on: ubuntu-latest
     defaults:
