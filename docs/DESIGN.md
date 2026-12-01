@@ -1369,7 +1369,12 @@ Fanous Library/
   a name the scan does not list (a path component under the root starting
   with `.` or `_`: `_incoming` uploads, `_originals`, `.ingest-…` temp files)
   starts no rescan, and a rescan that finds what the last one found keeps
-  `scannedAt`, on which every client refetches `/api/library` (B329). Metadata (codec, size, fps, duration, alpha, audio channels,
+  `scannedAt`, on which every client refetches `/api/library` (B329). A file
+  modified less than 2 s before a scan (being copied in or written) is not
+  probed: it reads "probing", its growth is no change for `scannedAt`, and a
+  rescan 2 s later (one pending at a time, FSEvents' included) probes it once
+  its date holds still (B430). The probe queue's drain stamps `scannedAt`
+  once when it probed anything, so clients see the results. Metadata (codec, size, fps, duration, alpha, audio channels,
   colour primaries, file hash) and thumbnails are cached in
   `~/Library/Application Support/Fanous/cache/` keyed by path + mtime + size.
   The cache file is written whole and atomically after 200 probes or 2 s,

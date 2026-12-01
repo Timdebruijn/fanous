@@ -207,8 +207,8 @@ struct LibraryIndexTests {
     /// B430: a file copied into a numbered folder (one append every 100 ms, as a copy grows it; on one open file, or opened
     /// for each append, which gives FSEvents an event and a rescan each time) is not probed while
     /// it grows, and its growth bumps no `scannedAt` (every client refetches `/api/library` on one); it shows "probing"
-    /// meanwhile and is probed once, after it stopped growing; nothing is written to the cache while it grows. In show
-    /// mode too.
+    /// meanwhile and is probed once, after it stopped growing, with a new `scannedAt` for its result; nothing is written to
+    /// the cache while it grows. In show mode too.
     @Test(arguments: [(false, false), (false, true), (true, true)])
     func aGrowingFileIsProbedOnceItStopsGrowing(inShow: Bool, reopen: Bool) async throws {
         let root = try tempDir("fanous-library")
@@ -241,7 +241,9 @@ struct LibraryIndexTests {
         try handle.close()
         let during = (index.rescans.load(ordering: .relaxed) - scans, index.probes.load(ordering: .relaxed) - probes, changes.count.load(ordering: .relaxed) - changed)
         #expect(index.cacheWrites.load(ordering: .relaxed) == writes, "the cache was written while the file grew")
+        let stamp = index.snapshot.scannedAt
         #expect(await waitUntil(.seconds(10), every: .milliseconds(50)) { index.snapshot.folders.first?.items.first { $0.file == 2 }?.status == .unreadable }, "not probed after the copy")
+        #expect(await waitUntil(every: .milliseconds(20)) { index.snapshot.scannedAt > stamp }, "the probe's result was not announced")
         let after = (index.rescans.load(ordering: .relaxed) - scans, index.probes.load(ordering: .relaxed) - probes, changes.count.load(ordering: .relaxed) - changed)
         print("B430 measure: \(inShow ? "show mode, " : "")\(seconds) s copy\(reopen ? ", reopened per append" : ""): during: \(during.0) rescans, \(during.1) probes, \(during.2) change hooks; until probed: \(after.0) rescans, \(after.1) probes, \(after.2) change hooks; statuses seen \(Set(copying.map(\.rawValue)).sorted())")
         #expect(during.1 == 0, "probed while it grew")

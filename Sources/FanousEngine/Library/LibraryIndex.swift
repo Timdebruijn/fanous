@@ -191,6 +191,8 @@ public final class LibraryIndex: @unchecked Sendable {
         var decodeMarkers: Set<URL> = []
         /// B348: `stop()` has begun; a decode after it writes no marker (the loader runs on until the process exits).
         var stopped = false
+        /// B430: a probe landed since `scannedAt` was last stamped; the drain stamps it, so clients refetch the results once.
+        var probedSinceStamp = false
     }
 
     /// B220: the wording of the probe's reason texts. A cached entry that carries a reason is probed again once when the
@@ -497,6 +499,13 @@ public final class LibraryIndex: @unchecked Sendable {
                 // B267: nothing in work, so a marker kept from the last stop (its file changed or went) blames no one
                 try? FileManager.default.removeItem(at: markerFile)
                 prune()
+                // B430: the probes' results reach the clients that refetch on `scannedAt` (Layers, Outputs: a file that became
+                // playable), once per batch; a file probed seconds after its scan (it was still being written) too
+                state.withLock { s in
+                    guard s.probedSinceStamp else { return }
+                    s.probedSinceStamp = false
+                    s.snapshot.scannedAt = Date().timeIntervalSince1970
+                }
                 saveCacheIfDue(drained: true)
                 probeWake.wait()
                 continue
@@ -586,6 +595,7 @@ public final class LibraryIndex: @unchecked Sendable {
             } else {
                 s.deferred[Self.cacheKey(item)] = entry
             }
+            s.probedSinceStamp = true
             for f in s.snapshot.folders.indices {
                 // not onto a newer state of the file (B430: a scan found it changed while it was read)
                 for i in s.snapshot.folders[f].items.indices where s.snapshot.folders[f].items[i].path == item.path && Self.cacheKey(s.snapshot.folders[f].items[i]) == Self.cacheKey(item) {
