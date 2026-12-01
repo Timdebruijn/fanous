@@ -158,8 +158,35 @@ public final class LayerPlayback: @unchecked Sendable {
     var clock = LayerClock()
     /// The clock followed a sync master last tick (DESIGN.md §23.3).
     var following = false
-    /// Scrub, timecode and freeze: the direction the position last moved, the decoder's and the selection's (B373).
-    var motion = 1
+    /// Scrub, timecode, freeze and a slave whose master sends rate 0: the direction the position moves, the decoder's and
+    /// the selection's (B373); see `followMotion`. Otherwise the play direction.
+    private(set) var motion = 1
+    /// The furthest position reached in `motion`'s direction since it last turned.
+    private var motionTurn = 0.0
+    /// How far the position must come back from the furthest point it reached before `motion` turns (B373 review): ±1 frame
+    /// of noise on a slow move (a fader's jitter, a chase stepping back over a frame boundary) keeps the decoder going its
+    /// way, a scrub back one frame a tick turns it on its third tick. Measured on the stale-frame rig: at 2 frames that noise
+    /// still turned it again and again (20 stale ticks where main has 1).
+    static let motionTurnFrames = 2.5
+
+    /// The clock plays in `direction` (its own rate): `motion` starts from there when the position is moved from outside.
+    func moves(_ direction: Int) {
+        motion = direction
+        motionTurn = clock.position
+    }
+
+    /// `motion` after the clock moved from `before` to its position this tick. A move further than `reach` is a seek: the
+    /// direction stays and the next moves are measured from there.
+    func followMotion(from before: Double, reach: Double) -> Int {
+        let position = clock.position
+        if !(abs(position - before) <= reach) || (position - motionTurn) * Double(motion) >= 0 {
+            motionTurn = position
+        } else if abs(position - motionTurn) >= Self.motionTurnFrames {
+            motion = -motion
+            motionTurn = position
+        }
+        return motion
+    }
     var hold = InvisibilityHold()
     var currentShown = -1
     var previousShown = -1

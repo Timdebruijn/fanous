@@ -770,6 +770,7 @@ public final class Compositor: @unchecked Sendable {
         let last = playback.frameCount - 1
         let inFrame = Int((p.inPoint * Float(last)).rounded())
         let outFrame = Int((p.outPoint * Float(last)).rounded())
+        let before = playback.clock.position  // B373: where the position moves from this tick
         // a slave file follows its group's master and ignores its own play mode, speed, in/out, chase and retrigger;
         // only the current file: a dissolve's outgoing picture keeps its own clock
         var master: SyncTable.Entry?
@@ -799,7 +800,6 @@ public final class Compositor: @unchecked Sendable {
         }
         if master != nil { playback.clock.triggered = false }  // a slave never advances: its own clock moves at once
         playback.following = master != nil
-        let before = playback.clock.position
         if retrigger && master == nil { playback.clock.retrigger(mode: p.playMode, inFrame: inFrame, outFrame: outFrame, frameCount: playback.frameCount) }
         if master == nil, p.playMode == .timecode, let chased = chasePosition(playback, layer: slot / 2, inFrame: inFrame, outFrame: outFrame, at: ctx.target) {
             playback.clock.position = chased
@@ -810,23 +810,28 @@ public final class Compositor: @unchecked Sendable {
         if let master {
             speed = Double(abs(master.clock.rate / master.clock.fps)) * 100
             frameIndex = playback.clock.finished && p.playMode.endsBlack ? nil : playback.clock.frame(lo: 0, hi: last)
-            direction = playback.clock.direction < 0 ? -1 : 1
+            // B373: a master that sends rate 0 (scrub, timecode, freeze, a stopped clip) moves its position from outside, as
+            // a scrub does here: the direction is the one it moves in. Otherwise the master's own
+            if master.clock.rate == 0 {
+                direction = playback.followMotion(from: before, reach: Double(playback.ring?.capacity ?? 0))
+            } else {
+                direction = playback.clock.direction < 0 ? -1 : 1
+                playback.moves(direction)
+            }
         } else {
             speed = Double(p.speed * ctx.masterSpeed) * 100
             frameIndex = playback.clock.advance(
                 dt: ctx.dt, fps: playback.frameRate, speed: speed, mode: p.playMode, inFrame: inFrame, outFrame: outFrame, frameCount: playback.frameCount)
             if p.playMode == .scrub || p.playMode == .timecode || p.playMode == .freeze {
-                // B373: a position the console or the timecode moves plays in the direction it last moved. Always forward,
-                // a scrub or chase going back found every decoded frame ahead of it: the ring drained each tick and the
-                // layer held one picture until the motion stopped (on a short clip it could show one from the other end).
-                // A move further than the ring reaches is a seek, and a chase's wrap within in and out no move back: both
-                // keep the direction
-                let moved = playback.clock.position - before
+                // B373: a position the console or the timecode moves plays in the direction it moves. Always forward, a scrub
+                // or chase going back found every decoded frame ahead of it: the ring drained each tick and the layer held
+                // one picture until the motion stopped (on a short clip it could show one from the other end). A chase's
+                // wrap within in and out is a seek, not a move back
                 let reach = min(Double(playback.ring?.capacity ?? 0), p.playMode == .timecode ? Double(abs(outFrame - inFrame) + 1) / 2 : .infinity)
-                if moved != 0, abs(moved) <= reach { playback.motion = moved < 0 ? -1 : 1 }
-                direction = playback.motion
+                direction = playback.followMotion(from: before, reach: reach)
             } else {
                 direction = (p.playMode.isReverse ? -1 : 1) * (playback.clock.direction < 0 ? -1 : 1)
+                playback.moves(direction)  // a switch to scrub, chase or freeze starts in the direction play had
             }
         }
         if let channel = playback.audioChannel {

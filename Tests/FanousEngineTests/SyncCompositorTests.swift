@@ -288,6 +288,26 @@ struct SyncCompositorTests {
     }
 
     /// Freeze-all holds a locked slave like any other layer; the release relocks it.
+    // B373 review: a master that scrubs (rate 0, its position moved from outside) going back: the slave's decoder is asked for
+    // that direction once the position is 2.5 frames back, as a scrub of its own would be, and keeps it over a one-frame step
+    // forward. Before, the slave asked for the entry's direction, +1: every tick drained its ring and held one picture
+    @Test func aSlaveOfAScrubbingMasterFetchesInTheDirectionItMoves() async throws {
+        let rig = try await Rig([.slave(group: 1)])
+        let decoder = try #require(rig.layers[0].current?.decoder)
+        var directions: [Int] = []
+        for position in [15.0, 14, 13, 12, 11, 12, 11, 10] {
+            rig.inject(group: 1, position: position, rate: 0)
+            rig.tick()
+            directions.append(decoder.direction.load(ordering: .relaxed))
+        }
+        #expect(directions == [1, 1, 1, -1, -1, -1, -1, -1], "\(directions)")
+        for position in [11.0, 12, 13] {
+            rig.inject(group: 1, position: position, rate: 10)  // playing again at its own rate: the entry's direction
+            rig.tick()
+        }
+        #expect(decoder.direction.load(ordering: .relaxed) == 1)
+    }
+
     @Test func freezeAllHoldsASlave() async throws {
         let rig = try await Rig([.slave(group: 1)])
         rig.inject(group: 1, position: 6)

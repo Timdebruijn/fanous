@@ -235,7 +235,8 @@ struct StaleFrameTests {
     // B373: a scrub going back (In = Out moved down a frame per tick) played forward: every frame the decoder read lay
     // ahead of it, so the ring drained on each tick and the layer held one picture until the scrub stopped, and a clip
     // shorter than 2 × capacity + 2 frames could show a frame from its other end instead. The decoder now reads in the
-    // direction the position moves: one held tick where the scrub turns, then each frame on its tick
+    // direction the position moves, turned once the position is 2.5 frames back from the furthest point it reached: at most
+    // 4 held ticks where the scrub turns, then each frame on its tick
     @Test(arguments: [16, 100]) func aScrubGoingBackShowsEachFrame(frames: Int) async throws {
         let rig = try await Rig(mode: .scrub, frames: frames, inOut: (1, 1))
         rig.decoder.start(name: "test.decode")
@@ -250,8 +251,8 @@ struct StaleFrameTests {
             #expect(rig.clockFrame == f)
             if rig.playback.holdFrameIndex != f { held.append(f) }
         }
-        #expect(held.count <= 1, "frames not shown on their tick: \(held)")
-        // and forward again: one held tick at the turn
+        #expect(held.count <= 4, "frames not shown on their tick: \(held)")
+        // and forward again: the same at the turn
         held = []
         for f in 1..<frames {
             let point = Float(f) / Float(frames - 1)
@@ -259,7 +260,26 @@ struct StaleFrameTests {
             await rig.tick()
             if rig.playback.holdFrameIndex != f { held.append(f) }
         }
-        #expect(held.count <= 1, "frames not shown on their tick: \(held)")
+        #expect(held.count <= 4, "frames not shown on their tick: \(held)")
+    }
+
+    // B373 review: a scrub moving forward a third of a frame a tick with ±1 frame of noise (a fader's jitter, a chase stepping
+    // back over a frame boundary) must not turn the decoder on every step back: the motion turns only once the position is
+    // 2.5 frames back from the furthest point it reached. Turning on every move back held 28 ticks here where main holds 1
+    @Test func aNoisyScrubForwardKeepsTheDecoderGoingForward() async throws {
+        let rig = try await Rig(mode: .scrub, frames: 100, inOut: (0.1, 0.1))
+        rig.decoder.start(name: "test.decode")
+        rig.decoder.request(frame: 10, direction: 1)
+        defer { rig.decoder.stop() }
+        await rig.tick()
+        var noise: UInt64 = 373
+        for t in 1..<150 {
+            noise = noise &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            let f = min(99, max(0, 10 + t / 3 + Int(noise >> 62 % 3) - 1))
+            rig.setInOut(Float(f) / 99, Float(f) / 99, mode: .scrub)
+            await rig.tick()
+        }
+        #expect(rig.stale <= 4, "\(rig.stale) stale ticks")
     }
 
     final class Live: LiveTextureSource, @unchecked Sendable {
