@@ -4,6 +4,7 @@
 
 import FanousCore
 import Foundation
+import Logging
 import Metal
 import Synchronization
 
@@ -51,11 +52,17 @@ public final class PreviewHub: @unchecked Sendable {
     /// before the first tick.
     nonisolated(unsafe) public var thumbnails: ThumbnailStreamer?
 
-    public init(make: @escaping @Sendable (Int, Int) throws -> PreviewStreamer, shape: @escaping @Sendable (String) -> (width: Int, height: Int)?) throws {
+    private let logger: Logger
+
+    public init(
+        make: @escaping @Sendable (Int, Int) throws -> PreviewStreamer, shape: @escaping @Sendable (String) -> (width: Int, height: Int)?,
+        logger: Logger = Logger(label: "org.fanous.preview")
+    ) throws {
         let canvas = try Self.canvasStreamer(make, shape)
         canvasBox = Mutex(canvas)
         self.make = make
         self.shape = shape
+        self.logger = logger
         active = Mutex([canvas])
     }
 
@@ -178,6 +185,8 @@ public final class PreviewHub: @unchecked Sendable {
             guard walk(placing: orphans, stuck: &stuck) else { return }
             orphans = []
         }
+        let waiting = streamers.withLock { _ in fallbacks.count }
+        logger.warning("preview rebalance stopped after 16 passes; viewers stay on a fallback until the next release", metadata: ["waiting": "\(waiting)"])
     }
 
     /// One pass over the viewers waiting now; true when it moved one or held one back for an older one.

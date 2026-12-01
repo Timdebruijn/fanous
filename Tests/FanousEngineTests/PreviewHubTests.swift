@@ -718,7 +718,9 @@ import Testing
     }
 
     /// B253: an older waiting viewer whose own streamer cannot be made (a layer the project does not have, which
-    /// `configure` refuses) holds no younger one back: the younger takes the released encoder in the same rebalance.
+    /// `configure` refuses) holds no younger one back: the younger takes the released encoder in the same rebalance. A guard
+    /// test: it passes on the code before B253 by design (nothing held anyone back then) and fails without the fix's
+    /// `stuck` note (the younger would wait behind the older for good).
     @Test func anOlderViewerThatCannotMoveHoldsNoOneBack() throws {
         let r = try LimitRig(), rig = r.rig, hub = rig.hub
         let pending = Mutex<[@Sendable () -> Void]>([])
