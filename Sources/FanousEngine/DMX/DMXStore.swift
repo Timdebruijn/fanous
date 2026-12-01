@@ -45,9 +45,9 @@ public struct LiveSnapshot: Encodable, Sendable {
 
 /// Owns the universe table and one resolver per fixture that exists, patched or not (DESIGN.md §6.6). Everything
 /// runs on `queue` (the DMX queue of ADR-0002); `snapshot()` is the only
-/// cross-thread read and copies.
-/// ponytail: `resolve` allocates one array per fixture patched on the universe, per packet
-/// (`ChannelMap.rawValues`); preallocated buffers per fixture if that shows in a profile.
+/// cross-thread read and copies. A packet costs the queue no allocation once its universes are held and its sources
+/// known, HTP merges included; a new source, name or priority makes the universe's source text again, and so do two
+/// equal-priority senders in highest mode, which swap the winner every packet (B307).
 public final class DMXStore: @unchecked Sendable {
     public let queue = DispatchQueue(label: "org.fanous.dmx", qos: .userInteractive)
     private let logger: Logger
@@ -368,8 +368,10 @@ public final class DMXStore: @unchecked Sendable {
         guard let slots = table.slots(for: universe) else { return }
         var changed = false
         for entry in patch.entries where entry.universe == universe {
-            guard let raw = ChannelMap.rawValues(mode: entry.fixture.mode, slots: slots, address: entry.address) else { continue }
-            if resolvers[entry.fixture]?.updateDMX(raw, at: time) == true { changed = true }
+            // by index: `resolvers[fixture]?.updateDMX` allocated on every call (B307)
+            if let i = resolvers.index(forKey: entry.fixture), resolvers.values[i].updateDMX(slots: slots, address: entry.address, at: time) == true {
+                changed = true
+            }
         }
         // an identical refresh (most packets in a steady show) rebuilds nothing; the render side keeps the last snapshot
         if changed { publish(receivedAt: receivedAt, at: time) }

@@ -31,7 +31,7 @@ public final class ArtNetReceiver: @unchecked Sendable {
             listener.newConnectionHandler = { [weak self] connection in
                 guard let self else { return connection.cancel() }
                 connection.start(queue: store.queue)
-                receive(on: flows.adopt(connection))
+                receive(on: flows.adopt(connection), from: Self.host(of: connection.endpoint))
             }
             return listener
         } onState: { [logger, port, flows] state, listener in
@@ -55,12 +55,12 @@ public final class ArtNetReceiver: @unchecked Sendable {
         flows.stop()
     }
 
-    private func receive(on flow: UDPFlows.Flow) {
+    /// `source`: the flow's sender as text, made once per flow (B307: per packet before).
+    private func receive(on flow: UDPFlows.Flow, from source: String) {
         let connection = flow.connection
         connection.receiveMessage { [self] data, _, _, error in
             flows.touch(flow)
             if let data, let packet = try? ArtNet.parse(Array(data)) {
-                let source = Self.host(of: connection.endpoint)
                 switch packet {
                 case .dmx(let dmx): store.receive(artnet: dmx, from: source)
                 case .poll: reply(to: connection)
@@ -68,7 +68,7 @@ public final class ArtNetReceiver: @unchecked Sendable {
                 }
             }
             if error != nil { return flows.release(flow) }
-            receive(on: flow)
+            receive(on: flow, from: source)
         }
     }
 
@@ -114,6 +114,13 @@ public final class SACNReceiver: @unchecked Sendable {
     private var failed: [String: [Int]] = [:]
     /// Universe 1 joined only because no universe asks for sACN: not worth a readiness warning.
     private var placeholder = false
+    /// `read`'s buffers and each sender's address as text, reused from packet to packet (B307); DMX queue only. A flood
+    /// of new source addresses empties the table at `sendersKept`.
+    private var buffer = [UInt8](repeating: 0, count: 1500)
+    private var control = [UInt8](repeating: 0, count: 64)  // the receive time's control message (B311)
+    private var host = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+    private var senders: [in_addr_t: String] = [:]
+    static let sendersKept = 64
     private let monitor = NWPathMonitor()
     static let reassertInterval: TimeInterval = 5
     /// Seconds before bind attempt n (from 0), as `RecoveringListener.backoff`: 1, 2, 4, then every 5 s. Tests set it
@@ -287,16 +294,20 @@ public final class SACNReceiver: @unchecked Sendable {
     static let drainLimit = 256
 
     private func read() {
-        var buffer = [UInt8](repeating: 0, count: 1500)
-        var control = [UInt8](repeating: 0, count: 64)
-        var host = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
         var sender = sockaddr_in()
         for _ in 0..<Self.drainLimit {
             var stamp: UInt64 = 0
             let count = UDPSend.receive(fd, into: &buffer, control: &control, stamp: &stamp, sender: &sender)
             guard count > 0 else { return }  // EAGAIN: drained
             guard case .data(let packet)? = try? SACN.parse(Array(buffer[0..<count])) else { continue }
-            let from = inet_ntop(AF_INET, &sender.sin_addr, &host, socklen_t(host.count)) != nil ? String(decoding: host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) : ""
+            let from: String
+            if let known = senders[sender.sin_addr.s_addr] {
+                from = known
+            } else {
+                from = inet_ntop(AF_INET, &sender.sin_addr, &host, socklen_t(INET_ADDRSTRLEN)) != nil ? String(decoding: host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) : ""
+                if senders.count >= Self.sendersKept { senders.removeAll(keepingCapacity: true) }
+                senders[sender.sin_addr.s_addr] = from
+            }
             // the kernel's time, where dmxToPhoton starts (B311): the wait for the DMX queue counts
             store.receive(sacn: packet, from: from, receivedAt: stamp > 0 ? Double(stamp) / PacedThread.ticksPerSecond : nil)
         }
