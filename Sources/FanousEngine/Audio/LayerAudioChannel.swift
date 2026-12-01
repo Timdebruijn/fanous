@@ -21,6 +21,10 @@ public struct AudioStatistics: Sendable, Equatable {
     /// 100 ms is a pending resync (seek, retrigger) and is not recorded here; it counts as an underrun. The lag or
     /// lead a pull that lands on the clock removes (B393) is not recorded either: nothing of it was heard.
     public var maxDriftMillis: Double = 0
+    /// Pulls that landed on the clock because of a step nothing of which was heard: after an underrun, or after
+    /// `realign()` (an offset or device change, a step in the heard time the mixer saw). Starts and resumes land too
+    /// and are not counted. A count that grows while nothing changes is needless landings (B445 review).
+    public var landings: UInt64 = 0
 
     public init() {}
 }
@@ -58,11 +62,17 @@ public final class LayerAudioChannel: @unchecked Sendable {
     /// on it or the drift has changed sign (B394). Also how far past the ring's tail the clock may run before the
     /// producer reseeks (`needsReseek`).
     public static let driftToleranceFrames = 960
-    /// 2 ms: the most one pull consumes more or fewer frames than it plays.
-    public static let maxCorrectionFrames = 96
+    /// The most one pull of `frames` consumes more or fewer frames than it plays: 0.5 % of the callback, rounded up
+    /// (3 frames at 480 or 512, 6 at 1024), so a correction plays the ring at most about 0.6 % faster or slower, about
+    /// 10 cents (B445; the old 96 frames were up to 3 semitones up, 3.6 down). Rounded up so a speed within the 0.5 %
+    /// the compositor plays sound at (100 ± 0.5 %) is always followed. 20 ms take about 3.4 s at 512-frame callbacks,
+    /// 50 ms about 8.5 s.
+    /// ponytail: one whole frame per callback at least, so below 200-frame callbacks the rate is higher (0.78 % at
+    /// 128); a fractional step carried across callbacks if an output runs such small buffers.
+    public static func maxCorrectionFrames(perCallback frames: Int) -> Int { (frames + 199) / 200 }
     /// 100 ms: beyond this the audio is too far off to nudge back. The producer reseeks, and until it has the
     /// consumer stays silent (and counts an underrun) instead of correcting towards stale audio.
-    /// ponytail: a guess. Up to 100 ms off, the 2 ms-per-callback correction takes at most ~0.5 s at 480-frame callbacks (~1 s at 1024); tune from the drift statistics.
+    /// ponytail: a guess. Up to 100 ms off, the correction takes up to about 17 s (0.6 % of the time); tune from the drift statistics.
     public static let resyncThresholdFrames = 4800
 
     private static let rate = Double(sampleRate)
@@ -107,6 +117,7 @@ public final class LayerAudioChannel: @unchecked Sendable {
     private let underrunCount = Atomic<Int>(0)
     private let correctionCount = Atomic<Int>(0)
     private let peakDriftMicros = Atomic<Int>(0)
+    private let landingCount = Atomic<Int>(0)
     /// B393: counts the segments the producer started; the consumer's first pull of a segment lands on the clock exactly.
     private let segmentGeneration = Atomic<Int>(0)
     /// The segment that was current when the clock jumped (`jumpGeneration`): the consumer plays nothing of it, the
@@ -118,12 +129,15 @@ public final class LayerAudioChannel: @unchecked Sendable {
     private let busy = Atomic<Bool>(false)
     /// The producer that wrote the current segment, published with the segment's pair: not the owner's → not heard.
     private let segmentOwner = Atomic<Int>(0)
+    /// `realign()` was called: the consumer's next pull lands on the clock.
+    private let realignFlag = Atomic<Bool>(false)
 
     // Consumer thread only.
     private var appliedGeneration = 0
     private var alignedGeneration = 0  // the segment whose first pull landed on the clock (B393)
     private var alignNext = true  // the channel was inactive: the next pull lands on the clock (B393)
     private var wasHolding = false  // the last pull played a hold: when it ends on an active channel, land (B472 review)
+    private var resumed = true  // the next landing follows a start or a pause: not a step's, not counted in `landings`
     private var correcting = 0  // -1: playing faster (dropping frames, as a resample since B321), 1: slower (repeating), until the audio is on the clock or the drift changes sign, not only until inside the window (B394)
     private var previousGainL: Float = 0
     private var previousGainR: Float = 0
@@ -224,6 +238,10 @@ public final class LayerAudioChannel: @unchecked Sendable {
         return token
     }
 
+    /// The heard time moved by itself (an `audio.offsetMs` change, a rebuilt output device): nothing of the step is
+    /// heard, so the next pull lands on the clock (skips or waits) instead of correcting slowly towards it.
+    public func realign() { realignFlag.store(true, ordering: .relaxed) }
+
     private func jump() {
         staleSegment.store(segmentGeneration.load(ordering: .relaxed), ordering: .relaxed)
         jumpGeneration.wrappingAdd(1, ordering: .releasing)
@@ -257,6 +275,7 @@ public final class LayerAudioChannel: @unchecked Sendable {
         s.underruns = UInt64(underrunCount.load(ordering: .relaxed))
         s.corrections = UInt64(correctionCount.load(ordering: .relaxed))
         s.maxDriftMillis = Double(peakDriftMicros.load(ordering: .relaxed)) / 1000
+        s.landings = UInt64(landingCount.load(ordering: .relaxed))
         return s
     }
 
@@ -436,9 +455,11 @@ public final class LayerAudioChannel: @unchecked Sendable {
 
     /// Adds `frames` frames to `left` / `right`, scaled by volume and pan, and consumes them from the ring.
     /// Follows the layer clock (`wantedPTS`): beyond ±20 ms it starts consuming more frames than it plays (audio
-    /// behind) or fewer (audio ahead), at most 96 more or fewer per call, resampled over the whole callback so the
+    /// behind) or fewer (audio ahead), at most 0.5 % of the callback more or fewer, rounded up (`maxCorrectionFrames`), resampled over the whole callback so the
     /// waveform has no jump (B321), and keeps doing so until the audio is on the clock or the drift has changed sign,
-    /// not only until it is inside the window (B394); an underrun starts the same correction for the frames it missed.
+    /// not only until it is inside the window (B394). A step nothing of which is heard lands on the clock at the next
+    /// pull instead: after an underrun, and after `realign()` (an offset or device change, or a step in the heard time,
+    /// which the mixer detects).
     /// Beyond ±100 ms it stays silent until the producer has
     /// resynced. The first pull of a segment (a start, a retrigger, a seek), and the first after the channel was
     /// inactive (a resume), land on the clock: when the audio is behind it by up to 100 ms they drop straight to it,
@@ -462,6 +483,8 @@ public final class LayerAudioChannel: @unchecked Sendable {
         let stamp = holdStampNanos.load(ordering: .acquiring)
         let held = holdSegment.load(ordering: .relaxed)  // after the stamp (acquire): a new stamp comes with its segment
         var holding = host < stamp && !alignNext && segmentGeneration.load(ordering: .relaxed) == held && held == alignedGeneration
+        // a hold plays straight: a realign (an offset or device change, a step in the heard time) lands once it is over
+        if !holding, realignFlag.load(ordering: .relaxed), realignFlag.exchange(false, ordering: .relaxed) { alignNext = true }  // `realign()`
         let generation = flushGeneration.load(ordering: .acquiring)
         if generation != appliedGeneration, !holding {
             appliedGeneration = generation
@@ -470,7 +493,7 @@ public final class LayerAudioChannel: @unchecked Sendable {
         guard active || holding, frames > 0 else {
             previousGainL = 0
             previousGainR = 0
-            if !active { alignNext = true }
+            if !active { alignNext = true; resumed = true }  // a resume's landing is no step's
             return
         }
         pullCount.add(1, ordering: .relaxed)
@@ -490,7 +513,7 @@ public final class LayerAudioChannel: @unchecked Sendable {
         holding = holding && segment == holdSegment.load(ordering: .relaxed)  // an emptied ring may hold a new segment by now
         // a hold that ends on an active channel (a pause shorter than the hold, a resume) played on past the picture: land,
         // so the pause is heard as a gap of its own length at its time instead of the sound running ahead (B472 review)
-        if wasHolding && !holding { alignNext = true }
+        if wasHolding && !holding { alignNext = true; resumed = true }  // the end of a pause, not a step: not counted in `landings`
         wasHolding = holding
         let handedOver = segmentOwner.load(ordering: .relaxed) != owner.load(ordering: .relaxed)
         let stale = segment == staleSegment.load(ordering: .relaxed) || handedOver
@@ -519,22 +542,25 @@ public final class LayerAudioChannel: @unchecked Sendable {
                 }
                 drift = 0
                 if skip < available && lead < frames {  // landed; a ring that held less than the lag, or a lead of a whole callback, is tried again at the next pull
+                    if !resumed, generation == alignedGeneration { landingCount.add(1, ordering: .relaxed) }  // a new segment lands anyway
                     alignedGeneration = generation
                     alignNext = false
                     correcting = 0
+                    resumed = false
                 }
             }
             peakDriftMicros.max(abs(drift) * 1_000_000 / Self.sampleRate, ordering: .relaxed)
             if abs(drift) > Self.driftToleranceFrames { correcting = drift < 0 ? -1 : 1 }
             if correcting != 0 {
+                let step = Self.maxCorrectionFrames(perCallback: frames)
                 if (drift < 0) != (correcting < 0) {
                     correcting = 0  // the drift changed sign (a nudge overshot by the clock's jitter): done, no nudging back
                 } else if correcting < 0 {
-                    drops = min(Self.maxCorrectionFrames, -drift, available)
+                    drops = min(step, -drift, available)
                 } else {
-                    repeats = min(Self.maxCorrectionFrames, drift, frames - 1)
+                    repeats = min(step, drift, frames - 1)
                 }
-                if abs(drift) <= Self.maxCorrectionFrames { correcting = 0 }  // this pull puts the audio on the clock
+                if abs(drift) <= step { correcting = 0 }  // this pull puts the audio on the clock
             }
             if drops > 0 || repeats > 0 { correctionCount.add(1, ordering: .relaxed) }
         }
@@ -552,9 +578,9 @@ public final class LayerAudioChannel: @unchecked Sendable {
         if corrected {
             assert(lead == 0 && skip == 0)  // a landing sets the drift to 0, so no correction runs in the same pull
             // B321: the correction is spread over the callback, a resample instead of a cut. `consumed` ring frames (the
-            // drop: the callback plus up to 96, the repeat: the callback less up to 96) are read at a constant step by
+            // drop: the callback plus up to `step`, the repeat: the callback less up to `step`) are read at a constant step by
             // linear interpolation into `outputs` frames, the first on the frame after the last one heard, the last on
-            // the last one consumed, so the waveform runs on without a jump: up to 2 ms faster or slower for one callback.
+            // the last one consumed, so the waveform runs on without a jump: about 0.6 % faster or slower (B445).
             let outputs = drops > 0 ? min(frames, usable - drops) : min(frames, repeats + usable)
             consumed = outputs - repeats + drops
             let span = max(1, outputs - 1)
@@ -592,7 +618,7 @@ public final class LayerAudioChannel: @unchecked Sendable {
         head.store(h + skip + consumed, ordering: .releasing)
         if written < frames && !reachedEnd.load(ordering: .relaxed) && active {  // a hold that ran dry on a stopped channel is none
             underrunCount.add(1, ordering: .relaxed)
-            correcting = -1  // the frames that were not there are a lag now: nudged out, however short (B394)
+            alignNext = true  // the frames that were not there were never heard: land on the clock at the next pull (B394 nudged them out)
         }
     }
 

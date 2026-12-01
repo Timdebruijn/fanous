@@ -83,7 +83,7 @@ badge appears when a poll fails.
 | stale frames | How often a movie layer showed a frame other than the one its play position is on, in the last second (a layer that holds or lags behind, which texture misses do not see). About 1 per layer at a retrigger, a seek or a play mode switch is by design, so the tile turns yellow only when two polls in a row (2 s apart) both had stale frames: a layer that stays behind; a count every second on a plain loop is not by design: see [Troubleshooting](../troubleshooting.md#a-layer-shows-stale-frames) |
 | clients | Connected browsers and windows, and how many lag |
 | preview frames | in / out / skipped since the engine started, or "no encoder running" |
-| audio | underruns / corrections / max drift since the engine started, or "no mixer running"; yellow once an underrun happened, until the engine restarts |
+| audio | underruns / corrections / max drift since the engine started, or "no mixer running"; yellow once an underrun happened, until the engine restarts. Corrections counts the callbacks that played the sound slightly faster or slower to follow the picture: one drift of 20 ms is about 320 of them |
 | Graph | GPU p99 per poll over the last 60 polls (two minutes) against the dashed frame budget of Canvas 1 |
 
 ## Machine
