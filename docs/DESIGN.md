@@ -153,12 +153,14 @@ on every display link. Budgets are measured, not assumed (§13).
   control queue (a block it posts when the last one ran). The frame loop is
   watched from its first tick, and not while `OutputCoordinator` stops and
   starts drivers (`driversChanging`); after that the new drawable loop ticks
-  within one period plus `nextDrawable()`'s 1 s. A look more than two periods
-  after the last one starts every count afresh (the watchdog did not run
-  either: a debugger, SIGSTOP). A loop that stands still is logged at 2 s
-  and every 10 s after, and once when it moves again. Ending the engine
-  (a line written straight to stderr, then `abort()`, so launchd starts it
-  again and a crash report holds every thread's stack) is off unless
+  within one period plus `nextDrawable()`'s 1 s. Time the watchdog did not
+  observe (a look later than one period: a debugger, SIGSTOP, a starved
+  thread; it runs at `.userInteractive`) is moved out of every count, so a
+  pause is no stall and a late look keeps what was seen. A loop that stands
+  still is logged at 2 s and every 10 s after, and once when it moves again.
+  Ending the engine (a prepared line written with `write(2)` to stderr and
+  appended to `fanousd.log`, then `abort()`, so launchd starts it again and a
+  crash report holds every thread's stack) is off unless
   `settings.json` sets `watchdog.exitAfterSeconds` (5 s or more): ending the
   engine during a show is the owner's call. Armed from the end of `start()`
   until `stop()` begins.

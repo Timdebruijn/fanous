@@ -11,8 +11,8 @@ import Synchronization
 /// 2 s and every 10 s after, and once when the loop moves again; it ends the process (`abort()`, so launchd starts the
 /// engine again and a crash report holds every thread's stack) only after `exitAfter` seconds, which is off unless
 /// settings.json sets `watchdog.exitAfterSeconds`. A loop whose beat is nil is not watched at that look (the frame loop
-/// before its first tick and while its drivers change), and a look that comes more than two periods after the last one
-/// starts every count afresh: the watchdog cannot judge a span in which it did not run itself (a debugger, SIGSTOP).
+/// before its first tick and while its drivers change), and time the watchdog did not observe itself (a look later than
+/// one period: a debugger, SIGSTOP, a starved thread) does not count as stall time.
 final class Watchdog: @unchecked Sendable {
     static let firstWarning = 2.0
     static let warningEvery = 10.0
@@ -52,17 +52,21 @@ final class Watchdog: @unchecked Sendable {
     private let armed: () -> Bool
     private let logger: Logger
     private let period: Double
-    /// Per loop, the line written straight to stderr before the exit, made here: at the exit the log sink (a lock and a
-    /// blocking write) may be what is stuck, and nothing there may allocate.
+    /// Per loop, the line written straight to stderr and appended to the log file before the exit, made here: at the exit
+    /// the log sink (a lock and a blocking write) may be what is stuck, and nothing there may allocate.
     private let exitLines: [[UInt8]]
+    /// The log file's path as a C string, opened at the exit with `O_APPEND` (so after a rotation the line still lands in
+    /// the current file), nil without one.
+    private let logPath: [CChar]?
     private let exit: (String) -> Void
 
     /// `loops`: a name and a counter that moves while the loop runs (nil: not watched now). `armed` false (the engine
     /// stops) ends the thread. `period`: between looks (tests shorten it).
     init(
-        loops: [(name: String, beat: () -> UInt64?)], exitAfter: Double?, armed: @escaping () -> Bool, logger: Logger, period: Double = 0.5,
-        exit: @escaping (String) -> Void = { _ in abort() }
+        loops: [(name: String, beat: () -> UInt64?)], exitAfter: Double?, armed: @escaping () -> Bool, logger: Logger, logFile: URL? = nil,
+        period: Double = 0.5, exit: @escaping (String) -> Void = { _ in abort() }
     ) {
+        logPath = logFile.map { Array($0.path.utf8CString) }
         self.loops = loops
         watches = Array(repeating: Watch(), count: loops.count)
         self.exitAfter = exitAfter
@@ -76,8 +80,12 @@ final class Watchdog: @unchecked Sendable {
     /// One look at every loop at `now` (seconds of an uptime clock that stands still while the Mac sleeps). The
     /// watchdog's thread only; tests call it with their own clock.
     func poll(now: Double) {
-        if let lastPoll, now - lastPoll > 2 * period {
-            for i in watches.indices { watches[i].since = now }
+        // Time not observed (beyond one period since the last look) is moved out of every count rather than resetting it: a
+        // 60 s process pause is no stall, and a look 0.8 s late keeps a 20 s stall and its warning series. The cost: a
+        // stall that spans a pause is reported that much later.
+        if let lastPoll {
+            let unobserved = max(0, now - lastPoll - period)
+            for i in watches.indices { watches[i].since += unobserved }
         }
         lastPoll = now
         let armed = armed()
@@ -89,7 +97,16 @@ final class Watchdog: @unchecked Sendable {
                 logger.warning("watchdog: the \(name) has not moved for \(String(format: "%.1f", age)) s", metadata: ["exitAfter": "\(exitAfter.map { "\($0) s" } ?? "off")"])
             case .recovered(let age): logger.notice("watchdog: the \(name) moves again after \(String(format: "%.1f", age)) s")
             case .exit:
-                _ = exitLines[i].withUnsafeBufferPointer { write(2, $0.baseAddress, $0.count) }
+                exitLines[i].withUnsafeBufferPointer { line in
+                    _ = write(2, line.baseAddress, line.count)
+                    logPath?.withUnsafeBufferPointer { path in
+                        let fd = open(path.baseAddress!, O_WRONLY | O_APPEND)
+                        if fd >= 0 {
+                            _ = write(fd, line.baseAddress, line.count)
+                            close(fd)
+                        }
+                    }
+                }
                 exit(name)
             }
         }
@@ -103,6 +120,7 @@ final class Watchdog: @unchecked Sendable {
             }
         }
         thread.name = "org.fanous.watchdog"
+        thread.qualityOfService = .userInteractive  // a load that starves the compositor must not starve its watchdog
         thread.start()
     }
 

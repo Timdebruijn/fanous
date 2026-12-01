@@ -793,7 +793,10 @@ public final class Engine: @unchecked Sendable {
                     return ticks == 0 || compositor.driversChanging.load(ordering: .relaxed) > 0 ? nil : UInt64(truncatingIfNeeded: ticks)
                 }), at: 0)
         }
-        Watchdog(loops: loops, exitAfter: exitAfter, armed: { [weak self] in self?.commandsStopped.load(ordering: .relaxed) == false }, logger: logger).start()
+        Watchdog(
+            loops: loops, exitAfter: exitAfter, armed: { [weak self] in self?.commandsStopped.load(ordering: .relaxed) == false }, logger: logger,
+            logFile: AppPaths.logs.appending(path: "fanousd.log")
+        ).start()
         logger.info("watchdog", metadata: ["exitAfter": "\(exitAfter.map { "\($0) s" } ?? "off")"])
     }
 

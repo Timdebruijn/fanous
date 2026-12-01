@@ -71,7 +71,11 @@ frozen](../troubleshooting.md#the-picture-is-frozen)). The frame loop is
 watched from its first frame on, and not while outputs are rebound or the
 canvases change. It does nothing else unless `watchdog.exitAfterSeconds` is
 set (read at start; values under 5 are ignored with a warning in the log):
-then a loop stuck that long ends the engine, like a crash. It loses what a
+then a loop stuck that long ends the engine, like a crash. The log then
+ends with the warnings and the line `fanousd watchdog: the frame loop has
+not moved for 30 s: abort` (or `the control queue`, and your number; this
+line has no time stamp), and macOS keeps a crash report of `fanousd` in
+`~/Library/Logs/DiagnosticReports`. It loses what a
 crash loses: changes made in the last 2 seconds before the autosave,
 playback positions (clips start from their first frame, except layers that
 chase timecode) and the iPad logins; show mode comes back on. macOS starts

@@ -302,7 +302,10 @@ after … s` when it is over. Still stuck: at the Mac, Engine › **Restart
 Engine**, and keep the log. The engine can end itself after a stall of a
 length you choose, so macOS restarts it, at the cost of a crash:
 `watchdog.exitAfterSeconds` in [`settings.json`](reference/files-and-ports.md);
-it is off by default.
+it is off by default. After such an exit the log ends with the warnings and
+`fanousd watchdog: the frame loop has not moved for 30 s: abort` (your
+number), and a crash report of `fanousd` is in
+`~/Library/Logs/DiagnosticReports`.
 
 A movie whose frames do not decode holds the last good frame. A bad frame
 in the middle of a clip is skipped: the frame before it stays up a moment

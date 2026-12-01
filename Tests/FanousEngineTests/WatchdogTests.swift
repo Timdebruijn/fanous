@@ -10,6 +10,7 @@ import Testing
 @testable import FanousEngine
 
 /// B283: the watchdog on a counter the test moves or stalls, with the test's clock; no sleeps, no real loop.
+@Suite(.cleansTempFiles)
 struct WatchdogTests {
     typealias Verdict = Watchdog.Verdict
 
@@ -90,53 +91,81 @@ struct WatchdogTests {
 
     /// A rig of one stalled loop (`beat` stays at 7 unless the test sets it; nil = not watched) with a 5 s exit.
     final class Rig: @unchecked Sendable {
-        let beat = Mutex<UInt64?>(7)
-        let exits = Mutex<[String]>([])
+        final class State: Sendable {
+            let beat = Mutex<UInt64?>(7)
+            let exits = Mutex<[String]>([])
+        }
+        let state = State()
         let lines = HTTPSServerLogTests.Lines()
-        lazy var watchdog = Watchdog(
-            loops: [("frame loop", { self.beat.withLock { $0 } })], exitAfter: 5, armed: { true },
-            logger: Logger(label: "test") { [lines] _ in HTTPSServerLogTests.Capture(lines: lines) },
-            exit: { name in self.exits.withLock { $0.append(name) } })
+        let watchdog: Watchdog
         var said: [String] { lines.all.withLock { $0 } }
+
+        init(exitAfter: Double? = 5, logFile: URL? = nil) {
+            let (state, lines) = (self.state, self.lines)
+            watchdog = Watchdog(
+                loops: [("frame loop", { state.beat.withLock { $0 } })], exitAfter: exitAfter, armed: { true },
+                logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) }, logFile: logFile,
+                exit: { name in state.exits.withLock { $0.append(name) } })
+        }
     }
 
-    /// A debugger pause or SIGSTOP of the whole process: the watchdog did not run either, so the span counts for nothing.
+    /// A debugger pause or SIGSTOP of the whole process: the watchdog did not run either, so the span counts for nothing;
+    /// what it did observe before and after still adds up.
     @Test func aGapInTheWatchdogsOwnLooksIsNoStall() {
         let rig = Rig()
         rig.watchdog.poll(now: 10)
         rig.watchdog.poll(now: 10.5)
-        rig.watchdog.poll(now: 70.5)  // 60 s without a look
-        #expect(rig.said.isEmpty && rig.exits.withLock { $0 }.isEmpty, "\(rig.said)")
+        rig.watchdog.poll(now: 70.5)  // 60 s without a look: 0.5 s of it observed (one period)
         rig.watchdog.poll(now: 71)
-        rig.watchdog.poll(now: 71.5)
-        #expect(rig.said.isEmpty, "counted from the first look after the gap")
-        for t in stride(from: 72.0, through: 75.5, by: 0.5) { rig.watchdog.poll(now: t) }
-        #expect(rig.exits.withLock { $0 } == ["frame loop"], "a stall after the gap still counts: 5 s from 70.5")
+        #expect(rig.said.isEmpty && rig.state.exits.withLock { $0 }.isEmpty, "\(rig.said)")
+        for t in stride(from: 71.5, through: 74, by: 0.5) { rig.watchdog.poll(now: t) }
+        #expect(rig.said.count == 1 && rig.state.exits.withLock { $0 }.isEmpty, "2 s observed at 71.5: \(rig.said)")
+        rig.watchdog.poll(now: 74.5)
+        #expect(rig.state.exits.withLock { $0 } == ["frame loop"], "5 s observed at 74.5")
+    }
+
+    /// A starved watchdog thread whose look comes 0.8 s late keeps the stall it saw and its warning series.
+    @Test func aLateLookKeepsTheStall() {
+        let rig = Rig(exitAfter: nil)
+        for t in stride(from: 100.0, through: 120, by: 0.5) { rig.watchdog.poll(now: t) }
+        for t in stride(from: 121.3, through: 123, by: 0.5) { rig.watchdog.poll(now: t) }  // 0.8 s late, then on time
+        #expect(rig.said.map { $0.prefix(40) } == ["watchdog: the frame loop has not moved f", "watchdog: the frame loop has not moved f", "watchdog: the frame loop has not moved f"], "\(rig.said)")
+        #expect(rig.said.last?.hasPrefix("watchdog: the frame loop has not moved for 22.0 s") == true, "\(rig.said)")
+    }
+
+    /// The exit line goes to the log file too (stderr is not kept under launchd), appended without the log sink.
+    @Test func theExitLineIsAppendedToTheLogFile() throws {
+        let log = tempFile("watchdog", ext: "log")
+        try Data("earlier line\n".utf8).write(to: log)
+        let rig = Rig(logFile: log)
+        for t in stride(from: 10.0, through: 15, by: 0.5) { rig.watchdog.poll(now: t) }
+        #expect(rig.state.exits.withLock { $0 } == ["frame loop"])
+        #expect(try String(contentsOf: log, encoding: .utf8) == "earlier line\nfanousd watchdog: the frame loop has not moved for 5 s: abort\n")
     }
 
     /// The frame loop before its first tick, and while the coordinator stops and starts its drivers (nil), is not
     /// watched; after a change the new drawable loop's first tick may take one period plus `nextDrawable()`'s 1 s.
     @Test func noFirstTickAndADriverChangeAreNoStall() {
         let rig = Rig()
-        rig.beat.withLock { $0 = nil }  // no tick yet: start-up takes 30 s
+        rig.state.beat.withLock { $0 = nil }  // no tick yet: start-up takes 30 s
         for t in stride(from: 10.0, through: 40, by: 0.5) { rig.watchdog.poll(now: t) }
         var t = 40.5
         func run(_ seconds: Double, moving: Bool) {
             let end = t + seconds
             while t < end {
-                if moving { rig.beat.withLock { $0 = ($0 ?? 0) + 1 } }
+                if moving { rig.state.beat.withLock { $0 = ($0 ?? 0) + 1 } }
                 rig.watchdog.poll(now: t)
                 t += 0.5
             }
         }
-        rig.beat.withLock { $0 = 1 }
+        rig.state.beat.withLock { $0 = 1 }
         run(10, moving: true)
-        rig.beat.withLock { $0 = nil }  // a rebind with the master asleep: 8 s of driver changes
+        rig.state.beat.withLock { $0 = nil }  // a rebind with the master asleep: 8 s of driver changes
         run(8, moving: false)
-        rig.beat.withLock { $0 = 100 }  // the change ended; the new loop's first tick 1.5 s later
+        rig.state.beat.withLock { $0 = 100 }  // the change ended; the new loop's first tick 1.5 s later
         run(1.5, moving: false)
         run(10, moving: true)
-        #expect(rig.said.isEmpty && rig.exits.withLock { $0 }.isEmpty, "\(rig.said)")
+        #expect(rig.said.isEmpty && rig.state.exits.withLock { $0 }.isEmpty, "\(rig.said)")
     }
 
     /// The thread itself looks, with a short period, until it is disarmed.
