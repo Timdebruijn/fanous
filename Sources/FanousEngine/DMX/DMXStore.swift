@@ -214,8 +214,27 @@ public final class DMXStore: @unchecked Sendable {
         table.setFilters(named.compactMapValues { $0.subnets(in: list) })
     }
 
-    /// Cue, show and timecode commands from OSC go to the engine (Phase 7); set on the DMX queue's behalf by the engine.
+    /// Cue, show and timecode commands from OSC go to the engine (Phase 7). The engine sets it with `wire`; a test may
+    /// set it directly before the first datagram.
     nonisolated(unsafe) public var onCommand: (@Sendable (OSCCommand) -> Void)?
+    /// B326: commands that came before `wire` (the OSC listener is up about a second before the cue runner and the state
+    /// store), with their message and time, run in order by `wire`; at most `earlyLimit`, later ones are dropped and
+    /// logged. DMX queue only.
+    private var early: [(command: OSCCommand, message: OSCMessage?, at: TimeInterval)] = []
+    static let earlyLimit = 64
+
+    /// Hands cue, show and timecode commands to `handler` from now on, first those that came before it (any thread; it
+    /// is set on the DMX queue, which reads it).
+    public func wire(onCommand handler: @escaping @Sendable (OSCCommand) -> Void) {
+        queue.async { [self] in
+            onCommand = handler
+            for (command, message, at) in early {
+                if let message { log(message, at: at, sweeps: false) }
+                handler(command)
+            }
+            early = []
+        }
+    }
 
     /// `message`: the OSC message the command came from, logged for `live.osc.recent` when the command reaches a
     /// fixture or is handed to the engine (which may still refuse it, as before B176).
@@ -241,7 +260,13 @@ public final class DMXStore: @unchecked Sendable {
             }
         default:
             if onCommand != nil, let message { log(message, at: now, sweeps: false) }
-            if let onCommand { onCommand(command) } else { logger.info("OSC command not wired", metadata: ["command": "\(command)"]) }
+            if let onCommand {
+                onCommand(command)
+            } else if early.count < Self.earlyLimit {
+                early.append((command, message, now))
+            } else {
+                logger.info("OSC command not wired", metadata: ["command": "\(command)"])
+            }
             return
         }
         // a parameter is a fader: a sweep on one address holds one row; media select and retrigger are single presses

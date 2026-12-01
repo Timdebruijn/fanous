@@ -224,6 +224,29 @@ struct OSCReceiverTests {
             ])
     }
 
+    /// B326: the OSC listener is up about a second before the engine wires its command handler (the cue runner and the
+    /// state store come later in `Engine.start`). A GO in that window used to be dropped ("OSC command not wired") and
+    /// not listed; it is held and runs, in order and listed, when the handler is wired, before anything that comes
+    /// after. At most `earlyLimit` are held.
+    @Test func commandsBeforeTheHandlerRunInOrderOnceWired() async throws {
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        let early = [OSCMessage("/fanous/cue/goto", [.int32(3)]), OSCMessage("/fanous/cue/go"), OSCMessage("/fanous/show/lock", [.int32(1)])]
+        try feed(store, early)
+        #expect(store.recentOSC().isEmpty)
+        let seen = Mutex<[OSCCommand]>([])
+        store.wire { command in seen.withLock { $0.append(command) } }
+        try feed(store, [OSCMessage("/fanous/cue/goto", [.int32(4)])])
+        #expect(seen.withLock { $0 } == [.cueGoto(3), .cueGo, .showLock(true), .cueGoto(4)])
+        #expect(store.recentOSC().map(\.text) == ["/fanous/cue/goto 3", "/fanous/cue/go", "/fanous/show/lock 1", "/fanous/cue/goto 4"])
+
+        let flood = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        try feed(flood, (1...(DMXStore.earlyLimit + 6)).map { OSCMessage("/fanous/cue/goto", [.int32(Int32($0))]) })
+        let flooded = Mutex<[OSCCommand]>([])
+        flood.wire { command in flooded.withLock { $0.append(command) } }
+        flood.queue.sync {}
+        #expect(flooded.withLock { $0 } == (1...DMXStore.earlyLimit).map { .cueGoto(Double($0)) })
+    }
+
     /// B176: the ring keeps the newest 50 rows, oldest first, after it has wrapped; times are Unix seconds of now.
     @Test func recentKeepsTheNewestFiftyInOrder() throws {
         let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)

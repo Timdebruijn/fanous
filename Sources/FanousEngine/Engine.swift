@@ -512,10 +512,9 @@ public final class Engine: @unchecked Sendable {
         logger.info("engine start", metadata: ["step": "state server"])
         self.midi = midi
         // OSC: cue, show and timecode commands (DESIGN.md §15.3); the parameter ones stay on the DMX queue
-        dmx.onCommand = { [weak self] command in
-            guard let self, let store = self.store else { return }
-            self.handOver(command, to: store)
-        }
+        // commands that came since the OSC listener started run now, in order (B326); `store` is this one, not
+        // `self.store`, which is set later
+        dmx.wire { [weak self] in self?.handOver($0, to: store) }
         showMode.onChange = { [weak self] on in
             guard let self else { return }
             self.ingest?.paused = on  // DESIGN.md §14: ingest paused in show mode
