@@ -36,9 +36,7 @@ has a master; a master in Freeze, Scrub or Timecode keeps sending with a
 clock that stands still, so its slaves hold or step with it. A master in
 a once mode sends rate 0 when it reaches its end frame, and in Bounce at
 each turn, so its slaves do not run past that frame; at a loop's wrap with in and
-out points a slave can show the frame past the seam for one tick. A slave
-file shorter than its master's holds its last frame, silent, until the
-master's clock comes back inside it. The Sync
+out points a slave can show the frame past the seam for one tick. The Sync
 channel is a layer parameter like any other, so Who controls applies, and
 its home value is 0: every cue and palette on the console must hold it.
 
@@ -129,7 +127,9 @@ Layer 1 is a Sync master (green M1), Layer 2 a Sync slave locked to it
 badge, or open the layer's panel, for the state in words: a slave reads
 "locked to Layer 1 on 415FF791, −0.2 ms", with the master's layer, its Mac
 (the name for a master on the same Mac, the first 8 characters of its
-machine id otherwise) and the correction of the last frame.
+machine id otherwise) and the correction of the last frame. A slave whose
+file is shorter than its master's holds its last frame, silent, at 0 ms
+until the master's clock comes back inside the file.
 
 | Badge | Sync master | Sync slave |
 |---|---|---|
