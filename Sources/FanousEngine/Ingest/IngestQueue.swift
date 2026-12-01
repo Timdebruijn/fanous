@@ -97,31 +97,45 @@ public final class IngestQueue: @unchecked Sendable {
     private let wake = DispatchSemaphore(value: 0)
     private let exited = DispatchSemaphore(value: 0)
     /// B158: the job list is the one saved: the file was read and decoded, or there was none, and no earlier queue was set
-    /// aside as `<file>.corrupt`. False after a read error or an undecodable file (the queue then starts empty), and at
-    /// every start after that until someone moves the `.corrupt` file away, so nothing may conclude from the list that a
-    /// file is no job's.
+    /// aside as `<file>.corrupt…`. False after a read error or an undecodable file (the queue then starts empty), and at
+    /// every start after that until someone moves every `.corrupt…` file away, so nothing may conclude from the list that
+    /// a file is no job's.
     public let loadedCleanly: Bool
-    /// A queue file that could not be read or decoded and could not be set aside either: never saved over (B158).
+    /// A queue file that could not be read or decoded and could not be renamed aside: never saved over (B158).
     private let savesBlocked: Bool
+
+    /// The queue files set aside next to `file` (`<name>.corrupt`, `<name>.corrupt-<time>`, …).
+    static func setAsideFiles(next file: URL) -> [URL] {
+        let prefix = file.lastPathComponent + ".corrupt"
+        let siblings = (try? FileManager.default.contentsOfDirectory(at: file.deletingLastPathComponent(), includingPropertiesForKeys: nil)) ?? []
+        return siblings.filter { $0.lastPathComponent.hasPrefix(prefix) }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
 
     /// Loads the queue persisted at `persistenceURL` (if any); every later change is saved there.
     public init(persistenceURL: URL, logger: Logger = Logger(label: "fanous.ingest")) {
         url = persistenceURL
         self.logger = logger
         var jobs: [IngestJob] = []
-        let corrupt = persistenceURL.appendingPathExtension("corrupt")
-        var clean = !FileManager.default.fileExists(atPath: corrupt.path)
+        let files = FileManager.default
+        var clean = Self.setAsideFiles(next: persistenceURL).isEmpty
         var blocked = false
-        // the jobs of a file that cannot be read or decoded are unknown: it goes aside (kept, and the next starts stay
-        // unclean while it is there), and where that fails it is never saved over
+        // the jobs of a file that cannot be read or decoded are unknown: it goes aside under a name of its own (kept, and
+        // the next starts stay unclean while any is there), and only where that rename fails is it never saved over
         let setAside = { (problem: String, error: Error) in
             clean = false
             logger.error("ingest queue file \(problem), starting empty", metadata: ["file": "\(persistenceURL.path)", "error": "\(error)"])
+            let stamp = ISO8601DateFormatter.string(from: Date(), timeZone: .gmt, formatOptions: [.withYear, .withMonth, .withDay, .withTime, .withTimeZone])
+            var aside = persistenceURL.appendingPathExtension("corrupt-\(stamp)")
+            var counter = 1
+            while files.fileExists(atPath: aside.path) {
+                counter += 1
+                aside = persistenceURL.appendingPathExtension("corrupt-\(stamp)-\(counter)")
+            }
             do {
-                try FileManager.default.moveItem(at: persistenceURL, to: corrupt)
+                try files.moveItem(at: persistenceURL, to: aside)
             } catch let moveError {
                 blocked = true
-                logger.error("ingest queue file cannot be set aside: the queue is not saved until the engine restarts", metadata: ["file": "\(persistenceURL.path)", "error": "\(moveError)"])
+                logger.error("ingest queue file cannot be set aside: the queue is not saved until its file can be read or set aside", metadata: ["file": "\(persistenceURL.path)", "error": "\(moveError)"])
             }
         }
         do {
@@ -132,8 +146,8 @@ public final class IngestQueue: @unchecked Sendable {
         } catch let readError {
             setAside("cannot be read", readError)
         }
-        if clean == false, FileManager.default.fileExists(atPath: corrupt.path) {
-            logger.warning("an ingest queue was set aside: move it away once its jobs are dealt with", metadata: ["file": "\(corrupt.path)"])
+        for aside in Self.setAsideFiles(next: persistenceURL) {
+            logger.warning("an ingest queue was set aside: its jobs are not restored; move it away to let the engine clean up _incoming again", metadata: ["file": "\(aside.path)"])
         }
         loadedCleanly = clean
         savesBlocked = blocked

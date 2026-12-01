@@ -61,8 +61,7 @@ public final class IngestAPI: @unchecked Sendable {
     /// connection's own cleanup never ran), one that finished just before its job was queued, or a cancelled job's copy
     /// after the job left the list. Call before the server listens, so no upload is being written. Does nothing when the
     /// queue did not load cleanly (its list is not the saved one, or a set-aside queue is still there), and skips hidden
-    /// names (`.DS_Store`). A file the Trash
-    /// refuses (a volume without one) stays, with a warning.
+    /// names (`.DS_Store`). A file the Trash refuses (a volume without one) stays, with a warning.
     public func removeUnheldUploads() {
         let directory = library.incomingDirectory
         guard queue.loadedCleanly else {

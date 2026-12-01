@@ -120,9 +120,10 @@ import Testing
 
     /// B158: a queue file that cannot be decoded, or cannot be read (mode 000, in the test's own folder), leaves the queue empty
     /// but not clean: the jobs it held are unknown, so nothing in `_incoming` is taken, at that start and at the next
-    /// (the file went aside as `.corrupt`; before, the next start found no queue file and took every lost job's copy).
-    /// One that cannot be set aside either (a `.corrupt` already there) is never saved over: a job queued meanwhile does
-    /// not replace it. A file the remover refuses (a volume without a Trash) stays too.
+    /// (the file went aside as `.corrupt-<time>`; before, the next start found no queue file and took every lost job's
+    /// copy). With an older set-aside queue already there, the new bad file goes aside too, under its own name: both are
+    /// kept, a job queued meanwhile is saved and back at the next start, and the cleanup stays off. A file the remover
+    /// refuses (a volume without a Trash) stays too.
     @Test func noCleanupWithoutACleanQueueOrATrash() throws {
         for broken in ["corrupt", "unreadable", "unreadable, set aside before"] {
             let root = try tempDir("ingest-unclean")
@@ -130,7 +131,7 @@ import Testing
             try Data(broken == "corrupt" ? "not json".utf8 : "[]".utf8).write(to: queueFile)
             if broken != "corrupt" { try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: queueFile.path) }
             defer {  // readable again, wherever it went, so the temp folder can be cleaned
-                for file in [queueFile, queueFile.appendingPathExtension("corrupt")] {
+                for file in [queueFile] + IngestQueue.setAsideFiles(next: queueFile) {
                     try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
                 }
             }
@@ -139,8 +140,10 @@ import Testing
             try FileManager.default.createDirectory(at: library.incomingDirectory, withIntermediateDirectories: true)
             let upload = library.incomingDirectory.appending(path: "upload.mov")
             try Data([1, 2, 3]).write(to: upload)
+            var restored = 0
             for start in 1...2 {
                 let queue = IngestQueue(persistenceURL: queueFile, logger: testLogger)
+                restored = queue.jobs.count
                 #expect(!queue.loadedCleanly, "\(broken), start \(start)")
                 let api = IngestAPI(library: { library }, queue: queue, encoder: JSONEncoder(), logger: testLogger)
                 api.discard = { try FileManager.default.removeItem(at: $0) }
@@ -148,10 +151,8 @@ import Testing
                 #expect(FileManager.default.fileExists(atPath: upload.path), "\(broken), start \(start): a file a lost job may have held was taken")
                 if start == 1 { queue.enqueue(IngestJob(source: root.appending(path: "other.mov"), destination: root.appending(path: "001_other.mov"), kind: .still)) }
             }
-            if broken == "unreadable, set aside before" {
-                let mode = (try? FileManager.default.attributesOfItem(atPath: queueFile.path))?[.posixPermissions] as? Int
-                #expect(mode == 0, "the unreadable queue file was saved over")
-            }
+            #expect(restored == 1, "\(broken): the job queued at the first start was not saved")
+            #expect(IngestQueue.setAsideFiles(next: queueFile).count == (broken == "unreadable, set aside before" ? 2 : 1), "\(broken): \(IngestQueue.setAsideFiles(next: queueFile))")
         }
         let (api, library) = try Self.api()
         #expect(try #require(api.uploadTarget(for: try Self.put("/api/upload/1/left.mov"))).lastPathComponent == "left.mov")
