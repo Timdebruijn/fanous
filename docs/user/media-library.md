@@ -154,11 +154,11 @@ as it is. One file uploads at a time; the list under the toolbar shows each
 as waiting, uploading, queued or failed. A HAP file cannot be imported (macOS
 cannot decode it). A container macOS cannot open at all (a `.webm`, `.mkv`,
 …) uploads, but its job in the ingest queue fails with the same reason the
-library gives, "AVFoundation cannot open .webm files". Nothing is lost and
-nothing is placed in the folder: the uploaded copy stays in `_incoming/` in
-the library root, which the Media screen does not list (as `name-2.ext`
-when that name was taken). **Remove** the job, then delete that copy in
-Finder; convert the file on another machine and import the result.
+library gives, "AVFoundation cannot open .webm files". Nothing is placed in
+the folder: the uploaded copy waits in `_incoming/` in the library root,
+which the Media screen does not list, until you **Remove** the job, which
+moves it to the Trash (the file on your own computer is not touched). Convert
+the file on another machine and import the result.
 
 <img src="images/media-playbar-transcode.png" width="1130" alt="The selected-file bar for a file that needs a transcode: 1 · 001_phone.mp4 and the caption Transcode this file first to play it">
 
@@ -202,8 +202,8 @@ same job a second time (a crash, or a power cut; also while it waits in show mod
 twice during this job". Failing moves or deletes no file: the source is where the job left it, and so is any output it
 already wrote. When the engine stopped after the result was in the folder but before the original was put away, the
 restart moves or deletes nothing: the job is done and reads "the original was left in place: the engine stopped before
-it was put away" until you remove it (an upload's copy then stays in `_incoming/`, as after a failed job; move or delete
-it yourself). If the result was removed in between, the job fails with "the engine stopped before this job was done,
+it was put away" until you remove it (an upload's copy stays in `_incoming/` until then; **Remove** moves it to the Trash, as
+for a failed upload). If the result was removed in between, the job fails with "the engine stopped before this job was done,
 and its output is missing". Jobs can be
 queued in show mode, but they wait until it ends. The status bar shows the
 running job's progress; do it before the show.
