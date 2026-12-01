@@ -211,8 +211,10 @@ public struct CueEngine: Sendable {
             let spec = ChannelMap.spec(value.parameter)
             let duration = value.fadeTime ?? cue.fadeTime
             owner[key] = cue.id
-            fired.insert(key)
-            let from = Double((i < showing.count ? showing[i] : nil) ?? currentRaw(key, at: time) ?? spec.defaultRaw)
+            // a key an earlier fire of this step set (a Follow of 0, two timecode triggers in one frame) starts from that
+            // fire's value: what was read shows the state before the step
+            let pending = !fired.insert(key).inserted
+            let from = Double((pending || i >= showing.count ? nil : showing[i]) ?? currentRaw(key, at: time) ?? spec.defaultRaw)
             if spec.isContinuous && duration > 0 {
                 fades[key] = Fade(from: from, to: Double(spec.clamped(value.raw)), start: time, duration: duration)
             } else {

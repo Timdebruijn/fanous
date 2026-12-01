@@ -61,8 +61,7 @@ public final class CueRunner: @unchecked Sendable {
     }
 
     /// B446: where a fire's fades start (`DMXStore.fadeStarts`): one short sync on the DMX queue per fire (which runs after
-    /// the cue values this queue sent before), never per fade step. Several fires in one step (two timecode triggers in
-    /// one frame, a follow in the same tick) read the same values, those from before the step.
+    /// the cue values this queue sent before), never per fade step.
     private func shown(_ values: [CueValue]) -> [UInt16?] { dmx.fadeStarts(values.map { ($0.fixture, $0.parameter) }) }
 
     private func act(_ body: (inout CueEngine) -> Void) {

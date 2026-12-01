@@ -121,11 +121,11 @@ flowchart TD
 
 How a fade runs: a continuous value moves in a straight line from where the
 parameter stands when the cue fires to the new one: the last cue value, or a
-UI slider or MIDI control that took the parameter since; under **Console and
+UI slider, an OSC or MIDI control that took the parameter since; under **Console and
 Fanous, latest change wins** also a console fader that moved it last. So cue
 1 at 100 %, a fader at 50 %, then a cue that fades to 0 starts at 50 %, not
 with a jump back to 100 %. Under highest value wins the fade starts from the
-cue, UI or MIDI value, never from the console's: the console shows on top
+cue, UI, OSC or MIDI value, never from the console's: the console shows on top
 only while it is the higher one.
 Parameters that are choices (play mode, blend mode, effects, fit, folder,
 file, mapping preset) switch when the fade starts. A cue fired during a
