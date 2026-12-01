@@ -26,6 +26,7 @@ import Testing
         private var ticks = 0
         private var sequence: UInt64 = 0
         var dissolve: Float = 0
+        var blend: BlendMode = .normal
 
         init() async throws {
             let directory = try tempDir("fanous-audio-channel-tests")
@@ -55,7 +56,7 @@ import Testing
 
         func publish() {
             sequence += 1
-            let sequence = sequence, dissolve = dissolve
+            let sequence = sequence, dissolve = dissolve, blend = blend
             parameters.write { slot in
                 slot.sequence = sequence
                 slot.layers[0].intensity = 1
@@ -63,6 +64,8 @@ import Testing
                 slot.layers[0].folder = 1
                 slot.layers[0].file = 1
                 slot.layers[0].dissolve = dissolve
+                slot.layers[0].blendMode = blend
+                slot.layers[0].audioVolume = 1
             }
         }
 
@@ -90,6 +93,33 @@ import Testing
         }
 
         func stop() { for p in playbacks { p.stop() } }  // every decoder thread, also those of retired playbacks
+    }
+
+    /// A 1 s dissolve crossfades the sound in every blend mode: the outgoing file's volume falls with `1 − progress`
+    /// while the incoming one's rises. Under Normal the outgoing picture stays at full weight underneath, and its sound
+    /// used to follow that weight: full volume for the whole dissolve, then a hard cut at its end.
+    @Test(arguments: [BlendMode.normal, .add]) func aDissolveFadesTheOutgoingSound(blend: BlendMode) async throws {
+        let rig = try await Rig()
+        defer { rig.stop() }
+        rig.blend = blend
+        rig.publish()
+        let a = try await rig.playback()
+        try await rig.load(a)
+        let channelA = try #require(a.audioChannel)
+        rig.dissolve = 1
+        rig.publish()
+        let b = try await rig.playback()
+        try await rig.load(b)
+        #expect(rig.layer.outgoing === a)
+        let channelB = try #require(b.audioChannel)
+        var volumes: [(a: Float, b: Float)] = []
+        for _ in 0..<40 {  // 40 of the 60 ticks of the dissolve
+            rig.tick()
+            volumes.append((channelA.volume, channelB.volume))
+        }
+        #expect(zip(volumes, volumes.dropFirst()).allSatisfy { $1.a < $0.a && $1.b > $0.b }, "A falls, B rises every tick")
+        #expect(volumes.allSatisfy { abs($0.a + $0.b - 1) < 0.001 }, "a crossfade: the two add up to the layer's volume")
+        #expect(volumes.last!.a < 0.5, "A at \(volumes.last!.a) two thirds into the dissolve")
     }
 
     @Test func aReplacedLoadDoesNotPutTheNextFileOnTheCurrentFilesChannel() async throws {

@@ -213,6 +213,8 @@ public final class LayerAudioChannel: @unchecked Sendable {
     }
 
     public var isActive: Bool { activeFlag.load(ordering: .acquiring) }
+    /// The volume of the last `setState` (tests).
+    var volume: Float { Float(bitPattern: volumeBits.load(ordering: .relaxed)) }
 
     // MARK: Inspection (any thread, approximate while the other side runs)
 
