@@ -152,6 +152,36 @@ import Testing
         }
     }
 
+    /// Steps outside the two a rate allows (⌊rate⌋, ⌈rate⌉ frames per tick) and, below one frame per tick, holds outside
+    /// ⌊1/rate⌋…⌈1/rate⌉ ticks (the first and the cut-off last hold left out): one per repeat or skip the rate does not need.
+    func cadenceBreaks(_ frames: [Int], rate: Double) -> Int {
+        let steps = zip(frames, frames.dropFirst()).map { $1 - $0 }
+        var breaks = steps.filter { Double($0) < rate.rounded(.down) || Double($0) > rate.rounded(.up) }.count
+        if rate < 1 { breaks += holds(frames).dropFirst().filter { Double($0) < (1 / rate).rounded(.down) || Double($0) > (1 / rate).rounded(.up) }.count }
+        return breaks
+    }
+
+    // B381/B382: ten minutes of ticks with ±0.5 ms of target jitter (a display link's or a slave's; `PacedThread` has none).
+    // Ratios whose cadence repeats after a whole number of ticks keep the jitter-free sequence frame for frame: each lands at least 0.75 ms from
+    // the turnover (24p on 50 Hz, 12/25, by 0.018 frame), more than the jitter. 25p at half speed on 60 Hz (5/24) lands on
+    // it: the jitter swaps a 5-4 for a 4-5 there, every hold stays 4 or 5 and nothing is skipped (B382). A slow drift across
+    // the turnover does add repeat-skip pairs (B381): printed, not asserted, the cure is open
+    @Test func halfAMillisecondOfJitterKeepsTheCadenceOfWholeRatios() {
+        let whole: [(fps: Double, hz: Double)] = [(25, 60), (24, 60), (50, 60), (60, 60), (30, 60), (25, 50), (24, 50), (24, 25), (24000 / 1001.0, 60000 / 1001.0)]
+        for (fps, hz) in whole {
+            let ticks = Int(600 * hz)
+            #expect(shown(fps: fps, hz: hz, jitter: 0.0005, ticks: ticks) == shown(fps: fps, hz: hz, ticks: ticks), "\(fps) on \(hz) Hz")
+        }
+        let onTheTurnover = shown(fps: 25, hz: 60, speed: 50, jitter: 0.0005, ticks: 36000).map { $0! }
+        #expect(cadenceBreaks(onTheTurnover, rate: 12.5 / 60) == 0)
+        #expect(Set(holds(onTheTurnover).dropFirst()) == [4, 5])
+        let drifting: [(fps: Double, hz: Double)] = [(60000 / 1001.0, 60), (60, 60000 / 1001.0), (24000 / 1001.0, 24), (30000 / 1001.0, 30), (30000 / 1001.0, 60), (50, 60000 / 1001.0)]
+        for (fps, hz) in drifting {
+            let frames = shown(fps: fps, hz: hz, jitter: 0.0005, ticks: Int(600 * hz)).map { $0! }
+            print("B381: \(fps) fps on \(hz) Hz, ±0.5 ms: \(Double(cadenceBreaks(frames, rate: fps / hz)) / 10) repeat-skip pairs a minute")
+        }
+    }
+
     @Test func aDMXSpeedStepSlipsOnlyByTheDrift() {
         // a 16-bit speed fader one step off 100 % or 50 %: the clock drifts; the picture slips only where the drift says
         for (fps, hz, speed) in [(60.0, 60.0, 98.999), (25.0, 50.0, 49.9985)] {
