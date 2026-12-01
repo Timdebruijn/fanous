@@ -358,7 +358,9 @@ struct CompositorIdleTests {
             try coordinator.setCanvases(.init(fps: 60, canvases: [.init(id: 1, width: Self.width, height: Self.height)]))
         }
         // the rebind after the refusal started a new headless driver: its ticks are turned away while the stray is inside one
-        await waitUntil { compositor.overlappingTicks.load(ordering: .relaxed) >= 3 || probe.state.withLock { $0.overlapped } }
+        #expect(
+            await waitUntil { compositor.overlappingTicks.load(ordering: .relaxed) >= 3 || probe.state.withLock { $0.overlapped } },
+            "the new driver tried to tick")
         #expect(!probe.state.withLock { $0.overlapped }, "a second thread ran the tick while the stray was inside it")
         #expect(compositor.ticks.load(ordering: .relaxed) == ticksAtStuck, "no tick began while the stray was inside one")
         probe.hang.signal()
