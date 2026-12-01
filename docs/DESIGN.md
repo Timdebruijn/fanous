@@ -3991,6 +3991,24 @@ server → client   binary frames: [u8 kind][u32 streamId][payload]   kind 1 = H
   stays as it is: only fallback viewers keep it encoding, so no release is
   seen and nothing starts a re-balance. The canvas 1 streamer's own viewers
   are never on a fallback (it is always counted).
+- **As built (streamer limit, B301, 2026-12-01):** streamers of either codec
+  are capped too, at `PreviewSize.maxStreamers` = 8, the canvas 1 streamer
+  counted: each one is a render pass on the compositor tick (a layer or
+  output target draws it again), a readback and an encode, and before the
+  cap every JPEG (target, class) made its own (measured on a test engine, 32
+  layers, JPEG subscriptions to the canvas and every layer at 4 classes: 132
+  streamers, 570 taps and JPEG encodes a second, tick GPU p50 0.76 ms and
+  CPU p50 0.46 ms; with the cap 8 streamers, 40 a second, GPU p50 0 ms and
+  CPU p50 0.09 ms). Below the cap nothing changes. At it a new JPEG (target,
+  class), or an H.264 one refused to JPEG, gets the nearest class of its
+  target's streamers, else of its canvas's (`fallback: true`, as above), of
+  either codec; when neither has one (a `canvas:<id>` or a target on that
+  canvas with no streamer) the `sub` is refused with `tooManyStreams`. An
+  H.264 request with encoders free but no room gets an encoding stream as
+  at the encoder limit. JPEG viewers on another stream are not moved when a
+  streamer is released (only H.264 fallbacks are re-balanced). A target
+  without a picture size is refused (`badTarget`) before these fallbacks,
+  which would serve it its canvas.
   fps 5, and the browser, seeing no `stream` description, subscribes to JPEG
   after 5 s (an `error` reply would leave it on "no preview"). The hub
   remembers these subscribers; when an unsubscribe or a closed connection
@@ -4177,7 +4195,9 @@ arrows (±1 fine, ±10 coarse with Shift, ±0.1 with Alt).
 - The preview limit is 4 H.264 encoders in total (`PreviewSize.maxEncoders`,
   a constant, not a tier setting), one per target and size and shared by any
   number of viewers; a viewer past the limit first gets an existing stream
-  (`fallback: true`), JPEG at 5 fps only when none fits.
+  (`fallback: true`), JPEG at 5 fps only when none fits. Streamers of either
+  codec are capped at 8 (`PreviewSize.maxStreamers`, B301); past that a viewer
+  shares its target's or its canvas's stream, or gets `tooManyStreams`.
 - Operator commands are `cue.go`, `cue.back`, `cue.goto`, `readiness.run`,
   `show.mode` and `timecode.enable`; transport, blackout and test patterns
   come from DMX and are not operator commands, and a preview subscription

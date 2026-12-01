@@ -85,9 +85,11 @@ Canvas`, or "JPEG 5 fps" when the browser cannot decode H.264, "no preview ·
 reason" when the engine renders nothing, "starting…" and "connecting…" while
 it comes up, "· no new frames" after 2 s without a frame, "H.264 encoders
 busy" when the engine's four encoders are taken (each size class and target
-across every browser costs one). The browser remembers the choice. The
-preview is 320, 640, 960 or 1280 pixels wide, at most 30 frames a second
-(every second frame of a 60 fps canvas), at a low bitrate and not in step
+across every browser costs one), "· canvas fallback" when the engine shows
+the canvas instead because its encoders or its eight preview streams are
+taken, and "no preview · at most 8 preview streams…" when it has no stream
+to share. The browser remembers the choice. The preview is 320, 640, 960 or
+1280 pixels wide, at most 30 frames a second (every second frame of a 60 fps canvas), at a low bitrate and not in step
 with the output: judge motion, banding and colour on an output.
 
 ## Layer panel

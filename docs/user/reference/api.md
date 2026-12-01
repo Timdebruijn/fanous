@@ -142,8 +142,11 @@ timestamp in µs][AVCC data]`), kind 2 a JPEG (for thumbs: `[u8 layer,
 nothing; every layer comes in the one thumbs stream), kind 3 the 512 slot
 bytes received for a DMX universe, every 50 ms, with no universe inside:
 map frames to universes by stream id. At most 4 H.264 encoders run at
-once, shared by every viewer of the same target and size; beyond that a
-viewer gets an existing stream or JPEG at 5 fps.
+once, and at most 8 preview streams of either codec (the canvas one
+counted), shared by every viewer of the same target and size; beyond that a
+viewer gets an existing stream of its target or of its canvas (then
+`fallback: true`) or JPEG at 5 fps, and the error `tooManyStreams` when
+there is no stream to share.
 
 ### The documents
 
@@ -276,6 +279,7 @@ while the show is locked. A fixture is written `Layer n`, `Master`,
 | Live patches | Every 50 ms, latest value per path; the live document is rebuilt every 100 ms |
 | DMX stream | One 512-byte frame per subscription every 50 ms; at most 16 per connection, the next `sub` gets the error `tooManyStreams` (with `id` and `stream`, as a refused preview) |
 | H.264 preview encoders | 4 in total, shared per target and size; the preview width is 160–1280 in four classes |
+| Preview streams | 8 in total, H.264 and JPEG, the canvas one counted; past it a new target and size shares the nearest stream of its target or its canvas, else the `sub` gets the error `tooManyStreams` (with `id` and `stream`) |
 | Undo history | 500 steps |
 | Layers | 32 exist (`caps.maxLayers`); `layers.setCount` accepts up to 64, but 33 to 64 are not rendered |
 | Canvases | 4, together at most 4 × 3840 × 2160 pixels |
