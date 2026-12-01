@@ -197,7 +197,8 @@ public final class PreviewStreamer: @unchecked Sendable {
 
     /// Replaced or released by the hub (B309 review): its subscribers moved on or left, and its encoder session goes on the
     /// preview queue, so whichever thread lets go of it last (the compositor's tick list, after its next free try)
-    /// invalidates no session there.
+    /// invalidates no session there. The rest of its teardown (pixel buffer pool, texture cache, textures) can still run on
+    /// the compositor thread when the tick's list lets go of it last, as before.
     func retire() {
         subscribers.withLock {
             $0.removeAll()
