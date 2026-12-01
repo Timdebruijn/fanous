@@ -405,7 +405,8 @@ flowchart TD
   hears is in control and the other is the standby, whose levels do not
   apply. The Universes panel reads "two Art-Net senders: 10.0.0.1 in
   control, 10.0.0.2 standby", the one in control first, and the universe's
-  pill **2 senders**; System › Machine › DMX universes has the packet count
+  pill stays green with **2 senders** (a planned main and backup: no
+  warning on screen; the log notes it); System › Machine › DMX universes has the packet count
   (it includes the standby's packets), and the log warns "two Art-Net
   senders on one universe". The backup takes over when the main has been silent for the
   universe's Signal lost after, but at least 4.5 s (an idle Art-Net desk
@@ -433,9 +434,9 @@ flowchart TD
   panel reads **sACN source refused** or **sACN source replaced**; the
   tooltips have the counts. On Art-Net a universe takes two senders and
   ignores a third: **3rd sender** (panel: **packets of a third Art-Net
-  sender ignored**). Two Art-Net senders read **2 senders**
-  (panel: "two Art-Net senders: 10.0.0.1 in control, 10.0.0.2 standby") for
-  as long as both send. Send each universe from the consoles that need it,
+  sender ignored**). Two Art-Net senders keep the pill green and add
+  **2 senders** (panel: "two Art-Net senders: 10.0.0.1 in control, 10.0.0.2
+  standby") for as long as both send. Send each universe from the consoles that need it,
   not from every node on the network.
 - **Hold on signal loss with a backup.** Keep Hold last values. With Go to
   zero and a Signal lost after below the 2.5 s source timeout, the universe
@@ -450,7 +451,8 @@ flowchart TD
 ## Before the show
 
 - Every patched universe's pill in the status bar is green while the desk
-  runs (not yellow with "refused", "replaced", "3rd sender" or "2 senders");
+  runs (not yellow with "refused", "replaced" or "3rd sender"; green with
+  "2 senders" is a main and a backup both sending);
   the Patch screen's Universes panel shows the winning sender and the packet
   count.
 - The toolbar reads 0 collisions.

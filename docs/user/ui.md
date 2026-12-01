@@ -102,9 +102,11 @@ The universe pill:
   turned a source away or let a higher priority take a weaker one's place,
   or a third Art-Net sender was ignored; the tooltip has the counts since
   the engine started ([Console setup](console-setup.md#two-consoles)).
-- **Yellow · 2 senders**: two Art-Net consoles send the universe, one in
-  control and one standby, for as long as both send; the tooltip says what
-  to do ([Console setup](console-setup.md#two-consoles)).
+- **Green · 2 senders**: two Art-Net consoles send the universe, one in
+  control and one standby, for as long as both send: a main and a backup,
+  no warning on screen (the log notes it); the tooltip says what to do if it
+  is not meant
+  ([Console setup](console-setup.md#two-consoles)).
 - **Red**: a patched universe that was heard and has been quiet for more
   than 2.5 s (the status bar uses that fixed time; the Patch screen's
   Universes panel uses the universe's own Signal lost after time). Its

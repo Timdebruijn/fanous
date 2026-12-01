@@ -20,6 +20,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Rescan on the Media screen (`POST /api/library/rescan`) reads the files listed as unreadable again, so a file whose read failed once (a permission fixed since, a slow network volume) can become playable without changing it (B216) (PR #591)
 - Engine: the ArtPollReply names the address and MAC of the interface on the poller's subnet instead of the first address and a zero MAC (B166) (PR #592)
 - Web: a browser asks for the role it last logged in as and says "Logged out" when an engine restart or an expired session left it a lower one; a login as operator stays operator while programmer is open (B184) (PR #601)
+- Web: two Art-Net senders on a universe keep its pill green with "2 senders"; only a refused or replaced sACN source or a third Art-Net sender turns it yellow (owner decision 2026-12-01 on PR #538) (PR #603)
 - Docs: backlog rows B231, B247, B89 and B108 keep the five-cell table layout (a sixth cell, bare or escaped pipes in cells), and the finished rows B19 and B62 are struck (PR #570)
 - Docs: backlog rows B274 and B359 struck as done by PR #560 and PR #532, B276 narrowed to what is still open (PR #571)
 - Docs: DESIGN §4.2 describes the decoder request, the frame selection and the ring depth as the code has them (B374) (PR #572)
