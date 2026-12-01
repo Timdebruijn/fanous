@@ -5303,8 +5303,10 @@ grandMA3 onPC, Eos Nomad and MagicQ during Phase 7.
   on entering (inside the controller's state lock, refreshed every 30 s, and on the feed queue when the
   cue list's state changes, only the newest of a burst: `cue` and `cueNumber` the current cue, `held` the values the
   cues hold by owning cue id, `"Layer 1/intensity"` → raw, a running fade at its target, B284; and, sampled once a
-  second on the feed queue and written only when changed, `values` the UI, OSC and MIDI values by source and
-  `positions` each layer's movie by layer number as `{folder, file, frames, frame}`, B334) and
+  second on the feed queue while show mode is on and once at its enter (the values through
+  `DMXStore.internalValues()`, which copies only resolvers holding one), written only when changed, `values` the UI, OSC and MIDI values by source and
+  `positions` each layer's movie by layer number as `{folder, file, frames, frame}`, B334; both optional: an older build
+  ignores them and this one restores nothing from a file without them) and
   removed on leaving. `Engine.stop` leaves show mode, so SIGTERM (launchd stop,
   Stop Engine, Stop Engine and Quit, logout, bootout) clears it; once the stop
   has begun, entering is refused. Engine › Restart Engine (and the shell's
@@ -5333,9 +5335,10 @@ grandMA3 onPC, Eos Nomad and MagicQ during Phase 7.
   `values` go back into their resolver slots stamped with a time taken before the receivers start, so under ltp every
   console value of the new run is later and wins where the console sends other than the default, whichever lands
   first; the UI/MIDI expiry counts from the start; a layer's Control (momentary actions) is left out. `positions` go to
-  `RenderLayer.resume` (one atomic word) before any layer can load: the compositor's hand-off of the layer's first file
-  takes it and starts the clock there when it is that file with that length, not on timecode or a sync master (a once
-  mode at its end stays finished). The restored state is the last sample, up to 1 s before the stop; the downtime is not
+  `RenderLayer.resume` (one atomic word) before any layer can load: the layer's first hand-off takes it, whatever it
+  brings, and when it brings that file with that length, not in Timecode mode and not following a sync master already
+  heard, starts the clock there (a once mode at its end stays finished); 15 s after the start (150 feed ticks) every
+  position still waiting is dropped, so a clip cued later starts at its in point and the sample no longer carries it. The restored state is the last sample, up to 1 s before the stop; the downtime is not
   made up. Values a console set return with its next packet; acknowledgements and logins are not kept. The first
   display sync is then an apply, not a restore: displays already in their show
   mode are not switched and the ledger is kept for the restore on leaving (no

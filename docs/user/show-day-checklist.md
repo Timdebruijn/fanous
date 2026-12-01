@@ -213,16 +213,24 @@ What a resume of show mode brings back:
   before the engine stopped. They take part in Who controls as before:
   under **Console and Fanous, latest change wins** the console wins every
   value it sends other than the channel's default, since its first packet
-  after the start is a change after them; under **highest value wins** the
-  higher one wins. The 10 minutes after which UI and MIDI values let go of
-  a live console count again from the start.
+  after the start is a change after them, so a restored UI value can change
+  again a moment after the start, when that packet arrives; under **highest
+  value wins** the higher one wins for intensity, position and the other
+  continuous values, while folder, file, play mode and the other modes go
+  by the latest change. The 10 minutes after which UI and MIDI values let
+  go of a live console count again from the start.
 - Each layer's clip, back at the frame it showed when the state was last
   written: up to a second before the engine stopped, and the time the
   engine was down is not made up, so a clip lined up by eye with music is
-  late by about that much. A paused clip stays paused at its frame and a
-  clip that had played once to its end stays ended. Layers that chase
-  timecode or follow a sync master follow their clock instead; a layer
-  whose file is gone, or has another length now, starts at the beginning.
+  late by about that much. A paused clip stays paused at its frame when
+  the pause and the file come from the same place (both from the UI, or
+  both from the console), and a clip that had played once to its end stays
+  ended. A layer that chases timecode follows its clock instead, and so
+  does a sync slave whose master is already heard when its file loads. The
+  saved position waits for the layer's first file after the start, at
+  most about 15 seconds: a layer whose file is gone, has another length
+  now, or that gets no file or another one in that time, starts any file
+  cued later at its in point.
 - Not back: the console's values until its next packet (sACN about a
   second, Art-Net up to 4 seconds), the logins, and the acknowledgements of
   readiness items.

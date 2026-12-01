@@ -45,8 +45,9 @@ installed" when all is well ([The user interface](ui.md#menus-of-the-app-window)
    HH:MM" and the projectors show a picture.
 2. Log in again on every iPad; the logins did not survive the restart.
 3. The cue that was current is current again with the values the cues
-   held; clips start from their first frame (except on layers that chase
-   timecode) and a timecode trigger that fell meanwhile did not fire: Go
+   held and the values set from the UI, OSC and MIDI; clips play on from
+   where they were (up to a second back); the console's values return with
+   its next packet; a timecode trigger that fell meanwhile did not fire: Go
    fires the next cue.
 4. Programmer, System screen: acknowledge again what the red banner "Show
    mode is on with blocking items" names; acknowledgements did not survive
@@ -569,11 +570,12 @@ then save a named version.
 ## Restart the engine
 
 Engine › **Restart Engine**: the outputs go black for a moment and the UI
-reloads; every iPad logs in again; the console's values apply again at once
-and playback positions start over. Avoid it during a show; if show mode is
-on, the engine comes back in show mode, the displays keep their modes, the
-cue list, the UI, OSC and MIDI values come back and clips play on from where
-they were ([Show-day checklist](show-day-checklist.md#what-comes-back-after-the-engine-stops)).
+reloads; every iPad logs in again; the console's values return with its next
+packet. Outside show mode the UI, OSC and MIDI values are gone and playback
+positions start over. Avoid it during a show; if show mode is on, the engine
+comes back in show mode, the displays keep their modes, the cue list and the
+UI, OSC and MIDI values come back and clips play on from where they were, up
+to a second back ([Show-day checklist](show-day-checklist.md#what-comes-back-after-the-engine-stops)).
 Quitting the app does not stop the engine unless you choose **Stop Engine
 and Quit** in the quit question; **Stop Engine…** does, and **Start
 Engine** starts it again.
