@@ -162,7 +162,7 @@ import Testing
     }
 
     // B381/B382: ten minutes of ticks with ±0.5 ms of target jitter (a display link's or a slave's; `PacedThread` has none).
-    // Ratios a whole number of ticks apart keep the jitter-free sequence frame for frame: each lands at least 0.75 ms from
+    // Ratios whose cadence repeats after a whole number of ticks keep the jitter-free sequence frame for frame: each lands at least 0.75 ms from
     // the turnover (24p on 50 Hz, 12/25, by 0.018 frame), more than the jitter. 25p at half speed on 60 Hz (5/24) lands on
     // it: the jitter swaps a 5-4 for a 4-5 there, every hold stays 4 or 5 and nothing is skipped (B382). A slow drift across
     // the turnover does add repeat-skip pairs (B381): printed, not asserted, the cure is open
