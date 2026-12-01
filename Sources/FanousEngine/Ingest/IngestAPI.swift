@@ -46,6 +46,24 @@ public final class IngestAPI: @unchecked Sendable {
         return try? IngestQueue.claimURL(for: name, in: library.incomingDirectory)
     }
 
+    /// B158: removes every file in `_incoming` that no listed ingest job holds as its source: an upload the process
+    /// exited during (a stop, a crash, a power cut; the connection's own cleanup never ran), one that finished just
+    /// before its job was queued, a cancelled job's copy after the job left the list. Call before the server listens, so
+    /// no upload is being written; a listed job (queued, failed, cancelled) keeps its copy.
+    public func removeUnheldUploads() {
+        let held = Set(queue.jobs.map { $0.source.resolvingSymlinksInPath().path })  // /tmp and /private/tmp are one
+        let files = (try? FileManager.default.contentsOfDirectory(at: library.incomingDirectory, includingPropertiesForKeys: [.isRegularFileKey])) ?? []
+        // regular files only: an upload is one, a folder there is not the engine's
+        for file in files where !held.contains(file.resolvingSymlinksInPath().path) && (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
+            do {
+                try FileManager.default.removeItem(at: file)
+                logger.notice("removed an upload no ingest job holds", metadata: ["file": "\(file.lastPathComponent)"])
+            } catch {
+                logger.warning("cannot remove an upload no ingest job holds", metadata: ["file": "\(file.lastPathComponent)", "error": "\(error)"])
+            }
+        }
+    }
+
     public func handle(_ request: HTTPRequest, uploadedFile: URL?) -> HTTPResponse {
         let path = request.path
         if path.hasPrefix("/api/upload/") {

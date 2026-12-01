@@ -100,6 +100,19 @@ import Testing
         #expect(incoming().isEmpty)
     }
 
+    /// B158: at start, an upload the process exited during (its partial file, claimed and half written, with no job) is
+    /// removed; an upload whose job is queued keeps its copy. Before, the partial file stayed in `_incoming` for ever
+    /// (measured on a test instance: 2 MiB of a 4 MiB upload, then SIGTERM, still there after the next start).
+    @Test func uploadsNoJobHoldsAreRemovedAtStart() throws {
+        let (api, library) = try Self.api()
+        #expect(api.handle(try Self.put("/api/upload/1/queued.mov", body: [1, 2, 3]), uploadedFile: nil).status == 202)
+        let partial = try #require(api.uploadTarget(for: try Self.put("/api/upload/1/partial.mov")))
+        try Data(count: 1000).write(to: partial)
+        api.removeUnheldUploads()
+        #expect(!FileManager.default.fileExists(atPath: partial.path), "the partial upload stayed")
+        #expect(FileManager.default.fileExists(atPath: library.incomingDirectory.appending(path: "queued.mov").path), "the queued job lost its copy")
+    }
+
     /// Two parallel uploads with the same name: each gets its own file the moment it asks, so B's refusal (a hold → 409)
     /// removes only B's file, never the one A claimed and is still writing (B155).
     @Test func parallelUploadsWithOneNameGetTheirOwnFiles() throws {
