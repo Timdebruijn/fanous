@@ -1269,8 +1269,8 @@ struct OutputPassTests {
     }
 
     /// A morph changes the output pass's uniforms on every tick, also on one that reuses a static canvas, while the
-    /// previous tick's pass may still read them: each tick writes the next of the three mapped uniform buffers, so three
-    /// ticks leave three progress values (a reused tick used to overwrite the one before it).
+    /// previous tick's pass may still read them: each tick writes the next of the mapped uniform buffers, so three ticks
+    /// leave three progress values in the first three (a reused tick used to overwrite the one before it).
     @Test func eachTickWritesTheNextMappedUniformBuffer() throws {
         let rig = try Rig(Self.morphConfig(), value: 200)
         rig.compositor.skipsIdleWork = true
@@ -1279,7 +1279,7 @@ struct OutputPassTests {
         let times = [3601.0, 3602, 3603]
         for t in times { rig.compositor.tick(target: t, drawable: nil) }
         #expect(rig.compositor.reusedCanvases.load(ordering: .relaxed) == 2, "a static canvas: the later two ticks reuse it")
-        let written = rig.compositor.mappedUniformBuffers.map { $0.contents().assumingMemoryBound(to: MappedUniforms.self).pointee.morph }
+        let written = rig.compositor.mappedUniformBuffers.prefix(times.count).map { $0.contents().assumingMemoryBound(to: MappedUniforms.self).pointee.morph }
         #expect(Set(written) == Set(times.map { rig.morph.progress(at: $0) }), "\(written)")
     }
 

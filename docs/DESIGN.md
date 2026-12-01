@@ -496,8 +496,9 @@ Dithering to the drawable's 8-bit format uses a 64×64 blue-noise texture
   compositor (two stores), and goes with the playback: about 10.6 bytes per
   media pixel (rgba16Float with four mip levels, 2.7× an 8-bit RGBA frame),
   84 MiB for a 4K media, twice that during a dissolve.
-- Uniforms live in a per-frame ring of `MTLBuffer`s (3 × max layers); argument
-  tables are filled by offset, never by creating objects.
+- Uniforms live in a ring of nine `MTLBuffer` sets, one per command buffer
+  that may be in flight plus the tick's own (§4.6, B314); argument tables are
+  filled by offset, never by creating objects.
 - Allocation rule on the compositor thread (Phase 2 acceptance, restated by
   B97; ADR-0002 amendment 2026-10-29). Both parts are counted on that thread
   only, with a `malloc_logger` hook (`MallocCounter`, B89), never process-wide.
@@ -520,6 +521,22 @@ Dithering to the drawable's 8-bit format uses a 64×64 blue-noise texture
     compositor thread blocks in `waitUntilCompleted` on the oldest buffer,
     counted as `completionWaits` in `/metrics`; only headless or offscreen
     ticking can get there, the display paths cap at 3 drawables in flight.
+    The tick's layer, output and mapped uniforms come in 9 sets, one per
+    buffer that may be in flight plus the tick's own, taken in turn with every
+    commit (B314): a set is written again only after the buffer that read it
+    has completed. With 3 sets, a headless tick under GPU load rewrote the
+    uniforms of the buffer three ticks back before the GPU read them. Each set
+    takes 49,408 bytes at 32 layers as Metal allocates them (`allocatedSize`:
+    16,384 layer, 256 output, 32,768 for the 18,432-byte mapped buffer, which
+    Metal rounds up to two 16 KiB pages), so the 6 more cost 296,448 bytes per
+    compositor (201,216 for the thumbnailer's one-layer compositor). Every
+    preview streamer keeps one mapped buffer per preview frame it may have on
+    the GPU (4, `PreviewStreamer.maxInFlight`), made in `init` also for canvas
+    previews, which never use them: 98,304 bytes more per streamer; a layer
+    preview also keeps one layer slot (a pair of 256-byte uniforms) per frame,
+    512 bytes more. A bound of 2 buffers in flight was measured first and dropped:
+    it made the headless tick wait for the GPU at GPU times far below the tick
+    (`fanous-bench`, the coordinator's runs on PR #537).
   - `fanous-bench` reports the thread's count per step (`compositorMallocs`,
     B97). The minimum is 4.00 per tick (2 + 2), measured headless with one
     canvas, no output pass and no preview or thumbnails (M1 Pro, 4 ProRes
@@ -3211,9 +3228,10 @@ reviewed against the code. Built: the compile cache of item 0 (M2.2), item 1 (M2
   While s < 1, `plan.geometry(from)` is the other side (a number the plan lacks is the edited mapping).
   - **Uniform buffers per frame** (review): s and the paired opacity change every frame, also on a tick that reuses a
     static canvas, where `canvasIndex` stays and the mapped uniforms used to be rewritten while the previous tick's
-    pass could still read them (byte-identical before M2.5). The compositor now takes the next of its three
-    `mappedUniformBuffers` every tick (`mappedIndex`), and a `SecondaryDriver` rotates three buffers of its own; three,
-    as each display layer's three drawables bound the frames in flight. Checked by
+    pass could still read them (byte-identical before M2.5). The compositor takes the next of its nine uniform sets,
+    mapped buffer included, with every commit (`uniformIndex`, B314: one per buffer that may be in flight plus the
+    tick's own), and a `SecondaryDriver` rotates three buffers of its own, as its display layer's three drawables bound
+    the frames in flight. Checked by
     `eachTickWritesTheNextMappedUniformBuffer`; the secondary rotation has no test (it needs a display layer).
   - Each target slice pairs with the first slice of the other side with its `SliceConfig.id` (`SlicePlan.id`) and its
     canvas: a linear scan, no allocation. The pair's vertex buffer goes to vertex buffer 2 and the other side's warp
