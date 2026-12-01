@@ -54,7 +54,8 @@ channels 52 to 64 are reserved. Outputs 9 and up have no Output fixture.
   Freeze, Scrub and Timecode play modes ignore it; a Sync slave follows its
   Sync master instead.
 - **Scrub** (Play mode 144 to 159) shows the frame at the In point: move
-  In to scrub, forward or back; Out does not limit it.
+  In to scrub, forward or back; Out does not limit it. Switching into Scrub
+  cuts to the frame at the In point; leaving it, play goes on from there.
 - **Audio** plays only forward at 100 % (within half a percent), where 100 %
   is layer speed × Master speed. Layer speed 200 % with Master speed 50 %
   still has sound; any other product, Freeze, Scrub, Timecode and the

@@ -152,9 +152,11 @@ import Testing
         }
     }
 
-    // B506: Scrub shows the frame at the In point (DESIGN.md §6, channel 5). In moved down with Out above the position scrubs
-    // back (before: the clock clamped it into In…Out like Freeze and stayed), In moved up scrubs forward, and Out at or below
-    // In changes nothing
+    // Scrub shows the frame at the In point (DESIGN.md §6, channel 5). In moved down with Out above the position scrubs back
+    // (before: the clock clamped it into In…Out like Freeze and stayed), In moved up scrubs forward. Out at or below In goes
+    // through the single-frame branch, which set the In point before this fix too: kept as guards, unchanged by it.
+    // Switching into Scrub cuts to the In point (before: a running position stayed, like Freeze); leaving it, play goes on
+    // from there
     @Test func scrubShowsTheFrameAtTheInPoint() {
         var clock = LayerClock()
         clock.retrigger(mode: .scrub, inFrame: 50, outFrame: 99, frameCount: 100)
@@ -165,6 +167,13 @@ import Testing
         #expect(scrub(20, out: 10) == 20)
         #expect(scrub(30, out: 30) == 30)
         #expect(scrub(10, out: 99) == 10 && clock.position == 10)
+        var play = LayerClock()
+        func advance(_ mode: PlayMode) -> Int? { play.advance(dt: 1.0 / 25, fps: 25, speed: 100, mode: mode, inFrame: 10, outFrame: 99, frameCount: 100) }
+        play.retrigger(mode: .loopForward, inFrame: 10, outFrame: 99, frameCount: 100)
+        for _ in 0..<20 { _ = advance(.loopForward) }
+        #expect(advance(.loopForward) == 30)  // the trigger tick shows 10, each tick after one frame more
+        #expect(advance(.scrub) == 10, "into Scrub: the In point's frame")
+        #expect(advance(.loopForward) == 11, "out of Scrub: play goes on from the In point")
     }
 
     @Test func aDMXSpeedStepSlipsOnlyByTheDrift() {
