@@ -486,6 +486,63 @@ extension LayerAudioChannel {
         #expect(fromB >= 40 - held - 1, "B heard in \(fromB) of 40 pulls")
     }
 
+    /// B472 review: two cuts 40 ms apart at offset 100 ms (A → B on two channels, then B → C on A's). B's segment is
+    /// still waiting for its landing (the callback reaches B's stamp only 88.7 ms after the first cut) when B stops, so
+    /// nothing of it was heard and its hold must not play it: before the fix the hold played B from its in point at
+    /// once, early and over A. Now B stays silent (a segment that never landed is not held), A plays until the first
+    /// stamp, C starts at its own.
+    @Test func aCutDuringTheNextFilesLandingDoesNotPlayItEarly() {
+        let a = LayerAudioChannel(), b = LayerAudioChannel()
+        let lead: Int64 = -72_000_000
+        let t: UInt64 = 10_000_000_000
+        let tokenA = a.handOver()
+        var tokenB = 0, tokenC = 0
+        let sa = RampSource(), sb = RampSource(), sc = RampSource()
+        var heardA: [Int] = [], heardB: [Int] = [], heardC: [Int] = []
+        for k in 0..<70 {
+            let now = t + UInt64(k) * 10_000_000
+            let stamp = now + 16_700_000
+            if k < 30 { a.setState(wantedPTS: 2 + Double(k) * 0.01, active: true, volume: 1, pan: -1, atHostNanos: stamp) }
+            if k == 30 { a.end(atHostNanos: stamp); tokenB = b.handOver() }
+            if (30..<34).contains(k) { b.setState(wantedPTS: 0.5 + Double(k - 30) * 0.01, active: true, volume: 1, pan: 1, atHostNanos: stamp) }
+            if k == 34 { b.end(atHostNanos: stamp); tokenC = a.handOver() }
+            if k >= 34 { a.setState(wantedPTS: 5 + Double(k - 34) * 0.01, active: true, volume: 1, pan: -1, atHostNanos: stamp) }
+            a.fill(now: now, producer: k < 34 ? tokenA : tokenC, read: { (k < 34 ? sa : sc).read($0, $1) }, seek: { (k < 34 ? sa : sc).seek($0) })
+            if k >= 30 { b.fill(now: now, producer: tokenB, read: { sb.read($0, $1) }, seek: { sb.seek($0) }) }
+            let (left, right) = Self.render([a, b], now: now, lead: lead)
+            if left.contains(where: { $0 > 0 && $0 < 4 * 48_000 }) { heardA.append(k) }  // A's frames: 2 s to 4 s, left
+            if right.contains(where: { $0 != 0 }) { heardB.append(k) }  // B: right only
+            if left.contains(where: { $0 >= 5 * 48_000 }) { heardC.append(k) }  // C's frames: from 5 s, left
+        }
+        #expect(heardB.isEmpty, "B was never heard before it stopped, so it is not held: \(heardB)")
+        #expect(heardA.last == 38, "A until the first cut's stamp: \(heardA.suffix(3))")
+        #expect(heardC.first == 42 || heardC.first == 43, "C from its own stamp: \(heardC.prefix(3))")
+    }
+
+    /// B472 review: a pause of 30 ms, shorter than the hold (offset 100 ms), is heard as a 30 ms gap at its time. Before
+    /// the fix the hold played straight through it and the sound came back 30 ms ahead of the picture (15 corrections).
+    @Test func aPauseShorterThanTheHoldIsHeardAsAGap() {
+        let channel = LayerAudioChannel()
+        let source = RampSource()
+        let lead: Int64 = -72_000_000
+        let t: UInt64 = 10_000_000_000
+        var silent: [Int] = []
+        for k in 0..<120 {
+            let now = t + UInt64(k) * 10_000_000
+            let stamp = now + 16_700_000
+            let paused = (30..<33).contains(k)
+            let position = k < 30 ? 2 + Double(k) * 0.01 : paused ? 2.30 : 2.30 + Double(k - 33) * 0.01
+            channel.setState(wantedPTS: position, active: !paused, volume: 1, pan: 0, atHostNanos: stamp)
+            channel.fill(now: now, read: { source.read($0, $1) }, seek: { source.seek($0) })
+            let left = Self.render([channel], now: now, lead: lead).left
+            if k >= 30, left.allSatisfy({ $0 == 0 }) { silent.append(k) }
+            if k == 60 { channel.resetPeakDrift() }
+        }
+        #expect(silent == [39, 40, 41], "the pause is heard when the callback reaches it: \(silent)")
+        #expect(channel.statistics.corrections == 0)
+        #expect(channel.statistics.maxDriftMillis < 1, "on the clock after it: \(channel.statistics.maxDriftMillis) ms")
+    }
+
     /// B472: a dissolve is unchanged: both channels sound during the fade at their weights, and the outgoing, retired
     /// at the fade's end, plays on at its last volume until that tick's stamp (offset 100 ms, lead −72 ms).
     @Test func aDissolveSoundsBothFilesAtTheirWeights() {
