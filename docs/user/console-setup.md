@@ -188,10 +188,11 @@ thumbnails ([Remote control](remote-control.md#citpmsex)).
 | What Fanous answers | ArtPoll and ArtAddress, with an ArtPollReply as a media server node naming its patched port-addresses, sent back to the sender | nothing; it only listens |
 | Port conflicts | a program that holds it exclusively is named by the readiness item **Art-Net port 6454 available** (`sudo lsof -nP -iUDP:6454` shows who) | the port is shared with other receivers on the Mac (sACNView, a second engine); unicast reaches only the one that opened it last; a program that holds it exclusively is named by the readiness item **sACN port 5568 available** (`sudo lsof -nP -iUDP:5568` shows who) |
 
-The ArtPollReply names the Mac's first network address, which on a Mac with
-Wi-Fi and a show adapter can be the wrong one for a desk that unicasts to
-discovered nodes, and carries no MAC address ([known limitations](reference/known-limitations.md#consoles-and-protocols)):
-enter the Mac's address on the desk by hand.
+The ArtPollReply names the address and MAC address of the Mac's network
+interface on the desk's subnet, so a desk that unicasts to discovered nodes
+reaches the show adapter rather than the Wi-Fi. A desk on no subnet of the
+Mac (routed, or set to another range) gets the Mac's first network address:
+enter the right one on the desk by hand.
 
 ```mermaid
 flowchart TD
