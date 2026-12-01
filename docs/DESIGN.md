@@ -3569,8 +3569,10 @@ groundwork and small engine pieces first):
 - Each layer's decoder fills its PCM ring (48 kHz float, 250 ms) from the
   movie's audio track, positioned by the layer clock. Audio plays only when
   `speed == 100 %` and direction is forward; otherwise the ring is muted
-  (`[OPEN-15]` varispeed/pitch later). Freeze/scrub mute instantly, dissolve
-  crossfades audio with the video.
+  (`[OPEN-15]` varispeed/pitch later). Freeze/scrub mute when the picture
+  stops: at once with no A/V offset; with a positive `audio.offsetMs` the
+  sound plays on until the callback's clock reaches the stopping tick's
+  target (B472). A dissolve crossfades audio with the video.
 - Sync: the layer clock is master. The compositor hands the audio the
   clock's position with the tick's target, the tick's nominal presentation
   time (B320: stamped with the time of the tick, the audio ran one tick's

@@ -88,9 +88,11 @@ public final class LayerAudioChannel: @unchecked Sendable {
     private let startPending = Atomic<Bool>(false)
     /// The stamp of the last retrigger (`setState(jumped:)`) or stop (`setState(active: false)`, `end`) of the segment
     /// that was heard then (`holdSegment`): the picture shows it until then, so a callback whose buffer is heard before
-    /// it plays that segment on, straight, and a drain waits for it (B406 review, B472). A hand-over keeps it: the stop
-    /// of the file that had the channel comes first; the hold then plays at the next file's volume and pan (the same
-    /// layer's, at weight 1 on a cut). Stored after `holdSegment` (release).
+    /// it plays that segment on, straight, and a drain waits for it (B406 review, B472). Only a segment that has landed
+    /// (been heard) is held; one still waiting for its first frame stays silent. A hand-over keeps the hold: the stop of
+    /// the file that had the channel comes first. A channel goes to the next file in the tick it stops only during a
+    /// dissolve (the outgoing holds the other one); the hold then plays at the volume and pan the next file's
+    /// `setState` gives the channel. Stored after `holdSegment` (release).
     private let holdStampNanos = Atomic<UInt64>(0)
     private let holdSegment = Atomic<Int>(0)
     private let activeFlag = Atomic<Bool>(false)
@@ -121,6 +123,7 @@ public final class LayerAudioChannel: @unchecked Sendable {
     private var appliedGeneration = 0
     private var alignedGeneration = 0  // the segment whose first pull landed on the clock (B393)
     private var alignNext = true  // the channel was inactive: the next pull lands on the clock (B393)
+    private var wasHolding = false  // the last pull played a hold: when it ends on an active channel, land (B472 review)
     private var correcting = 0  // -1: playing faster (dropping frames, as a resample since B321), 1: slower (repeating), until the audio is on the clock or the drift changes sign, not only until inside the window (B394)
     private var previousGainL: Float = 0
     private var previousGainR: Float = 0
@@ -455,7 +458,9 @@ public final class LayerAudioChannel: @unchecked Sendable {
         into left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frames: Int, wantedPTS: Double, atHostNanos host: UInt64 = .max
     ) {
         let active = activeFlag.load(ordering: .acquiring)  // before the hold: a stop stores the hold first
-        var holding = host < holdStampNanos.load(ordering: .acquiring) && segmentGeneration.load(ordering: .relaxed) == holdSegment.load(ordering: .relaxed)
+        // only a segment that landed: one still waiting for its first frame (a start, a resume) was never heard (B472 review)
+        var holding = host < holdStampNanos.load(ordering: .acquiring) && !alignNext
+            && segmentGeneration.load(ordering: .relaxed) == holdSegment.load(ordering: .relaxed) && holdSegment.load(ordering: .relaxed) == alignedGeneration
         let generation = flushGeneration.load(ordering: .acquiring)
         if generation != appliedGeneration, !holding {
             appliedGeneration = generation
@@ -482,6 +487,10 @@ public final class LayerAudioChannel: @unchecked Sendable {
         var lead = 0  // frames of silence before the ring's first frame: a landing found the audio ahead of the clock
         let segment = segmentGeneration.load(ordering: .relaxed)  // ordered by the tail load above
         holding = holding && segment == holdSegment.load(ordering: .relaxed)  // an emptied ring may hold a new segment by now
+        // a hold that ends on an active channel (a pause shorter than the hold, a resume) played on past the picture: land,
+        // so the pause is heard as a gap of its own length at its time instead of the sound running ahead (B472 review)
+        if wasHolding && !holding { alignNext = true }
+        wasHolding = holding
         let handedOver = segmentOwner.load(ordering: .relaxed) != owner.load(ordering: .relaxed)
         let stale = segment == staleSegment.load(ordering: .relaxed) || handedOver
         if available > 0, stale, !holding {
@@ -580,7 +589,7 @@ public final class LayerAudioChannel: @unchecked Sendable {
             previousGainR = targetR
         }
         head.store(h + skip + consumed, ordering: .releasing)
-        if written < frames && !reachedEnd.load(ordering: .relaxed) {
+        if written < frames && !reachedEnd.load(ordering: .relaxed) && active {  // a hold that ran dry on a stopped channel is none
             underrunCount.add(1, ordering: .relaxed)
             correcting = -1  // the frames that were not there are a lag now: nudged out, however short (B394)
         }
