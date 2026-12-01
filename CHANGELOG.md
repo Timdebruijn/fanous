@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- Engine: a library file being written settles only 2 s after the listing it is compared with, not at a second scan right after the first; a test baseline race on the hosted VM fixed with it (B430 follow-up) (PR #NNN)
+- Engine: a library file being written settles only 2 s after the listing it is compared with, not at a second scan right after the first; a test baseline race on the hosted VM fixed with it (B430 follow-up) (PR #562)
 - Engine: an output on a display that has no screen yet (a hot-plug window) no longer stops the compositor: the headless driver ticks until the display's window and driver exist (PR #560)
 - CI: a draft pull request runs no jobs; marking it ready starts its run. The one macOS runner stood queued behind
   drafts while main's run waited (PR #559)
