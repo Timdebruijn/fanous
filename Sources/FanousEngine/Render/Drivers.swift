@@ -146,11 +146,26 @@ public final class DrawableLoopDriver: @unchecked Sendable {
         layer.maximumDrawableCount = 3
         layer.displaySyncEnabled = true
         let logger = Logger(label: "fanous.render")
+        var missedInRow = 0  // misses since the last tick that had a drawable; this thread only
         thread = PacedThread(name: "org.fanous.compositor", hz: fps) { target in
-            // blocks only when every drawable is still in flight (the GPU or display is behind); nil after 1 s: the tick runs
-            // without it and is counted (B275), logged the first time and then once a minute at most
-            let missed = compositor.tick(target: target, display: layer.nextDrawable())
-            if missed == 1 || (missed > 0 && missed % 60 == 0) { logger.warning("no drawable from the master display: ticking without it", metadata: ["missed": "\(missed)"]) }
+            // Blocks only when every drawable is still in flight (the GPU or display is behind). nil after its 1 s timeout
+            // (display asleep, master unplugged, GPU hung): the tick runs without it and is counted (B275), so previews, Syphon,
+            // CITP, sync and the other outputs get a tick about once a second instead of none; the 1 s wait stays (an own
+            // clock: ADR-0006). A missed tick commits its GPU work too, so in a GPU hang this thread can block in the
+            // compositor's in-flight wait after 8 of them. Logged at the first miss after a drawable, at every 60th miss in a
+            // row and once when drawables come back; a tick with a drawable logs nothing and allocates nothing here.
+            let drawable = layer.nextDrawable()
+            compositor.tick(target: target, drawable: drawable)
+            if drawable == nil {
+                compositor.missedDrawables.wrappingAdd(1, ordering: .relaxed)
+                missedInRow += 1
+                if missedInRow == 1 || missedInRow % 60 == 0 {
+                    logger.warning("no drawable from the master display: ticking without it", metadata: ["missed": "\(missedInRow)"])
+                }
+            } else if missedInRow > 0 {
+                logger.notice("drawables from the master display back after \(missedInRow) missed")
+                missedInRow = 0
+            }
         }
     }
 

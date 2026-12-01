@@ -167,15 +167,19 @@ struct CompositorIdleTests {
         #expect(rig.compositor.gpuErrors.load(ordering: .relaxed) == 0)
     }
 
-    /// B275: a display tick without a drawable (`nextDrawable()` timed out) still runs and is counted; before, the driver
-    /// returned without ticking and nothing counted it. The tick count and the drawables-missed count both advance.
-    @Test func aDisplayTickWithoutADrawableRunsAndIsCounted() throws {
-        let rig = try Rig(idleWork: false, offscreen: true)
-        #expect(rig.compositor.tick(target: 3600, display: nil) == 1)
-        #expect(rig.compositor.tick(target: 3600 + 1 / 60, display: nil) == 2)
-        #expect(rig.compositor.missedDrawables.load(ordering: .relaxed) == 2)
-        #expect(rig.compositor.ticks.load(ordering: .relaxed) == 2, "both ticks ran")
-        #expect(rig.centre() > 0, "and drew the canvas")
+    /// B275: a display driver whose `nextDrawable()` returns nil still ticks the compositor and counts the miss; before, it
+    /// returned without ticking. A layer with no device hands out nil at once (0.1 ms measured), so the test waits out no
+    /// 1 s timeout; nothing is on screen and no output is bound. The stop joins the driver's thread.
+    @Test func aDisplayDriverWithoutDrawablesStillTicksAndCountsTheMisses() async throws {
+        let rig = try Rig(idleWork: false, offscreen: false)
+        let driver = DrawableLoopDriver(layer: CAMetalLayer(), fps: 60, compositor: rig.compositor)
+        let ticks = { rig.compositor.ticks.load(ordering: .relaxed) }, missed = { rig.compositor.missedDrawables.load(ordering: .relaxed) }
+        let ran = await waitUntil { ticks() >= 2 && missed() >= 2 }
+        let stopped = driver.stop(timeout: 10)
+        #expect(ran, "ticks \(ticks()), missed \(missed())")
+        #expect(stopped, "the driver's thread exited")
+        let canvas = rig.compositor.readback(canvas: 1)
+        #expect(canvas.rgba[(canvas.height / 2 * canvas.width + canvas.width / 2) * 4] > 150, "the ticks drew the canvas")
     }
 
     @Test func handOffStillRunsWhileUnwatched() throws {
