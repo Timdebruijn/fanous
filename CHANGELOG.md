@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- Engine: a movie whose audio track the engine does not read plays its picture without sound, with a yellow Warning and the reason on its layer, instead of failing to open (B471) (PR #N)
+- Engine: a movie whose audio track the engine does not read plays its picture without sound, with a yellow Warning and the reason on its layer, instead of failing to open (B471) (PR #513)
 
 - Web: svelte 5.59.1 → 5.59.2, runtime fixes (stale derived after a disconnect, effect flushing) (PR #506)
 
