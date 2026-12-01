@@ -10,8 +10,9 @@ import Logging
 import Synchronization
 
 /// Show mode on disk (`show-state.json`): written on enter (refreshed every 30 s, when the current cue changes, and
-/// when the UI, OSC and MIDI values or the playback positions changed, looked at once a second), removed on leave — and every clean stop leaves show mode. A file still there at start means the last run ended uncleanly (crash, kill -9, power
-/// loss) or was an Engine › Restart Engine: show mode resumes when the file is young enough (`maxAge`).
+/// when the UI, OSC and MIDI values or the playback positions changed, looked at once a second), removed on leave —
+/// and every clean stop leaves show mode. A file still there at start means the last run ended uncleanly (crash,
+/// kill -9, power loss) or was an Engine › Restart Engine: show mode resumes when the file is young enough (`maxAge`).
 public struct ShowModeState: Codable, Equatable, Sendable {
     public var on: Bool
     /// When show mode was entered (seconds since 1970); kept across a resume.

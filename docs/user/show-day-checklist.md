@@ -203,7 +203,29 @@ projectors may blank for a moment.
 The engine writes its show-mode state to disk every 30 seconds, with the
 current cue and the values the cues hold, which it also writes whenever
 the cue list changes (Go, Back, Go to, a follow, a timecode trigger, an
-edit of the cue list).
+edit of the cue list). Once a second it also writes the values the UI, OSC
+and MIDI set and where each layer's clip is, when they changed.
+
+What a resume of show mode brings back:
+
+- The current cue and the values the cues hold, exactly.
+- The values the UI, OSC and MIDI set, as they were at most a second
+  before the engine stopped. They take part in Who controls as before:
+  under **Console and Fanous, latest change wins** the console wins every
+  value it sends other than the channel's default, since its first packet
+  after the start is a change after them; under **highest value wins** the
+  higher one wins. The 10 minutes after which UI and MIDI values let go of
+  a live console count again from the start.
+- Each layer's clip, back at the frame it showed when the state was last
+  written: up to a second before the engine stopped, and the time the
+  engine was down is not made up, so a clip lined up by eye with music is
+  late by about that much. A paused clip stays paused at its frame and a
+  clip that had played once to its end stays ended. Layers that chase
+  timecode or follow a sync master follow their clock instead; a layer
+  whose file is gone, or has another length now, starts at the beginning.
+- Not back: the console's values until its next packet (sACN about a
+  second, Art-Net up to 4 seconds), the logins, and the acknowledgements of
+  readiness items.
 
 ```mermaid
 flowchart TD
@@ -214,7 +236,7 @@ flowchart TD
   why -- "power cut" --> login["After the Mac is up and the show user logged in, the engine starts"]
   auto --> age{"Last write under 2 hours old?"}
   login --> age
-  age -- yes --> resume["Back in show mode: display modes kept, ingest paused, cursor hidden, the current cue current again"]
+  age -- yes --> resume["Back in show mode: display modes kept, ingest paused, cursor hidden, the current cue current again, UI, OSC and MIDI values and clips back"]
   age -- no --> normal
   resume --> banner["Status bar: 'Show mode resumed after the engine restarted at HH:MM'"]
 ```
@@ -237,9 +259,10 @@ kept show mode on; check the outputs." instead.
 2. Every iPad logs in again: the logins did not survive the restart. The
    app window on the Mac needs no login.
 3. Operator: the cue that was current is current again with the values
-   the cues held; clips started again from their first frame, except on
-   layers that chase timecode, and a timecode trigger that fell meanwhile
-   did not fire. Check the picture; Go fires the next cue.
+   the cues held and the values set from the UI, OSC and MIDI; clips play
+   on from where they were, up to a second back, and a timecode trigger
+   that fell meanwhile did not fire. Check the picture; Go fires the next
+   cue.
 4. Programmer, on the System screen: the red banner "Show mode is on with
    blocking items" when an acknowledged item failed again; acknowledgements
    did not survive either. Acknowledge them again.

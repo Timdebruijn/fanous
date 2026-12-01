@@ -571,8 +571,9 @@ then save a named version.
 Engine › **Restart Engine**: the outputs go black for a moment and the UI
 reloads; every iPad logs in again; the console's values apply again at once
 and playback positions start over. Avoid it during a show; if show mode is
-on, the engine comes back in show mode and the displays keep their modes
-([Show-day checklist](show-day-checklist.md#what-comes-back-after-the-engine-stops)).
+on, the engine comes back in show mode, the displays keep their modes, the
+cue list, the UI, OSC and MIDI values come back and clips play on from where
+they were ([Show-day checklist](show-day-checklist.md#what-comes-back-after-the-engine-stops)).
 Quitting the app does not stop the engine unless you choose **Stop Engine
 and Quit** in the quit question; **Stop Engine…** does, and **Start
 Engine** starts it again.

@@ -51,12 +51,13 @@ are the programmer's and are refused while the show is locked
 - When show mode comes back after a crash or Engine › Restart Engine, the
   cue that was current is current again and every value the cues held is
   back as it was, a fade that was running at its end: no fade runs again
-  and no follow fires; Go and Back go where they would have gone. Values a
-  console or the UI set are not cue values and do not come back from the
-  cue list, and clips start again from their first frame, except on layers
-  that chase timecode. A timecode trigger that fell while the engine was
-  down does not fire, nor one on the first frame it receives: press Go. Any
-  other start has no cue current ("No cue fired yet").
+  and no follow fires; Go and Back go where they would have gone. The
+  values the UI, OSC and MIDI set come back too, and each clip plays on
+  from where it was ([what comes back](show-day-checklist.md#what-comes-back-after-the-engine-stops)).
+  The console's values come back with its next packet. A timecode trigger
+  that fell while the engine was down does not fire, nor one on the first
+  frame it receives: press Go. Any other start has no cue current ("No cue
+  fired yet").
 
 ## Build a cue
 
@@ -318,8 +319,8 @@ so set them before you lock.
   incoming time, with three frames to spare after the start.
 - Lock the show (L), so a stray click cannot change a cue; GO, Back, Go to
   and the timecode switch keep working.
-- After a crash or an engine restart in show mode the current cue and its
-  values come back, but clips start again from their first frame (except
-  on layers that chase timecode) and a trigger that fell meanwhile does not
-  fire: check the picture, press Go for a missed trigger.
+- After a crash or an engine restart in show mode the current cue, its
+  values and the UI, OSC and MIDI values come back and clips play on from
+  where they were, up to a second back; a trigger that fell meanwhile does
+  not fire: check the picture, press Go for a missed trigger.
 - Something wrong on the night: [Troubleshooting](troubleshooting.md).
