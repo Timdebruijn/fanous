@@ -180,6 +180,9 @@ public final class Compositor: @unchecked Sendable {
     public let completed = Atomic<Int>(0)
     public let gpuErrors = Atomic<Int>(0)
     public let outputEncoderFailures = Atomic<Int>(0)
+    /// Display ticks that got no drawable from `nextDrawable()` (its 1 s timeout: display asleep, master unplugged, GPU hung) and ran
+    /// without one, counted by `DrawableLoopDriver` (B275).
+    public let missedDrawables = Atomic<Int>(0)
     /// Ticks that encoded no GPU work because nobody watched, and ticks that reused the last canvas (nothing changed).
     public let idleTicks = Atomic<Int>(0)
     public let reusedCanvases = Atomic<Int>(0)
