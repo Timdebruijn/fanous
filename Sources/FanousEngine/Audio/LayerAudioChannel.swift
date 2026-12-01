@@ -459,8 +459,9 @@ public final class LayerAudioChannel: @unchecked Sendable {
     ) {
         let active = activeFlag.load(ordering: .acquiring)  // before the hold: a stop stores the hold first
         // only a segment that landed: one still waiting for its first frame (a start, a resume) was never heard (B472 review)
-        var holding = host < holdStampNanos.load(ordering: .acquiring) && !alignNext
-            && segmentGeneration.load(ordering: .relaxed) == holdSegment.load(ordering: .relaxed) && holdSegment.load(ordering: .relaxed) == alignedGeneration
+        let stamp = holdStampNanos.load(ordering: .acquiring)
+        let held = holdSegment.load(ordering: .relaxed)  // after the stamp (acquire): a new stamp comes with its segment
+        var holding = host < stamp && !alignNext && segmentGeneration.load(ordering: .relaxed) == held && held == alignedGeneration
         let generation = flushGeneration.load(ordering: .acquiring)
         if generation != appliedGeneration, !holding {
             appliedGeneration = generation
