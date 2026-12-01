@@ -422,9 +422,11 @@ public enum Readiness {
         add("thermal", "Thermal state nominal", thermal == .nominal || thermal == .fair, thermal == .nominal ? "nominal" : "\(thermal)", "Let the machine cool down, improve airflow")
         // nil: the volume has not answered in time (a stalled network mount, B197); disk and library fail, Spotlight is manual
         let volume = readVolume(context.libraryRoot, timeout: context.volumeTimeout, read: context.readVolume)
+        // a late answer (B231) says so: it was read before this check started
+        let late = volume?.answeredIn.map { String(format: ", answered in %.1f s", $0) } ?? ""
         add(
             "disk", "Free disk > 10 %", volume.map { $0.disk.fraction > 0.10 } ?? false,
-            volume.map { String(format: "%.0f %% free (%.1f GB)", $0.disk.fraction * 100, $0.disk.freeGB) } ?? notAnswering,
+            volume.map { String(format: "%.0f %% free (%.1f GB)", $0.disk.fraction * 100, $0.disk.freeGB) + late } ?? notAnswering,
             volume == nil ? "Reconnect the library volume, or copy the library to the internal disk" : "Free space on the library volume")
         let memory = memoryHeadroom()
         add("memory", "Memory headroom", memory > 0.15, String(format: "%.0f %% free", memory * 100), "Quit other applications")
@@ -490,7 +492,7 @@ public enum Readiness {
             context.maskImagesMissing.isEmpty ? "found, or none in use" : "missing, covering nothing: \(context.maskImagesMissing.joined(separator: "; "))",
             "Put the greyscale file in the library under that folder and file number, or change the mask (Outputs › Warp & Slices › Mask)", failing: .warn)
         let local = volume?.local ?? false
-        add("library", "Library on a local volume", local, volume == nil ? notAnswering : (local ? "local" : "network or removable volume"), "Copy the library to the internal disk")
+        add("library", "Library on a local volume", local, volume == nil ? notAnswering : (local ? "local" : "network or removable volume") + late, "Copy the library to the internal disk")
         // Spotlight Privacy exclusions are root-only (`mdutil -P`, .Spotlight-V100), so the item reads the volume switch only (B182)
         let spotlight = volume.flatMap { spotlightIndexing(volume: $0.volume) }
         add(
@@ -571,6 +573,8 @@ public enum Readiness {
         var local: Bool
         /// The volume's mount point, for `mdutil`.
         var volume: String
+        /// B231: set on an answer that came after its check's deadline, which the next check took: how long the read took.
+        var answeredIn: Double? = nil
     }
 
     static let notAnswering = "library volume not answering"
@@ -590,11 +594,18 @@ public enum Readiness {
     }
 
     static let volumeReads = Mutex<[String: VolumeRead]>([:])
+    /// B231: per path, the last read that returned and that no check has taken yet, with how long it took and when it
+    /// returned (uptime): one older than `lateAnswerLife` (two 30 s show-mode checks) is not taken.
+    static let unreadAnswers = Mutex<[String: (volume: LibraryVolume, at: Double)]>([:])
+    static let lateAnswerLife: Double = 60
 
     /// `read(path)` on a helper thread; nil when it has not returned within `timeout` (B197). A hung filesystem call
     /// cannot be killed, so its thread stays until the kernel gives up; every later check of the same path joins that
     /// read and waits at most `timeout` again rather than starting another. So at most one thread per library path is
-    /// ever stuck, however long show mode runs the checks every 30 s.
+    /// ever stuck, however long show mode runs the checks every 30 s. A read that returns after its check gave up is not
+    /// lost: the next check that is not answered in time takes it, once, with `answeredIn` (B231), so a volume slower than
+    /// the deadline at every read (an SMB mount whose statfs takes 4 s) fails the first check only, and one that then
+    /// hangs reads "not answering" again from the check after.
     static func readVolume(_ path: String, timeout: Double, read: @escaping @Sendable (String) -> LibraryVolume) -> LibraryVolume? {
         let (pending, start) = volumeReads.withLock { reads in
             if let pending = reads[path] { return (pending, false) }
@@ -606,14 +617,20 @@ public enum Readiness {
         if start {
             // its own thread, not the global queue: with the pool's threads blocked elsewhere a queued read never starts
             Thread.detachNewThread {
-                let volume = read(path)
+                let began = ProcessInfo.processInfo.systemUptime
+                var volume = read(path)
                 pending.result.withLock { $0 = volume }
+                let now = ProcessInfo.processInfo.systemUptime
+                volume.answeredIn = now - began
+                unreadAnswers.withLock { $0[path] = (volume, now) }
                 volumeReads.withLock { $0[path] = nil }
                 pending.done.leave()
             }
         }
-        guard pending.done.wait(timeout: .now() + timeout) == .success else { return nil }
-        return pending.result.withLock { $0 }
+        let answered = pending.done.wait(timeout: .now() + timeout) == .success
+        let unread = unreadAnswers.withLock { $0.removeValue(forKey: path) }
+        if answered { return pending.result.withLock { $0 } }
+        return unread.flatMap { ProcessInfo.processInfo.systemUptime - $0.at < lateAnswerLife ? $0.volume : nil }
     }
 
     /// How long a probe tool may take (B187). Measured on an M1 Pro, 2026-11-16, 20 runs each at load average 6–11:

@@ -1155,6 +1155,41 @@ struct ShowControlTests {
         #expect(Readiness.check(context, acknowledged: []).first { $0.id == "disk" }?.detail != "library volume not answering")
     }
 
+    /// B231: a library volume that answers, but later than the deadline at every read (an SMB mount whose statfs takes
+    /// 4 s), fails the first check only: the next check takes the late answer of the read before, once, saying how long it
+    /// took. A read that then hangs reads "not answering" again from the check after, and so does an answer older than
+    /// `lateAnswerLife`. The old check threw the late answer away and failed every time. The reads are held by the test;
+    /// the deadline only has to pass while a read is held, never to be met.
+    @Test(.offPool) func aSlowLibraryVolumeIsReadLate() async throws {
+        let first = Hold(), second = Hold()
+        defer {
+            first.done()
+            second.done()
+        }
+        let reads = Atomic<Int>(0)
+        var context = ReadinessContext()
+        let path = "/b231-\(UUID().uuidString)"
+        context.libraryRoot = path
+        context.volumeTimeout = 0.2
+        context.readVolume = { _ in
+            if reads.add(1, ordering: .relaxed).newValue == 1 { first.wait() } else { second.wait() }
+            return Readiness.libraryVolume(NSHomeDirectory())
+        }
+        let detail = { (id: String) in Readiness.check(context, acknowledged: []).first { $0.id == id }?.detail ?? "" }
+        #expect(detail("disk") == "library volume not answering", "the first read was held past the deadline")
+        first.signal()  // the first read answers after its check gave up
+        #expect(await waitUntil { Readiness.volumeReads.withLock { $0[path] == nil } })
+        let late = detail("library")  // the second read is held: this check takes the first read's answer
+        #expect(late.hasPrefix("local, answered in ") && late.hasSuffix(" s"), "the late answer was not taken: \(late)")
+        #expect(detail("disk") == "library volume not answering", "a late answer was taken twice")
+        #expect(reads.load(ordering: .relaxed) == 2, "a check started a read beside the held one")
+        // an answer past its life is not taken
+        var old = Readiness.libraryVolume(NSHomeDirectory())
+        old.answeredIn = 4
+        Readiness.unreadAnswers.withLock { $0[path] = (old, ProcessInfo.processInfo.systemUptime - Readiness.lateAnswerLife - 1) }
+        #expect(detail("disk") == "library volume not answering", "an answer older than its life was taken")
+    }
+
     /// B197: readiness requests behind a hung run (the 30 s timer, Run checks) coalesce into one waiting run, and a
     /// request while that run is running still leads to one more run after it.
     @Test func readinessRequestsBehindAHungRunCoalesce() async throws {
