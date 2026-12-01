@@ -175,6 +175,39 @@ struct ArtNetMergeTests {
         #expect(table.slots(for: a0)?.prefix(2) == [0, 0] && !table.takeNotices().contains { $0.kind == .mergeJoined }, "\(mode): after both stopped")
     }
 
+    /// A sender that was ALONE gives way after the takeover time (the loss timeout, at least 4.5 s), not the 10 s hold: B
+    /// starting 9 s after A stopped shows exactly its own frame (the universe was lost and black since 2.5 s; with the
+    /// hold, A's old look came back for a second). A lone sender on its 4 s keep-alive is never dropped: a newcomer at any
+    /// phase between two keep-alives merges with it.
+    @Test(arguments: [UniverseSettings.ArtnetMerge.htp, .ltp]) func aLoneSenderGivesWayAfterTheTakeoverTime(mode: UniverseSettings.ArtnetMerge) {
+        var state = ArtNetUniverseState()
+        _ = state.apply(Self.frame([255, 5]), from: "10.0.0.1", at: 0, merge: mode)
+        _ = state.apply(Self.frame([0, 0]), from: "10.0.0.2", at: 9, merge: mode)
+        #expect(state.slots?.prefix(2) == [0, 0] && state.notice != .mergeJoined, "\(mode)")
+        for phase in stride(from: 0.5, through: 3.9, by: 0.4) {
+            var idle = ArtNetUniverseState()
+            for t in stride(from: 0.0, through: 12, by: 4) { _ = idle.apply(Self.frame([255, 5]), from: "10.0.0.1", at: t, merge: mode) }
+            _ = idle.apply(Self.frame([0, 0]), from: "10.0.0.2", at: 12 + phase, merge: mode)
+            #expect(idle.merging && idle.notice == .mergeJoined, "\(mode): a keep-alive every 4 s, B at +\(phase) s")
+        }
+    }
+
+    /// One source silent past the hold, dropped by a streaming third address's packet, which then joins: the leave is
+    /// reported before the join.
+    @Test func aLeaveAndAJoinInOnePacketAreBothReported() {
+        var table = Self.table(.htp)
+        _ = table.apply(artnet: Self.frame([200]), from: "10.0.0.1", at: 0)
+        _ = table.apply(artnet: Self.frame([50]), from: "10.0.0.2", at: 0.1)
+        for t in stride(from: 0.5, through: 9.5, by: 0.5) {
+            _ = table.apply(artnet: Self.frame([50]), from: "10.0.0.2", at: t)
+            _ = table.apply(artnet: Self.frame([90]), from: "10.0.0.3", at: t + 0.01)  // ignored while two merge
+        }
+        _ = table.takeNotices()
+        _ = table.apply(artnet: Self.frame([90]), from: "10.0.0.3", at: 10.2)
+        let notices = table.takeNotices()
+        #expect(notices.map(\.kind) == [.mergeLeft, .mergeJoined] && notices.map(\.other) == ["10.0.0.1", "10.0.0.3"])
+    }
+
     /// A cancel from a third address does nothing in a merge mode either.
     @Test func cancelFromAThirdAddressDoesNothing() {
         var table = Self.table(.htp)

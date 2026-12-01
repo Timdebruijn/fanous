@@ -275,7 +275,9 @@ They apply at once and are part of the project and of undo.
 >   console that starts up with all channels at zero does not black the
 >   universe.
 > - When one console stops, its levels stay in the merge for 10 s; then the
->   universe jumps to the other console's levels (both modes).
+>   universe jumps to the other console's levels (both modes). A console that
+>   was the only sender and has been silent for Signal lost after (at least
+>   4.5 s) is no longer a sender: the next console to send starts afresh.
 > - AcCancelMerge from one of the two consoles makes it the only source at
 >   its next packet; every other console is left out until that one has been
 >   silent for 10 s or this setting is changed. Only the source text shows it

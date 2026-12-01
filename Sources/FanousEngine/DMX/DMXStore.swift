@@ -254,7 +254,9 @@ public final class DMXStore: @unchecked Sendable {
         let old = table.settings
         table.configure(settings, at: now)
         // a changed Art-Net merge mode changes what the universe shows at once (B502)
-        for id in Set(old.keys).union(settings.keys) where old[id]?.artnetMerge ?? .standby != settings[id]?.artnetMerge ?? .standby {
+        // only where something is received: a lost universe's held values stamped now would beat newer UI values (LTP)
+        for id in Set(old.keys).union(settings.keys)
+        where old[id]?.artnetMerge ?? .standby != settings[id]?.artnetMerge ?? .standby && table.status(for: id, at: now).active {
             resolve(universe: id, at: now, receivedAt: 0)
         }
         refreshInterfaces()

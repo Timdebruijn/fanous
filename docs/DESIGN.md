@@ -859,8 +859,13 @@ three existing modes and their footprints alone.
     console back within the hold is still in the merge, and its first frame
     writes the slots that differ from its last one.
   - A sender that is the only source (alone, after the other left, after a
-    cancel's discard ended, or a newcomer after a lone sender has been silent
-    past the hold, which then gives way) shows its full frame.
+    cancel's discard ended, or a newcomer after a lone sender gave way) shows
+    its full frame. A console that was the only sender and has been silent for
+    the takeover time (the loss timeout, at least 4.5 s, as in `standby`) is no
+    longer a sender; the 10 s hold is for a source that fails while merging. A
+    lone sender on its 4 s keep-alive stays one.
+    A leave and a join in one packet (a third address's packet drops a source
+    silent past the hold and joins) are both reported, the leave first.
   - A source silent for 10 s (`ArtNetUniverseState.mergeHold`, page 66)
     leaves, at a packet or at the 0.5 s tick, and the other's full frame
     shows (the visible jump; in LTP, a slot the leaver set falls to the
@@ -868,7 +873,9 @@ three existing modes and their footprints alone.
     stays and the last merge result holds. The universe's own loss handling
     (its last packet against its loss timeout) starts only when neither
     sender sends, so it can fire while two silent senders are still held.
-    A leave reaches the layers at that tick; a mode change at once.
+    A leave reaches the layers at that tick; a mode change at once, on a
+    universe that is receiving (a lost universe's held values are not
+    restamped, so newer UI values keep their layers under latest change wins).
   - AcCancelMerge counts only from one of the two senders (as in `standby`,
     §6.5): the asker's next accepted packet makes it the only source with
     its full frame, and every other address is discarded (counted as

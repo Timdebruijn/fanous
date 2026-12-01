@@ -356,14 +356,33 @@ struct UniverseSettingsEngineTests {
         #expect(Self.intensity(store, at: 10.5)?.raw == 0x4040, "A left at the tick: B's level at once")
         #expect(lines.all.withLock { $0.contains { $0.hasPrefix("Art-Net sender left the merge") } })
 
+        // on the real clock: the settings apply at the engine's now, and only to a universe that is receiving
         let modes = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        let t0 = DMXStore.now
         modes.queue.sync {
-            modes.receive(artnet: Self.frame(0x40), from: "10.0.0.1", at: 0)
-            modes.receive(artnet: Self.frame(0x80), from: "10.0.0.2", at: 0.1)
+            modes.receive(artnet: Self.frame(0x40), from: "10.0.0.1", at: t0)
+            modes.receive(artnet: Self.frame(0x80), from: "10.0.0.2", at: t0 + 0.01)
         }
-        #expect(Self.intensity(modes, at: 0.1)?.raw == 0x4040)
+        #expect(Self.intensity(modes, at: t0 + 0.01)?.raw == 0x4040)
         modes.setUniverseSettings([Self.a0: settings])
-        #expect(Self.intensity(modes, at: 0.2)?.raw == 0x8080, "standby→htp: the maximum at once")
+        #expect(Self.intensity(modes, at: DMXStore.now)?.raw == 0x8080, "standby→htp: the maximum at once")
+    }
+
+    /// B502: changing the mode of a universe that is lost does not restamp its held values: under latest change wins a
+    /// newer UI value keeps the layer.
+    @Test func aModeChangeOnALostUniverseKeepsNewerUIValues() {
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        store.setPolicy(.ltp, for: .layer(1))
+        store.queue.sync {
+            store.receive(artnet: Self.frame(0x40), from: "10.0.0.1", at: 0)
+            store.receive(artnet: Self.frame(0x80), from: "10.0.0.2", at: 0.1)
+            store.tick(at: 3)  // lost, held
+        }
+        store.setUI(.layer(1), .layer(.intensity), raw: 1000)
+        var settings = UniverseSettings(for: Self.a0)
+        settings.artnetMerge = .htp
+        store.setUniverseSettings([Self.a0: settings])
+        #expect(Self.intensity(store, at: 3.5)?.raw == 1000 && Self.intensity(store, at: 3.5)?.source == "ui")
     }
 
     /// B502: during a cancel's discard, a discarded sender is announced once ("DMX receiving"), not again at every tick.

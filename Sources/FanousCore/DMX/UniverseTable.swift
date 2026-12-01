@@ -248,6 +248,9 @@ public struct ArtNetUniverseState: Sendable, Equatable {
     private var discardedName = ""
     /// The name of the other sender in the last merge notice (joined, left).
     var noticeOther = ""
+    /// A sender that left the merge in the same packet a newcomer joined (one silent past the hold, dropped by a third
+    /// address's packet): its leave is reported before the join (B502); empty when none.
+    var leftBeforeJoin = ""
     /// A source silent this long leaves a merge, which then exits ("held in the merge buffer for 10 seconds": Art-Net 4,
     /// Document Revision 1.4dp, printed page 66).
     public static let mergeHold: TimeInterval = 10
@@ -283,7 +286,7 @@ public struct ArtNetUniverseState: Sendable, Equatable {
         merge: UniverseSettings.ArtnetMerge = .standby
     ) -> Bool {
         setMode(merge)
-        if merge != .standby { return applyMerging(packet, from: source, at: time) }
+        if merge != .standby { return applyMerging(packet, from: source, at: time, takeover: max(timeout, Self.refreshFloor)) }
         let takeover = max(timeout, Self.refreshFloor)
         let owner = ownerIndex
         var changed = dropSilentStandby(at: time, takeover: takeover)  // a newcomer may take its place
@@ -382,7 +385,8 @@ public struct ArtNetUniverseState: Sendable, Equatable {
     ///   last merge result holds.
     /// - AcCancelMerge (from one of the two senders only, `cancelMerge`): the asker's next accepted packet makes it the
     ///   only source; every other address is discarded (counted as received, not applied) while it is live.
-    private mutating func applyMerging(_ packet: ArtDmx, from source: String, at time: TimeInterval) -> Bool {
+    /// `takeover`: the universe's standby takeover time; a LONE sender silent that long is no longer a sender.
+    private mutating func applyMerging(_ packet: ArtDmx, from source: String, at time: TimeInterval, takeover: TimeInterval) -> Bool {
         if merged.isEmpty { merged = [UInt8](repeating: 0, count: 512) }
         func isSender(_ s: Sender) -> Bool { s.host == source && s.physical == packet.physical }
         var changed = dropSilentMergeSources(at: time)
@@ -390,9 +394,11 @@ public struct ArtNetUniverseState: Sendable, Equatable {
             return true  // discarded: the universe is receiving, nothing applies (the text names the sender the cancel left out)
         }
         var index = senders.firstIndex(where: isSender)
-        if index == nil, senders.count == 1, time - senders[0].lastSeen > Self.mergeHold {
-            // a lone sender silent past the hold gives way: the newcomer is an only source with its full frame, not a
-            // join merged with the old frame (that showed the old look and clip for a packet)
+        if index == nil, senders.count == 1, time - senders[0].lastSeen > takeover {
+            // a sender that was alone and has been silent for the takeover time gives way (the 10 s hold is for a source
+            // that fails while merging): the newcomer is an only source with its full frame, not a join merged with the
+            // old frame (that showed an old look and clip after the universe went lost). A lone sender on its 4 s
+            // keep-alive stays a sender (`refreshFloor`).
             senders.removeAll()
             changed = true
         }
@@ -410,8 +416,9 @@ public struct ArtNetUniverseState: Sendable, Equatable {
         let ltp = mode == .ltp
         let accepted = ltp && senders.count == 2 && !joined
             ? senders[found].take(packet, at: time, ltpInto: &merged) : senders[found].take(packet, at: time)
-        // one notice slot: after the lone-sender rule above, a leave or stop in `dropSilentMergeSources` and a join in one
-        // packet need a pair silent past the hold and a third address joining at once; then the join, the later event, wins
+        // one source silent past the hold, dropped by a streaming third address's packet that then joins: the leave is kept
+        // for the table to report before the join
+        if joined, notice == .mergeLeft { leftBeforeJoin = noticeOther }
         if joined {
             notice = .mergeJoined
             noticeOther = senders[found].name
@@ -672,6 +679,10 @@ public struct UniverseTable: Sendable {
         for id in fed {
             guard let i = entries.index(forKey: id), let kind = entries.values[i].artnet.notice else { continue }
             entries.values[i].artnet.notice = nil
+            if !entries.values[i].artnet.leftBeforeJoin.isEmpty {
+                notices.append(Notice(universe: id, kind: .mergeLeft, source: entries.values[i].artnet.lastSource, other: entries.values[i].artnet.leftBeforeJoin))
+                entries.values[i].artnet.leftBeforeJoin = ""
+            }
             notices.append(
                 Notice(
                     universe: id, kind: kind, source: entries.values[i].artnet.lastSource, silence: entries.values[i].artnet.silence,
