@@ -251,7 +251,8 @@ import Testing
         #expect(showsDisplay(), "the capture poll cleared the error, or the status no longer shows the display")
         catalog.update(running: LiveCatalog.screens([other, display], bound: ["uuid-b"]))
         #expect(await waitUntil { !input.alive }, "the display bound as an output was not halted")
-        #expect(layers[0].mediaStatus.withLock { $0.error } == "not running")
+        // the loader halts the input first and writes the status after it (B401)
+        #expect(await waitUntil { layers[0].mediaStatus.withLock { $0.error } == "not running" })
         #expect(Self.take(layers[0]) == nil)
     }
 
