@@ -92,7 +92,7 @@ struct DMXQueueTests {
     /// `JSONEncoder` made of the same snapshot: equal as a document, every key, absent optional and number. At the limits
     /// with UI values (internal values and UI expiry filled), and console only; the caps' keys (limits, conflict,
     /// universesRefused) are compared in `DMXStateBoundsTests.theLiveDocumentSaysWhatTheCapsDid`. A field added to
-    /// `LiveSnapshot` or a type it holds and not to its `json` fails here.
+    /// `LiveSnapshot` or a type it holds and not to its `json` fails here (an optional one once one of these stores fills it).
     @Test func theLiveDocumentIsBuiltDirectly() throws {
         for store in [Self.full(), Self.full(layers: 16, ui: false)] {
             let snapshot = store.snapshot(at: 2)

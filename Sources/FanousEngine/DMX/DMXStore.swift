@@ -67,9 +67,10 @@ public struct LiveSnapshot: Encodable, Sendable {
 }
 
 // B24: the live document's `dmx` built directly, equal to `JSONValue(encoding:)` of the same value (keys, nil optionals
-// absent, every number a `.number`) without that encode-then-decode round trip, which cost the 10 Hz feed 40 ms per tick
+// absent, every number a `.number`) without that encode-then-decode round trip, which cost the 10 Hz feed about 40 ms per tick
 // at 16 layers and more than the 100 ms between ticks at 32 (optimised build). A field added to one of these types must be
-// added here too: `DMXQueueTests.theLiveDocumentIsBuiltDirectly` compares the two and fails until it is.
+// added here too: `DMXQueueTests.theLiveDocumentIsBuiltDirectly` and `DMXStateBoundsTests.theLiveDocumentSaysWhatTheCapsDid`
+// compare the two and fail until it is (an optional field once their stores fill it).
 extension LiveSnapshot {
     var json: JSONValue {
         var object: [String: JSONValue] = [
@@ -79,7 +80,9 @@ extension LiveSnapshot {
             "internalValues": .object(internalValues.mapValues { .array($0.map(\.json)) }),
             "uiExpiresIn": .object(uiExpiresIn.mapValues { .number($0) }),
         ]
-        if let universesRefused { object["universesRefused"] = ["packets": .number(Double(universesRefused.packets)), "ageSeconds": .number(universesRefused.ageSeconds)] }
+        if let refused = universesRefused {
+            object["universesRefused"] = ["packets": .number(Double(refused.packets)), "ageSeconds": .number(refused.ageSeconds)]
+        }
         return .object(object)
     }
 }
