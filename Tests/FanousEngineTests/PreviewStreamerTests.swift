@@ -108,10 +108,11 @@ struct PreviewStreamerTests {
         let rig = try EncoderRig()
         #expect(await rig.run { rig.streamer.hasEncoder && rig.frames.withLock { $0.count } >= 2 })
         rig.streamer.refuseEncodes(kVTInvalidSessionErr)
-        // dropped, made again at once (the first remake), refused again, dropped: then held on a clock that stands still
-        #expect(await rig.run { rig.streamer.recovery.remakes == 1 && !rig.streamer.hasEncoder })
+        // dropped, made again at once (the first remake), refused again, dropped: the window starts after the second drop
+        #expect(await rig.run { rig.streamer.dropCount >= 2 }, "the remade session was not refused and dropped")
         await rig.run(previewFrames: 20)
         #expect(rig.streamer.recovery == (1, 1), "a remake within the bound, or a second loss line")
+        #expect(rig.streamer.dropCount == 2)
         #expect(!rig.streamer.hasEncoder)
         rig.clock.withLock { $0 += .seconds(1) }
         #expect(await rig.run { rig.streamer.recovery.remakes == 2 }, "no remake once the bound passed")

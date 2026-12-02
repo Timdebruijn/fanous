@@ -225,6 +225,11 @@ canvas fallback") or "no preview · at most 8 preview streams…". Such a
 preview does not come back by itself: open the screen again once another
 preview is closed.
 
+An H.264 preview that stops for up to about a second and then continues,
+with "preview encoder lost; making a new one" and "preview encoder delivering
+again" in the log, is the engine making its encoder again after macOS ended
+it; the preview keeps its last picture meanwhile.
+
 ## The console moves nothing
 
 The universe pill is green but the layer does not follow the desk.
@@ -635,7 +640,8 @@ dropped" after "media open not answering", "audio output opened" (it names the
 device it opened) after
 "audio output unavailable", "audio output restarted" or "audio output device
 not connected", "autosave works again", "preview encoder ready" after "not
-ready after 5 s", "CITP PLoc beacon every 5 s" after "CITP PLoc beacon
+ready after 5 s", "preview encoder delivering again" after "preview encoder
+lost; making a new one", "CITP PLoc beacon every 5 s" after "CITP PLoc beacon
 failed", "CITP client caught up" after "CITP client behind", "client caught
 up; snapshot sent" after "client lagging; live patches dropped", "watchdog: …
 moves again", "DMX limits: nothing refused for a minute", and the readiness

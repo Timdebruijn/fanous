@@ -96,8 +96,9 @@ public final class PreviewStreamer: @unchecked Sendable {
     /// Preview queue: "preview encoder lost" was logged and no frame was delivered since: further losses and the "ready"
     /// of the sessions made again log nothing until one is, which logs "preview encoder delivering again" (B42: warning).
     private var lossLogged = false
-    /// Preview queue: lines "preview encoder lost" written (tests).
+    /// Preview queue: lines "preview encoder lost" written, sessions dropped (tests).
     private(set) var lossesLogged = 0
+    private(set) var drops = 0
     /// Tests: the encode call returns this status instead of encoding (a refused call, whose callback never runs).
     var refusedEncodeStatus: OSStatus?
     private let uniforms: MTLBuffer
@@ -431,7 +432,9 @@ public final class PreviewStreamer: @unchecked Sendable {
 
     /// Preview queue: the last H.264 viewer left, so the session goes (the canvas streamer lives as long as the engine).
     private func releaseSessionIfUnwanted() {
-        guard let session, !wantsH264 else { return }
+        guard !wantsH264 else { return }
+        lossLogged = false  // the viewers left: the next session's "ready" is logged again
+        guard let session else { return }
         VTCompressionSessionInvalidate(session)
         self.session = nil
         avcC = []  // the next session's first frame sends its description
@@ -509,6 +512,7 @@ public final class PreviewStreamer: @unchecked Sendable {
         VTCompressionSessionInvalidate(session)
         self.session = nil
         remakePending = true
+        drops += 1
         guard !lossLogged else { return }
         lossLogged = true
         lossesLogged += 1
@@ -520,6 +524,8 @@ public final class PreviewStreamer: @unchecked Sendable {
     func invalidateSessionAsTheSystemWould() { queue.sync { if let session { VTCompressionSessionInvalidate(session) } } }
     /// Tests: `remakes` and `lossesLogged`, read on the preview queue.
     var recovery: (remakes: Int, lossesLogged: Int) { queue.sync { (remakes, lossesLogged) } }
+    /// Tests: `drops`, read on the preview queue.
+    var dropCount: Int { queue.sync { drops } }
     /// Tests: sets `refusedEncodeStatus` on the preview queue.
     func refuseEncodes(_ status: OSStatus?) { queue.sync { refusedEncodeStatus = status } }
 
