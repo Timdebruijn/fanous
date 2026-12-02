@@ -4652,9 +4652,9 @@ client, no output rendering.
    fix hints, network (interfaces, listener state, TLS fingerprint, Bonjour
    name, clients), logs (filterable tail, download), service (engine
    version, uptime, restart, install/remove agent — shell only), roles and
-   passwords, library root, audio device, backup (v2). The capture
-   permissions moved to the Inputs screen (B137 step 1); designed in §12.1,
-   not built: the audio device goes to the Outputs screen's Audio tab.
+   passwords, library root, backup (v2). The capture permissions moved to the
+   Inputs screen (B137 step 1) and the audio device to the Outputs screen's
+   Audio tab (B4, 2026-12-01), both as designed in §12.1.
 
 Keyboard: `1–7` switch screens, `Space` cue go (operator+), `Esc` closes
 panels, `Cmd/Ctrl+Z / Shift+Z` undo/redo, `L` toggles show lock (programmer,
@@ -4935,7 +4935,8 @@ is the owner's order of 2026-11-01):
    shows the need. Small row.
 5. engine + web: the audio output device and latency (B4, P1): the Audio tab
    with Device and Offset, the status bar item and the readiness item. Big
-   feature stage, unless the owner pulls it forward.
+   feature stage, unless the owner pulls it forward. Built 2026-12-01
+   (PR #528) except the status bar item.
 6. engine + web: routing (B76): `layerAudio`, the mixer's output format from
    the device's channel count (today one stereo `AVAudioSourceNode`), the
    peaks per output channel, the matrix and the pair meters. Big feature

@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- Docs: DESIGN §12 says the Outputs screen has four tabs: the Audio tab (output device and offset) is built, the output pair per layer is not (B76) (PR #648)
+- Docs: DESIGN §12 says the Outputs screen has four tabs and that the audio device sits on its Audio tab, not on System: the tab (output device and offset) is built, the output pair per layer is not (B76) (PR #648)
 - Numbering a Syphon server on the Inputs screen (`syphon.number`) works in show mode, so a server that first appears during the show is usable without leaving it; the show lock still refuses it (PR #643)
 - Web: a GO at the last cue, a Back at the first and a Go to of a missing number show the yellow banner with what to do next; a repeated refusal keeps one row in Recent messages (PR #641)
 - Readiness: item 30 "Sync machine id not shared" (`syncid`) warns, never blocks, while sync packets with this Mac's id came from another sender in the last minute (a copied `install-uuid`) and names its address; System › Sync shows its red "with this machine id" by the same rule, with the address (`live.sync.sameIdFrom`) (PR #642)
