@@ -34,8 +34,11 @@ scripts/bundle.sh                # dist/Fanous.app (ad-hoc signed; CODESIGN_IDEN
 ```
 
 An isolated engine (tests, a second engine next to a running one):
-`FANOUS_HOME=DIR` (an absolute path; with anything else `fanousd`, `reset-tls`
-and `fanous-bench` stop before they touch a file, exit status 64) puts everything the engine keeps under `DIR`
+`FANOUS_HOME=DIR` (an absolute path; set but empty or relative, the engine,
+`fanousd reset-tls` and `fanous-bench` stop before they touch a file, exit
+status 64, while `channel-map`, `protocol-dts`, `gdtf` and `ingest`, which touch
+nothing under the home, still run; only an unset variable means the home
+directory) puts everything the engine keeps under `DIR`
 instead of the home directory (`DIR/Library/Application Support/Fanous`,
 `DIR/Library/Logs/Fanous`, the TLS identity, the cache and the default library
 `DIR/Movies/Fanous Library`); a keychain-stored TLS key gets a tag of its own
@@ -56,7 +59,8 @@ FANOUS_HOME=$(mktemp -d) .build/debug/fanousd --foreground --no-network --port 1
 `scripts/test.sh` runs the suite the same way: it sets `FANOUS_HOME` to a fresh
 temporary directory and removes it afterwards, so a test engine never writes the
 real install's files (B240, B260). A `FANOUS_HOME` already set is kept, and
-not removed.
+not removed; an empty one is replaced like an unset one, and a relative one is
+refused before any test runs (exit status 64).
 
 Give a test instance its own library root. Two engines on one root (a test
 instance started from a copied `project.json` keeps that project's

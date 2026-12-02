@@ -8,8 +8,9 @@ import Foundation
 public enum AppPaths {
     /// `FANOUS_HOME` when it is an absolute path (B47): every path below (Application Support, logs, cache, TLS, the
     /// default library) and the keychain tag of the TLS key then belong to that directory, so a test engine never
-    /// touches the user's data. Empty is unset; anything else is no home at all: `homeOverrideProblem` says why, and
-    /// `fanousd` and `fanous-bench` refuse to start on it rather than fall back to the user's home.
+    /// touches the user's data. Only an absent variable is no override; set but empty (`FANOUS_HOME="$DIR"` with `DIR`
+    /// unset, a failed `mktemp`) or relative is no home at all: `homeOverrideProblem` says why, and `fanousd` (the engine
+    /// and `reset-tls`) and `fanous-bench` refuse to start on it rather than fall back to the user's home.
     public static let homeOverride: URL? = parseHome(ProcessInfo.processInfo.environment["FANOUS_HOME"]).url
     public static let homeOverrideProblem: String? = parseHome(ProcessInfo.processInfo.environment["FANOUS_HOME"]).problem
     public static var home: URL { homeOverride ?? FileManager.default.homeDirectoryForCurrentUser }
@@ -17,7 +18,8 @@ public enum AppPaths {
     public static var tlsKeychainTag: String { tlsKeychainTag(home: homeOverride) }
 
     static func parseHome(_ value: String?) -> (url: URL?, problem: String?) {
-        guard let value, !value.isEmpty else { return (nil, nil) }
+        guard let value else { return (nil, nil) }
+        guard !value.isEmpty else { return (nil, "FANOUS_HOME is set but empty") }
         guard value.hasPrefix("/") else { return (nil, "FANOUS_HOME \(value) is not an absolute path") }
         return (URL(fileURLWithPath: value, isDirectory: true).standardizedFileURL, nil)
     }
