@@ -602,9 +602,10 @@ Download does not serve, and the rotation drops the older copy, so copy the
 log before restarting anything in a crash loop. A crash leaves no trace in
 it: look in `~/Library/Logs/DiagnosticReports` for a report of `fanousd`.
 The same lines are in the unified log under the subsystem `org.fanous`,
-which also holds the one line of an engine that did not start because
-another one runs ("fanousd is already running (pid n): one engine per
-user"):
+which also holds the line of an engine that did not start because another
+one runs ("fanousd is already running (pid n): one engine per user"). The
+background service tries again about every 10 seconds, so while an engine
+started from Terminal runs that line comes again about every 10 seconds:
 
 ```bash
 log show --predicate 'subsystem == "org.fanous"' --last 1h
