@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Tim de Bruijn
 // Additional terms under GPLv3 §7 apply: see LICENSE-ADDITIONAL-TERMS.md
 import { FanousClient, type ConnectionState, type Doc, type PreviewInfo, type StreamDescription } from './client';
-import { errorHint, isQuietRefusal, TOAST_MS, type UIMessage } from './errors';
+import { errorHint, TOAST_MS, withMessage, type UIMessage } from './errors';
 import { playSteps } from './layers';
 import { send } from './media';
 import { applyPatch } from './patch';
@@ -165,7 +165,7 @@ export const client = new FanousClient(
   },
 );
 
-/** Runs a command and records a refusal for the UI, unless it is a quiet one (`isQuietRefusal`). */
+/** Runs a command and records a refusal for the UI. */
 export async function cmd<N extends CommandName>(name: N, args?: CommandArgs[N]): Promise<JSONValue | undefined> {
   try {
     const result = await client.cmd(name, args);
@@ -173,11 +173,9 @@ export async function cmd<N extends CommandName>(name: N, args?: CommandArgs[N])
     return result;
   } catch (error) {
     const refusal = error as { code: string; message: string };
-    if (isQuietRefusal(name, refusal.code)) return undefined;
     app.lastError = refusal;
     const { code, message } = refusal;
-    // newest first, at most 20
-    app.messages = [{ id: ++messageId, at: Date.now(), code, message, hint: errorHint(code, message) }, ...app.messages].slice(0, 20);
+    app.messages = withMessage(app.messages, { id: ++messageId, at: Date.now(), code, message, hint: errorHint(code, message) });
     return undefined;
   }
 }
