@@ -57,7 +57,7 @@ packet to packet (`senders`, at most 64, B307). A port that is held exclusively 
 Everything runs on the DMX queue, with no lock on the read and no Swift Concurrency. The sync receiver (B317) reads the
 same way. The installed engine has received sACN on this path since B28.
 
-## Decision
+## Decision (to be built after 1.0)
 
 1. **Art-Net is received on one IPv4 UDP socket**, bound to `INADDR_ANY:6454` with `SO_REUSEADDR` and `SO_REUSEPORT`
    (as the listener shares the port today, B167), `O_NONBLOCK` and a 4 MB receive buffer, made by `UDPSend.bound` as
@@ -140,7 +140,7 @@ same way. The installed engine has received sACN on this path since B28.
 - `--no-network` test instances have no Art-Net receiver (`Engine.swift`), before and after. The receiver's tests run
   the real socket on loopback on a port the kernel picks (port 0), as now.
 - OSC is out of scope. It keeps its `NWListener`s, its flows and B252.
-- ADR-0002 gets an amendment pointing here once this is accepted and built. DESIGN.md's thread table (§2.2, "DMX:
+- ADR-0002 gets an amendment pointing here once it is built. DESIGN.md's thread table (§2.2, "DMX:
   Network.framework requires a queue") and risk R3 change in the build PR.
 
 ## Migration (each step leaves main shippable)
