@@ -11,5 +11,7 @@ open pull request); each change is marked `local, B265` in a comment in `hap.c`.
   frame data. Each returns `HapResult_Bad_Frame`. Valid frames decode byte for byte as before
   (`HAPFrameBoundsTests`).
 
+- B562 (2026-12-02): eleven explicit casts where upstream passes a `size_t` or `unsigned long` to a `uint32_t` or `unsigned int` parameter (`hap_write_section_header`, `hap_write_4_byte_uint`, `hap_read_section_header`, `hap_get_section_at_index`); the values are section lengths and frame sizes, 32-bit fields in the HAP format, so each cast names the type the value already became. Silences `-Wshorten-64-to-32`, which the Swift 6.4 toolchain's build system turns on for C targets; nothing else changes.
+
 To carry the patch over a re-vendor: `git diff fdc30e40^ fdc30e40 -- Sources/CHap/hap.c` is the whole local change;
 apply it to the new upstream `hap.c` with `git apply`, then run `swift test --filter HAPFrameBoundsTests`.
