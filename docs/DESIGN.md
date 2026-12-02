@@ -169,7 +169,8 @@ on every display link. Budgets are measured, not assumed (§13).
 
 - One engine per user: `fanousd` holds an `flock` on
   `~/Library/Application Support/Fanous/engine.lock` (pid inside) for its
-  whole run; a second start prints "already running (pid n)" and exits 75.
+  whole run; a second start prints "already running (pid n)" to stderr and
+  the unified log (not the running engine's log file) and exits 75.
   Under launchd that means the KeepAlive retry every 10 s is refused as long
   as a foreground engine owns the ports, which is the intended outcome.
 - Soak test (`scripts/soak.sh HOURS LAYERS`): `fanous-bench dmx` sends
@@ -371,15 +372,24 @@ display link's `targetTimestamp`:
 - File opens (B277): the media loader thread resolves every selection; a
   movie or still file is opened on a thread of its own
   (`org.fanous.media.open`), normally 4 at a time (a layer that leaves its
-  open for a clear or a live input frees its slot while that thread may still
-  run) and never more than 8 threads, at most 4 of them on one named root
-  (`/Volumes/<name>`, `~/Library/CloudStorage/<name>`, `/net/<host>`, by the
-  path; the boot disk is held by the 8 alone; B365), so a file on a slow or
-  gone volume holds up only its layer, and the threads stuck on one root hold
-  up no other root's files once given up; in the first 2 s after 4 opens on a
-  root that has just died, other files still wait for the 4 opens at a time. A selection that is not a file (clear, a generator, a
-  live input) is handed over at once, also while a file opens; a further file
-  selection waits for the layer's open in flight. Until a file's playback is
+  open for a clear, a live input or the clip it plays frees its slot while
+  that thread may still run) and never more than 8 threads, at most 4 of them
+  on one named root (`/Volumes/<name>`, `~/Library/CloudStorage/<name>`,
+  `/net/<host>`, by the path; the boot disk is held by the 8 alone; B365), so
+  a file on a slow or gone volume holds up only its layer, and the threads
+  stuck on one root hold up no other root's files once given up; in the first
+  2 s after 4 opens on a root that has just died, other files still wait for
+  the 4 opens at a time. A selection that is not a file (clear, a generator, a
+  live input) is handed over at once, also while a file opens, and so is a
+  selection of what the layer plays while a newer file has not come: the
+  layer goes back to it without opening it again (B514); a further file
+  selection waits for the layer's open in flight. An open the layer left
+  while it was still running is taken back when its file is selected again,
+  so rolling between that file and what the layer plays keeps one thread on
+  it; a given-up one is taken back only while no fresh open can start (all
+  slots or threads taken, or its root at its 4), and a fresh open starts for
+  it once one can; otherwise a fresh open starts at once, which opens the file
+  on a volume that came back. Until a file's playback is
   handed over, the loader's books (the live input a layer shows, its status)
   stay on what the layer shows, and a library change reopens a missing
   number or a failed open only on a layer whose selection is what it shows

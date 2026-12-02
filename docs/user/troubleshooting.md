@@ -118,7 +118,8 @@ port is held. A port held by another program
 again", "sACN port not bound: …; trying again" or "OSC UDP failed; trying again", the engine runs without that
 listener and tries again every 5 s at most, so it listens again within 5 s
 of that program quitting; the readiness items **Art-Net port 6454
-available**, **sACN port 5568 available** and **OSC port 8000 available** warn meanwhile ([known limitations](reference/known-limitations.md#show-mode-and-the-machine)).
+available**, **sACN port 5568 available** and **OSC port 8000 available** warn meanwhile, and System › Network › Listeners
+reads "not listening: …" for it ([known limitations](reference/known-limitations.md#show-mode-and-the-machine)).
 The OSC item covers TCP 8000 too: a program that holds only TCP 8000 (a
 development web server, say) keeps it on a warning while OSC over UDP
 works; "OSC TCP listening" in the log says when TCP is back.
@@ -310,8 +311,8 @@ The Layers screen shows the problem in the row's Media column.
 | A decoder error on a movie that was playing ("HapDecode failed", "VideoToolbox error") | For half a second or more no frame of the file decoded. The layer shows the last frame that did. When not one frame of a newly selected file decodes from its start frame, the layer goes on playing the clip it showed before. The error goes by itself when a frame decodes again, or when another clip is selected. Transcode the file again or replace it |
 | "no capture device / display / Syphon server numbered N" | Nothing has that number in folder 0: on the Inputs screen press **Number** next to the server (Syphon) or set the **Number** field of the camera or display ([Live inputs](live-inputs.md)) |
 | "not running", "in use by another app", "no signal" | The live input: plugged in, not open in another app, a signal on the card |
-| **Not answering** (yellow) and "… · next: <file>"; the tooltip reads "M/N <file> is not answering: the volume is slow or gone" | The file selected as M/N did not open within 2 seconds: its disk is asleep, unplugged or a network share that went away, or a cloud copy not downloaded. The layer keeps its picture: the Media column still describes that picture and adds "· next: <file>", the state reads a yellow **Not answering**, and its tooltip gives this text; the clip plays if it opens while it is still selected; other layers change as usual meanwhile. If the file then fails to open, the state reads **Open failed**, the text becomes "M/N <file>: <why>" and the layer still keeps its picture until another selection. Select another clip or bring the volume back; keep show media on the Mac's own disk |
-| **Waiting** (yellow) and "… · next: <file>"; the tooltip reads "M/N <file> is waiting: earlier files are not answering" | The file selected as M/N has not been opened yet: every thread that may open it is held by a file that is not answering (the row above), and the layer has waited 2 seconds for one (counted from the first selection that waited). The layer keeps its picture, the Media column adds "· next: <file>" and the state reads a yellow **Waiting**; the file opens as soon as one of those answers. A live input, a generator or a clear needs no file open and is taken at once. An external disk, a network share or a cloud folder (OneDrive, Dropbox, Google Drive) holds at most 4 of the 8 threads, so files elsewhere, on the Mac's own disk too, go on opening while one of them does not answer; two that both stop answering hold all 8. Bring the volume back; keep show media on the Mac's own disk |
+| **Not answering** (yellow) and "… · next: <file>"; the tooltip reads "M/N <file> is not answering: the volume is slow or gone" | The file selected as M/N did not open within 2 seconds: its disk is asleep, unplugged or a network share that went away, or a cloud copy not downloaded. The layer keeps its picture: the Media column still describes that picture and adds "· next: <file>", the state reads a yellow **Not answering**, and its tooltip gives this text; the clip plays if it opens while it is still selected; other layers change as usual meanwhile. If the file then fails to open, the state reads **Open failed**, the text becomes "M/N <file>: <why>" and the layer still keeps its picture until another selection. Select another clip or bring the volume back; selecting the clip the layer plays goes back to it: it plays on, not from its start, and the late answer of the file that did not come is dropped. Selecting that file again within the 2 seconds waits for the same open, with no second one on the volume. Selecting it again after "not answering" opens it afresh, so once the volume is back it opens; only while no fresh open can start (every thread taken, or the 4 of its disk, share or cloud folder) does the layer keep that earlier open: the row says "not answering" again, and the file plays if that open answers or is opened afresh as soon as a thread is free. Keep show media on the Mac's own disk |
+| **Waiting** (yellow) and "… · next: <file>"; the tooltip reads "M/N <file> is waiting: earlier files are not answering" | The file selected as M/N has not been opened yet: every thread that may open it is held by a file that is not answering (the row above), and the layer has waited 2 seconds for one (counted from the first selection that waited). The layer keeps its picture, the Media column adds "· next: <file>" and the state reads a yellow **Waiting**; the file opens as soon as one of those answers. A live input, a generator, a clear or the clip the layer plays needs no file open and is taken at once. An external disk, a network share or a cloud folder (OneDrive, Dropbox, Google Drive) holds at most 4 of the 8 threads, so files elsewhere, on the Mac's own disk too, go on opening while one of them does not answer; two that both stop answering hold all 8. Bring the volume back; keep show media on the Mac's own disk |
 | A permission text | Inputs screen › **Authorize** (not in show mode); screen recording needs Engine › Restart Engine after the grant |
 
 The row is green and the picture black, in this order, done when the
@@ -518,11 +519,12 @@ enable a network MIDI session, then choose it under Device or All sources.
 ## A CITP console does not see Fanous
 
 - System › Network, CITP line: "not running" means the CITP server did not
-  start (the log says "CITP start failed"), or its listener is down for the
-  moment ("CITP listener failed; trying again"): then consoles already
-  connected stay connected and may keep streaming, although the line hides
-  them until "CITP listening". Otherwise it shows the TCP port, the
-  consoles and the open streams.
+  start (the log says "CITP start failed"). "not listening" means its
+  listener is down for the moment ("CITP listener failed; trying again"),
+  and the Listeners line says why: consoles already connected stay
+  connected and may keep streaming, although the line hides them until
+  "CITP listening". Otherwise it shows the TCP port, the consoles and the
+  open streams.
 - Same subnet as the console, and multicast must pass the network (managed
   switches: check multicast settings); not with `--no-network`.
 - Firewall: `fanousd` needs outgoing UDP to 224.0.0.180 and 239.224.0.180
@@ -601,7 +603,11 @@ opens the folder); it rotates once at 10 MB to `fanousd.log.1`, which
 Download does not serve, and the rotation drops the older copy, so copy the
 log before restarting anything in a crash loop. A crash leaves no trace in
 it: look in `~/Library/Logs/DiagnosticReports` for a report of `fanousd`.
-The same lines are in the unified log under the subsystem `org.fanous`:
+The same lines are in the unified log under the subsystem `org.fanous`,
+which also holds the line of an engine that did not start because another
+one runs ("fanousd is already running (pid n): one engine per user"). The
+background service tries again about every 10 seconds, so while an engine
+started from Terminal runs that line comes again about every 10 seconds:
 
 ```bash
 log show --predicate 'subsystem == "org.fanous"' --last 1h
@@ -630,7 +636,12 @@ ready after 5 s", "CITP PLoc beacon every 5 s" after "CITP PLoc beacon
 failed", "CITP client caught up" after "CITP client behind", "client caught
 up; snapshot sent" after "client lagging; live patches dropped", "watchdog: …
 moves again", "DMX limits: nothing refused for a minute", and the readiness
-lines in show mode. Also warnings: "CITP client" (a console connects) and
+lines in show mode. A sync path or CITP beacon that keeps failing and
+recovering logs "sync packet not sent" or "CITP PLoc beacon failed" at most
+once a minute, each with its end line: the line carries the error of the
+first failing send it logs (a different error after it is not logged), and
+a failure that comes back within the minute is logged at the first failing
+send after that minute. Also warnings: "CITP client" (a console connects) and
 "WebSocket closed: client silent" or "… no hello", each at most once a minute
 per address, "CITP client closed: stalled", the Art-Net hand-overs ("Art-Net
 control of a universe passed to the standby …", "… taken (AcCancelMerge)"),
@@ -651,7 +662,7 @@ the engine is ready" and "DMX receiving".
 | "sync port in use; not receiving sync packets" | System › Sync: apply a free port |
 | "CITP start failed", "CITP PLoc beacon failed (firewall?)" | The console will not list Fanous |
 | "media not found", "media open failed" | The layer's row says the same |
-| "media open not answering" | A file did not open within 2 seconds (`file`, `layer`): the section [above](#a-layer-shows-an-error-or-the-picture-is-black). "media open answered after a newer selection, dropped" means an open finished (opened or failed) after its layer had moved on: something else was selected, or the newer selection was still waiting for an open slot or for this open; nothing is shown from it. "media open failed" after a "not answering" is that file failing late: the layer keeps its picture; "media open answered after it was given up; the file plays" is that file coming late, and the layer shows it |
+| "media open not answering" | A file did not open within 2 seconds (`file`, `layer`): the section [above](#a-layer-shows-an-error-or-the-picture-is-black). "media open answered after a newer selection, dropped" means an open finished (opened or failed) after its layer had moved on: something else was selected, or the newer selection was still waiting for an open slot or for this open; nothing is shown from it. It is a warning after that file's "not answering" and info otherwise (a clear, a live input or the playing clip selected again while the file was still opening). "media open failed" after a "not answering" is that file failing late: the layer keeps its picture; "media open answered after it was given up; the file plays" is that file coming late, and the layer shows it |
 | "project file not readable" | The section above |
 | "stale show state ignored" | The engine or the Mac was down for more than 2 hours since show mode was last written: a normal start |
 | "show mode resumed after an unclean stop", "show mode kept across a restart" | Show mode came back; the second is a deliberate Restart Engine |

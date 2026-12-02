@@ -66,4 +66,31 @@ struct UDPSendTests {
         server.stop()
         #expect(Date().timeIntervalSince(start) < 2)  // a blocked send hangs here for good
     }
+
+    /// B42 review: the lines of a send path that flaps (sync packets every frame, the CITP beacon every 5 s): a failure line
+    /// only when the path was fine and at most once a minute, its end once per failure line. Before, sync logged "not
+    /// sent" at every errno change (every failure after a sent packet) and its end after each: two lines per packet pair.
+    @Test func aFlappingSendPathLogsAtMostTwoLinesAMinute() {
+        // sync: a packet every 1/60 s for two minutes, every other one failing
+        var lines = FlapLines()
+        var logged = 0
+        for i in 0..<(120 * 60) {
+            let now = Double(i) / 60
+            if i % 2 == 0 ? lines.failed(now: now) : lines.sent() { logged += 1 }
+        }
+        #expect(logged == 4, "a failure line and its end in each minute")
+        // the beacon: a round every 5 s for two minutes, every other one failing
+        var beacon = FlapLines()
+        var beaconLogged = 0
+        for round in 0..<24 where round % 2 == 0 ? beacon.failed(now: Double(round * 5)) : beacon.sent() { beaconLogged += 1 }
+        #expect(beaconLogged == 4)
+        // a failure that persists: one line, and its end at the first send
+        var steady = FlapLines()
+        let failures = (0..<600).filter { steady.failed(now: Double($0)) }.count
+        #expect(failures == 1 && steady.sent() && !steady.sent())
+        // "dropped" logs under its own gate and opens the episode too
+        var dropped = FlapLines()
+        dropped.noteFailure()
+        #expect(dropped.sent() && !dropped.sent())
+    }
 }

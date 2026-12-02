@@ -159,8 +159,8 @@ final class SyncSender: @unchecked Sendable {
         var lastSent = 0.0
         var destination: sockaddr_in?
         var resolvedAt = -Double.infinity
-        var lastError: Int32 = 0
         var lastDropLog = -Double.infinity
+        var lines = FlapLines()  // "not sent" / "dropped" and "sent again", bounded (B42)
         while running.load(ordering: .relaxed) {
             _ = wake.wait(timeout: .now() + .seconds(1))
             let slot = slots.read()
@@ -192,22 +192,18 @@ final class SyncSender: @unchecked Sendable {
             switch UDPSend.send(fd, buffer, to: address) {
             case .sent:
                 packetsOut.wrappingAdd(1, ordering: .relaxed)
-                lastError = 0
-                if sendTrouble {  // ends "sync packet not sent" or "sync packets dropped" (B42)
-                    sendTrouble = false
+                if lines.sent() {  // ends "sync packet not sent" or "sync packets dropped" (B42)
                     logger.warning("sync packets sent again", metadata: ["target": "\(settings.target)"])
                 }
             case .dropped:
                 let dropped = packetsDropped.wrappingAdd(1, ordering: .relaxed).newValue
                 if now - lastDropLog >= 60 {
                     lastDropLog = now
-                    sendTrouble = true
+                    lines.noteFailure()
                     logger.warning("sync packets dropped (send buffer full)", metadata: ["dropped": "\(dropped)", "target": "\(settings.target)"])
                 }
             case .failed(let error):
-                if error != lastError {
-                    lastError = error
-                    sendTrouble = true
+                if lines.failed(now: now) {  // at most once a minute, and not again before a packet went
                     logger.warning("sync packet not sent", metadata: ["errno": "\(error)", "target": "\(settings.target)"])
                 }
             }
@@ -263,8 +259,6 @@ final class SyncSender: @unchecked Sendable {
 
     /// Sender thread only.
     private var lastHost = ""
-    /// Sender thread only: "sync packet not sent" or "sync packets dropped" was logged and no packet has gone since.
-    private var sendTrouble = false
     /// Sender thread only: the last outcome was "sync not sent".
     private var notSent = false
 

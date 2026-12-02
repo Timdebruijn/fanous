@@ -68,6 +68,8 @@ public final class HTTPSServer: @unchecked Sendable {
     let closedLines = Mutex(PeerLines())
     /// Connections refused at the cap since start (`/metrics`).
     public var refusedConnections: Int { refusals.withLock { $0.total } }
+    /// Why the listener is down ("…, trying again"), for System › Network (B183); nil while it listens.
+    public var failure: String? { listener.failure }
     /// Connections open now (tests).
     var openConnections: Int { open.withLock { $0.values.reduce(0, +) } }
 

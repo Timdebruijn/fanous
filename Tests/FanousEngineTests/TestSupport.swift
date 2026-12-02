@@ -47,7 +47,9 @@ private final class ThreadExecutor: TaskExecutor {
 /// fixed sleep before an assertion encodes how fast this Mac is, and a loaded one (other builds, a parallel run) is
 /// slower (B67). Negative checks ("nothing happened") still need a fixed window: there is nothing to poll for.
 /// A condition that held only after more than half the deadline prints a "waitUntil margin" line with the caller and
-/// the time it took, so a CI log shows how close a deadline came (B353).
+/// the time it took, so a CI log shows how close a deadline came (B353), and with the local time it ended at and how
+/// often it polled: far fewer polls than the time over `every` means the task was not resumed in time or the condition
+/// itself blocked, not that a ready condition was polled late (B556).
 @discardableResult
 nonisolated(nonsending) func waitUntil(
     _ deadline: Duration = .seconds(10), every: Duration = .milliseconds(10), fileID: String = #fileID, line: Int = #line,
@@ -55,11 +57,16 @@ nonisolated(nonsending) func waitUntil(
 ) async -> Bool {
     let start = ContinuousClock.now
     let end = start + deadline
-    var held = condition()
-    while !held, ContinuousClock.now < end, (try? await Task.sleep(for: every)) != nil { held = condition() }
+    var held = condition(), polls = 1
+    while !held, ContinuousClock.now < end, (try? await Task.sleep(for: every)) != nil { (held, polls) = (condition(), polls + 1) }
     if !held { held = condition() }
     let took = ContinuousClock.now - start
-    if held, took > deadline / 2 { print("waitUntil margin: \(fileID):\(line) held after \(took) of \(deadline)") }
+    if held, took > deadline / 2 {
+        // local time of day, as the engine's log lines carry it, so a wait lines up with them
+        let now = Date(), day = (now.timeIntervalSince1970 + Double(TimeZone.current.secondsFromGMT(for: now))).truncatingRemainder(dividingBy: 86400)
+        let ended = String(format: "%02d:%02d:%06.3f", Int(day) / 3600, Int(day) % 3600 / 60, day.truncatingRemainder(dividingBy: 60))
+        print("waitUntil margin: \(fileID):\(line) held after \(took) of \(deadline) (\(polls) polls, ended at \(ended))")
+    }
     return held
 }
 

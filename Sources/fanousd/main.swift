@@ -7,6 +7,7 @@ import Foundation
 import FanousCore
 import FanousEngine
 import Logging
+import os
 
 func usage() -> String {
     """
@@ -132,12 +133,16 @@ let lockFile = AppPaths.applicationSupport.appending(path: "engine.lock")
 let lockDescriptor = open(lockFile.path, O_RDWR | O_CREAT, 0o600)
 if lockDescriptor < 0 || flock(lockDescriptor, LOCK_EX | LOCK_NB) != 0 {
     let owner = (try? String(contentsOf: lockFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "?"
-    die("fanousd is already running (pid \(owner.isEmpty ? "?" : owner)): one engine per user", 75)
+    let refusal = "fanousd is already running (pid \(owner.isEmpty ? "?" : owner)): one engine per user"
+    // B183: launchd sends stderr nowhere, so the refusal also goes to the unified log (Console, subsystem org.fanous).
+    // Not to fanousd.log: that file is the running engine's, and a second writer could rotate it from under it.
+    os.Logger(subsystem: "org.fanous", category: "fanousd").notice("\(refusal, privacy: .public)")
+    die(refusal, 75)
 }
 _ = ftruncate(lockDescriptor, 0)
 _ = "\(getpid())\n".withCString { pwrite(lockDescriptor, $0, strlen($0), 0) }
 EngineLogging.bootstrap(fileURL: AppPaths.logs.appending(path: "fanousd.log"), level: ProcessInfo.processInfo.environment["FANOUS_LOG"] == "debug" ? .debug : .info)
-let logger = Logger(label: "fanousd")
+let logger = Logging.Logger(label: "fanousd")
 getrlimit(RLIMIT_NOFILE, &files)
 logger.info("open files limit", metadata: ["limit": "\(files.rlim_cur)", "at launch": "\(launchFiles)"])
 if let filesError { logger.warning("open files limit not raised", metadata: ["error": "\(filesError)"]) }
