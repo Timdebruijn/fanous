@@ -1087,7 +1087,7 @@ public enum ProjectDocument {
                     watchdog = try auth.setWatchdog(["exitAfterSeconds": value])
                 } catch {
                     // off holds for this run even when the file cannot be written (a full disk, say): it is the safe
-                    // direction, and the way out of an engine the watchdog keeps ending. The file keeps its bound.
+                    // direction, and the way out of an engine the watchdog keeps ending. The file is left as it is.
                     guard value == .null else { throw CommandError("failed", "cannot save settings: \(error)") }
                     applyWatchdog(nil)
                     throw CommandError("failed", "the watchdog is off until the engine starts again; cannot save settings: \(error)")
