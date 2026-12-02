@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- Release: 1.0.0-rc.20 is on GitHub as a pre-release with the signed, notarized dmg, built from main 4685ab3 (PR #NNN)
+- Release: 1.0.0-rc.20 is on GitHub as a pre-release with the signed, notarized dmg, built from main 4685ab3 (PR #673)
 - The vendored Snappy and HAP sources build without warnings: the 40 implicit 64-to-32-bit narrowings the Swift 6.4 toolchain's build system reports are explicit casts to the same types now; the compiled code does not change (`Sources/CSnappy/VENDORED.md`, `Sources/CHap/VENDORED.md`, B563). (PR #667)
 
 ## 1.0.0-rc.20 — 2026-12-02
