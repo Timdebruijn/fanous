@@ -122,7 +122,7 @@ switches to it.
 | Health pill | Green `N packets · sender`: receiving. Yellow **never seen**: nothing has arrived since the engine started (the status bar says "silent" for the same state). Yellow **1.2 s**: the time since the last packet, less than the universe's Signal lost after. Yellow **quiet**: an unpatched universe that went quiet. Yellow **sACN source refused**, **sACN source replaced** or **packets of a third Art-Net sender ignored**: in the last minute the limit of 16 sACN sources per universe turned a source away or replaced one, or a third Art-Net sender was ignored, with the counts in the tooltip. Green in the "First in control, second standby" setting, **two Art-Net senders: 10.0.0.1 in control, 10.0.0.2 standby**: for as long as both send, a main and a backup ([Console setup](../console-setup.md#two-consoles)). Red **lost**: a patched universe quiet for longer than Signal lost after. Under the panel's heading, a line starting "256-universe limit:" for a minute after Fanous turned unpatched universes away |
 | Summary line | Protocol · interface · hold, for example "Art-Net · All interfaces · Hold last values"; "· Art-Net HTP merge" or "· Art-Net LTP merge" when the universe merges two Art-Net consoles |
 
-<img src="../images/universe-settings.png" width="712" alt="The Universes panel with A 0.0.0 opened: Protocol, Interface, Hold on signal loss and Signal lost after">
+<img src="../images/universe-settings.png" width="712" alt="The Universes panel with A 0.0.0 opened: Protocol, Interface, Hold on signal loss, Signal lost after and Two Art-Net senders (First in control, second standby)">
 
 | Setting | Choices |
 |---|---|

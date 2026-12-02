@@ -250,7 +250,7 @@ Patch screen's **Universes** panel. They belong to the universe, not to the
 fixtures on it, so set them on every universe you use, the Master's too.
 They apply at once and are part of the project and of undo.
 
-<img src="images/universe-settings.png" width="712" alt="The Universes panel with A 0.0.0 opened: Protocol, Interface, Hold on signal loss and Signal lost after">
+<img src="images/universe-settings.png" width="712" alt="The Universes panel with A 0.0.0 opened: Protocol, Interface, Hold on signal loss, Signal lost after and Two Art-Net senders (First in control, second standby)">
 
 | Setting | Choices | Default | Does |
 |---|---|---|---|

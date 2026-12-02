@@ -10,6 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- Docs: retake the Outputs screen pictures for the fourth tab (Audio): getting-started output, canvases, outputs, wall wizard, wall panel, corner pin, masks, screens-warp, README outputs-warp and the tour.gif warp frame; also the readiness list (30 items), the System screen and Machine panel pictures (with the Watchdog row) and the tour.gif System frame, and the Universes settings picture (Two Art-Net senders) (PR #640)
 - Numbering a Syphon server on the Inputs screen (`syphon.number`) works in show mode, so a server that first appears during the show is usable without leaving it; the show lock still refuses it (PR #643)
 - Web: a GO at the last cue, a Back at the first and a Go to of a missing number show the yellow banner with what to do next; a repeated refusal keeps one row in Recent messages (PR #641)
 - Readiness: item 30 "Sync machine id not shared" (`syncid`) warns, never blocks, while sync packets with this Mac's id came from another sender in the last minute (a copied `install-uuid`) and names its address; System › Sync shows its red "with this machine id" by the same rule, with the address (`live.sync.sameIdFrom`) (PR #642)
