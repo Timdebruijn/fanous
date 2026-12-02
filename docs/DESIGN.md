@@ -377,7 +377,12 @@ display link's `targetTimestamp`:
   (clear, a generator, a live input) is handed over at once, also while a file
   opens, and so is a selection of what the layer plays while a newer file has
   not come: the layer goes back to it without opening it again (B514); a
-  further file selection waits for the layer's open in flight. Until a file's playback is
+  further file selection waits for the layer's open in flight. An open the
+  layer left while it was still running is taken back when its file is
+  selected again, so rolling between that file and what the layer plays keeps
+  one thread on it; a given-up one is taken back only while no fresh open can
+  start (otherwise a fresh open starts, which opens the file on a volume that
+  came back). Until a file's playback is
   handed over, the loader's books (the live input a layer shows, its status)
   stay on what the layer shows, and a library change reopens a missing
   number or a failed open only on a layer whose selection is what it shows
