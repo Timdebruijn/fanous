@@ -4574,7 +4574,8 @@ version (age of the last automatic version, links to System); clients (count,
 lagging ones in yellow); "sync lost" (while a slave layer gets no sync packets);
 "web UI open" (yellow, while the programmer role has no password); undo, redo,
 the shortcut list and the role badge on the right. Not built: the audio device
-(B137 step 5, §12.1), thermal/power (yellow on battery or thermal pressure;
+item (B137 step 5, §12.1; the device itself is on the Outputs screen's Audio
+tab, B4), thermal/power (yellow on battery or thermal pressure;
 System shows both) and backup (v2). Red means "look now": a lost DMX universe
 and lost sync always; dropped frames above 0, a lost timecode and an outputs
 item that is yellow, `0` or `off` only under **show lock**, not show mode; a
@@ -4614,17 +4615,18 @@ client, no output rendering.
    timecode" (sets `project.timecode` to LTC on a channel) and a level meter
    on the LTC channel; a Microphone (LTC) permission row while timecode is on
    LTC.
-4. **Outputs & Mapping** — three tabs sharing a live preview that can show
-   the canvas, the selected output (post-warp) or the physical display
-   arrangement: *Canvases* (size, layers assigned, clock master), *Outputs*
+4. **Outputs & Mapping** — four tabs, three of them sharing a live preview
+   that can show the canvas, the selected output (post-warp) or the physical
+   display arrangement: *Canvases* (size, layers assigned, clock master), *Outputs*
    (display assignment with identity, region, mode, intensity, blend edges
    with curve plot, black lift; test pattern buttons), *Warp & Slices* (corner
    pin and mesh editor over the live output preview, slice quads/meshes, mask
    path editor with feather, numeric fields for every point, nudge keys,
    point density selector, "raw" bypass). Designed for iPad: large handles,
    two-finger pan/zoom, a "send test pattern to this output" toggle that
-   stays visible. Designed in §12.1 (2026-11-02, not built): a fourth tab,
-   *Audio* (output device, latency offset, an output pair per layer).
+   stays visible. The fourth tab, *Audio*, has no preview: the output device
+   and its offset (built 2026-12-01, B4). An output pair per layer is designed
+   in §12.1 (2026-11-02) and not built (B76).
 5. **Patch / DMX** — fixture list (type, universe, address, footprint,
    collisions in red), add/remove layers (bounded by the constant limit of 32,
    shown next to the count; a tier's measured limit is not built, B145),
@@ -4651,9 +4653,9 @@ client, no output rendering.
    fix hints, network (interfaces, listener state, TLS fingerprint, Bonjour
    name, clients), logs (filterable tail, download), service (engine
    version, uptime, restart, install/remove agent — shell only), roles and
-   passwords, library root, audio device, backup (v2). The capture
-   permissions moved to the Inputs screen (B137 step 1); designed in §12.1,
-   not built: the audio device goes to the Outputs screen's Audio tab.
+   passwords, library root, backup (v2). The capture permissions moved to the
+   Inputs screen (B137 step 1) and the audio device to the Outputs screen's
+   Audio tab (B4, 2026-12-01), both as designed in §12.1.
 
 Keyboard: `1–7` switch screens, `Space` cue go (operator+), `Esc` closes
 panels, `Cmd/Ctrl+Z / Shift+Z` undo/redo, `L` toggles show lock (programmer,
@@ -4934,7 +4936,8 @@ is the owner's order of 2026-11-01):
    shows the need. Small row.
 5. engine + web: the audio output device and latency (B4, P1): the Audio tab
    with Device and Offset, the status bar item and the readiness item. Big
-   feature stage, unless the owner pulls it forward.
+   feature stage, unless the owner pulls it forward. Built 2026-12-01
+   (PR #528) except the status bar item.
 6. engine + web: routing (B76): `layerAudio`, the mixer's output format from
    the device's channel count (today one stereo `AVAudioSourceNode`), the
    peaks per output channel, the matrix and the pair meters. Big feature
@@ -5128,8 +5131,8 @@ write worked and its volume has 1 GB free, B188); memory headroom; all patched u
 granted" and "Screen recording granted" (`camera` and `screen`, only for
 inputs a layer shows or a scene entry names, the screen warning while in use and granted; B73 steps 2b and 3,
 B122; §8.2.1) and "Microphone permission granted" (`microphone`, only while
-timecode is on LTC; B137 step 2; "Audio device connected" is designed in
-§12.1, not built); all outputs bound and in the desired mode;
+timecode is on LTC; B137 step 2); "Audio device connected" (`audiodevice`,
+fails while the chosen output device is missing, B4; §12.1); all outputs bound and in the desired mode;
 no output display mirrored (a warning); no decoder errors; library on a local volume; Spotlight indexing of the
 library volume (`mdutil -s` state read via `MDQuery`/`mdutil` output) off or
 acknowledged; automatic macOS updates state (read from
