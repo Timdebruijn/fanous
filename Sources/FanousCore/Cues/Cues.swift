@@ -100,6 +100,7 @@ public struct CueEngine: Sendable {
     private var owner: [Key: UUID] = [:]  // the cue that last set each key
     private var follow: (from: UUID, fireAt: TimeInterval)?  // fires the cue after `from`
     private var lastTimecodeSeconds: Double?
+    private var lastTimecodeRate: TimecodeRate?
     /// Keys a fire or a resume set since the last `tick`: changed even when the value is the one already held (B288).
     private var fired: Set<Key> = []
     /// What the last `tick` returned, to tell a fade step that moved a value from one that did not.
@@ -201,7 +202,11 @@ public struct CueEngine: Sendable {
         // an LTC park: the last running frame R went in as R + 1 (B290), the still frame as R; the last time stays, so the
         // cue at R + 1 is not armed again to fire a second time on play
         let park = !running && lastTimecodeSeconds.map { seconds < $0 && $0 - seconds <= 2.01 / timecode.rate.exactFrameRate } == true
-        defer { if !park { lastTimecodeSeconds = seconds } }
+        // a source that changes its rate keeps its time, but its frames read a little earlier at the new rate (10:21 at 25
+        // is 10.84 s, the same moment at 30 is 10:25, 10.833 s): the clock does not step back over a cue it fired (B332)
+        let rateChanged = lastTimecodeRate.map { $0 != timecode.rate } == true
+        lastTimecodeRate = timecode.rate
+        defer { if !park { lastTimecodeSeconds = rateChanged ? max(seconds, lastTimecodeSeconds ?? seconds) : seconds } }
         // compare in seconds: the trigger may be written at another rate than the incoming clock
         guard running, let last = lastTimecodeSeconds, seconds > last, seconds - last < 5 else { return }
         let eps = 1e-6

@@ -119,6 +119,29 @@ import Testing
         #expect(engine.current?.number == 1)
     }
 
+    /// B332: a source that changes from 25 to 30 fps keeping its time reads a frame earlier at the new rate (10:21 at 25 is
+    /// 10.84 s, 10:25 at 30 is 10.833 s); the cue at 10.84 s fired once, not again when 30 fps passes 10.84 s. A jump
+    /// back at one rate still re-arms it.
+    @Test func aRateChangeDoesNotFireATimecodeCueTwice() {
+        let cue = Cue(number: 1, timecodeTrigger: Timecode(hours: 0, minutes: 0, seconds: 10, frames: 21, rate: .fps25))
+        var engine = CueEngine(list: CueList(cues: [cue]))
+        var fires = 0
+        func feed(_ s: Int, _ f: Int, _ rate: TimecodeRate, at t: Double) {
+            let before = engine.revision
+            engine.timecode(Timecode(hours: 0, minutes: 0, seconds: s, frames: f, rate: rate), at: t)
+            if engine.revision != before { fires += 1 }
+        }
+        feed(10, 19, .fps25, at: 0)
+        feed(10, 20, .fps25, at: 0.04)
+        feed(10, 21, .fps25, at: 0.08)
+        #expect(fires == 1)
+        for (i, f) in (25...29).enumerated() { feed(10, f, .fps30, at: 0.12 + Double(i) / 30) }
+        #expect(fires == 1, "fired again at 30 fps")
+        feed(10, 0, .fps30, at: 0.4)  // a jump back
+        for f in 1...29 { feed(10, f, .fps30, at: 0.4 + Double(f) / 30) }
+        #expect(fires == 2, "a jump back re-arms the cue")
+    }
+
     @Test func listEditsKeepCurrentCueAndReleaseRemovedValues() {
         func cue(_ n: Double, _ raw: UInt16) -> Cue { Cue(number: n, values: [CueValue(fixture: .layer(1), parameter: .layer(.intensity), raw: raw)]) }
         var engine = CueEngine(list: CueList(cues: [cue(2, 100), cue(3, 200)]))
