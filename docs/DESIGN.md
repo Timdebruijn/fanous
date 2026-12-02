@@ -163,7 +163,8 @@ on every display link. Budgets are measured, not assumed (§13).
   crash report holds every thread's stack) is off unless
   `settings.json` sets `watchdog.exitAfterSeconds` (5–3600 s), read at
   start, or `watchdog.set` (System › Machine › Watchdog; programmer, refused
-  in show mode and under the show lock, written to the file) changes it,
+  under the show lock, in show mode only off is accepted, the owner's
+  decision of 2026-12-02; written to the file) changes it,
   which the watchdog reads at every look (`live.watchdog`); off by default,
   the owner's decision. Armed from the end of `start()` until `stop()` begins.
 

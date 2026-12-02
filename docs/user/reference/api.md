@@ -281,7 +281,7 @@ while the show is locked. A fixture is written `Layer n`, `Master`,
 | `wall.seam` | `id, a, b, power?, gamma?, gammaRGB?` | Tunes one seam | programmer | refused | yes |
 | `wall.seams` | `id, power?, gamma?, gammaRGB?` | Tunes every seam | programmer | refused | yes |
 | `wall.remove` | `id` | Removes a wall; its outputs stay | programmer | refused | yes |
-| `watchdog.set` | `exitAfterSeconds` (5–3600, or null for off) | Stop the engine after the picture or its command queue has been stuck that long, so macOS starts it again (`settings.json` › `watchdog`), applied at once; refused in show mode | programmer | refused | no |
+| `watchdog.set` | `exitAfterSeconds` (5–3600, or null for off) | Stop the engine after the picture or its command queue has been stuck that long, so macOS starts it again (`settings.json` › `watchdog`), applied at once; in show mode only null (off) is accepted | programmer | refused | no |
 | `undo`, `redo` | none | The global history | programmer | refused | no |
 
 ## Limits
