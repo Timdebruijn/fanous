@@ -66,26 +66,26 @@ struct DMXQueueTests {
     /// B24: what the DMX part of the live document costs per 10 Hz tick (`Engine.publishLive`, then
     /// `StateStore.updateLive`): the snapshot, its JSON form through `JSONEncoder` (as before B24) and built directly
     /// (`LiveSnapshot.json`, what the tick does), and the diff against the previous document when nothing changed and
-    /// when one value did. At 8 and 16 layers and at the limits (numbers from an optimised build).
+    /// when one value did. At 8 and 16 layers and at the limits (numbers from an optimised build). The `JSONEncoder` form
+    /// only at 16 layers, console only, over 21 runs: one takes 40 to 110 ms and this suite runs on CI in a debug build.
     @Test(.offPool) func printLiveDocumentCosts() throws {
         for (layers, ui) in [(8, false), (16, false), (16, true), (ParameterSnapshotSlot.maxLayers, true)] {
             let store = Self.full(layers: layers, ui: ui)
             let snapshot = Self.median(200) { _ = store.snapshot(at: 2) }
             let first = store.snapshot(at: 2)
-            // 21 runs, not 200: at 32 layers one takes about 110 ms, and this suite runs on CI
-            let encode = Self.median(21) { _ = try? JSONValue(encoding: first) }
+            let encode = layers == 16 && !ui ? String(format: "to JSON %.0f µs, ", Self.median(21) { _ = try? JSONValue(encoding: first) } * 1e6) : ""
             let direct = Self.median(200) { _ = first.json }
-            let before = try JSONValue(encoding: first), same = try JSONValue(encoding: store.snapshot(at: 2))
+            let before = first.json, same = store.snapshot(at: 2).json
             let unchanged = Self.median(200) { _ = JSONPatch.diff(from: before, to: same) }
             store.queue.sync { store.applyUI(.layer(1), .layer(.intensity), raw: 2, at: 2) }
-            let after = try JSONValue(encoding: store.snapshot(at: 2))
+            let after = store.snapshot(at: 2).json
             let patch = JSONPatch.diff(from: before, to: after)
             let changed = Self.median(200) { _ = JSONPatch.diff(from: before, to: after) }
             let bytes = try JSONEncoder().encode(before).count
             print(
                 String(
-                    format: "live document, DMX part, %d layers\(ui ? ", a UI value on every parameter" : ", console only"): snapshot %.0f µs, to JSON %.0f µs (direct %.0f µs), diff unchanged %.0f µs, diff one value %.0f µs (%d operations); %d bytes as JSON",
-                    layers, snapshot * 1e6, encode * 1e6, direct * 1e6, unchanged * 1e6, changed * 1e6, patch.operations.count, bytes))
+                    format: "live document, DMX part, %d layers\(ui ? ", a UI value on every parameter" : ", console only"): snapshot %.0f µs, \(encode)direct to JSON %.0f µs, diff unchanged %.0f µs, diff one value %.0f µs (%d operations); %d bytes as JSON",
+                    layers, snapshot * 1e6, direct * 1e6, unchanged * 1e6, changed * 1e6, patch.operations.count, bytes))
         }
     }
 
@@ -95,12 +95,11 @@ struct DMXQueueTests {
     /// universesRefused) are compared in `DMXStateBoundsTests.theLiveDocumentSaysWhatTheCapsDid`. A field added to
     /// `LiveSnapshot` or a type it holds and not to its `json` fails here (an optional one once one of these stores fills it).
     @Test func theLiveDocumentIsBuiltDirectly() throws {
-        for store in [Self.full(), Self.full(layers: 16, ui: false)] {
-            let snapshot = store.snapshot(at: 2)
-            #expect(snapshot.json == (try JSONValue(encoding: snapshot)))
-        }
         let filled = Self.full().snapshot(at: 2)
         #expect(!filled.internalValues.isEmpty && !filled.uiExpiresIn.isEmpty)
+        for snapshot in [filled, Self.full(layers: 16, ui: false).snapshot(at: 2)] {
+            #expect(snapshot.json == (try JSONValue(encoding: snapshot)))
+        }
     }
 
     /// The snapshot is formatted after the copy, with the DMX queue free: a block queued on it runs meanwhile. On main
