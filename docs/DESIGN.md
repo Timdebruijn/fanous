@@ -161,9 +161,11 @@ on every display link. Budgets are measured, not assumed (§13).
   Ending the engine (a prepared line written with `write(2)` to stderr and
   appended to `fanousd.log`, then `abort()`, so launchd starts it again and a
   crash report holds every thread's stack) is off unless
-  `settings.json` sets `watchdog.exitAfterSeconds` (5 s or more): ending the
-  engine during a show is the owner's call. Armed from the end of `start()`
-  until `stop()` begins.
+  `settings.json` sets `watchdog.exitAfterSeconds` (5–3600 s), read at
+  start, or `watchdog.set` (System › Machine › Watchdog; programmer, refused
+  in show mode and under the show lock, written to the file) changes it,
+  which the watchdog reads at every look (`live.watchdog`); off by default,
+  the owner's decision. Armed from the end of `start()` until `stop()` begins.
 
 ### 2.4 Phase 8 as built (2026-10-24)
 
@@ -1656,7 +1658,7 @@ screen) is skipped with a warning.
 `Syphon/SyphonCatalog.swift` follows Syphon's directory (an unconnected
 `SyphonInput` for its announce/update/retire notifications, which need the
 main run loop). Since B343 (owner decision 2026-12-01) a server gets a number only when it
-is picked: `syphon.number {server}` (programmer, refused under show lock and in show mode, not undoable) gives a running server
+is picked: `syphon.number {server}` (programmer, refused under show lock, allowed in show mode since 2026-12-02 by the owner's decision, not undoable) gives a running server
 listed in `live.syphon.unnumbered` the lowest free number in the project, which the catalog adopts; until then
 no layer, cue or console can select it, since all of them select by number. Numbers a project already has are
 kept. A server that goes keeps
@@ -5107,8 +5109,10 @@ with public APIs:
   encodes, else the busiest, then largest), the other H.264 viewers on the
   limit's fallback, starting at a key frame after their description, and
   back on leaving; a viewer with nothing of its target or canvas to share
-  keeps or gets its own (all B42). Not built: library rescans reduced to
-  manual (B552).
+  keeps or gets its own (all B42). Library rescans keep running in show
+  mode, not reduced to manual (owner, 2026-12-02; B552); what a scan does
+  there is in §8: new files are read without a thumbnail, and cache writes,
+  pruning and re-reads wait until show mode ends (B325, B328, B216).
 - The status bar's reds follow the show lock, not show mode (§12): dropped
   frames, a lost timecode and a missing output. A patched universe's DMX loss
   is red with or without either.
@@ -5890,7 +5894,9 @@ other because the console sends both. The slave's dissolve runs on its own
   and `live.sync = {interface, port, target, packetsPerSecond, masters: {group: {machine, name, layer}}, conflicts: [group]}`.
 - Readiness (§14): "Sync groups have one master" (conflict or no master
   for a slave in use → yellow), "Sync packets arriving" (a slave in use and
-  no packet for 2 s → yellow). Neither blocks show mode: a slave without a
+  no packet for 2 s → yellow), "Sync machine id not shared" (since B540: a
+  packet with this machine's id from another sender in the last 60 s →
+  yellow, naming its address). None blocks show mode: a slave without a
   master plays on its own.
 - System screen, section **Sync**: interface, port, target (broadcast or an
   address), packet totals in and out, machine id and name.
@@ -6028,7 +6034,8 @@ differs from the text above:
 - `live.sync` carries packet totals (`packetsIn`, `packetsOut`,
   `packetsDropped` since B123, `decodeErrors`, `sameIdPackets` since B179: packets with this machine's id from a
   source port other than this engine's sender, so another Mac with a copied `install-uuid`; discarded, counted and
-  logged once a minute) and the machine id instead of `packetsPerSecond`; the UI
+  logged once a minute; `sameIdFrom` since B540, the last such sender's "address:port" while it is under 60 s
+  old, absent otherwise, the rule of the readiness item `syncid`) and the machine id instead of `packetsPerSecond`; the UI
   shows the totals. A master's `name` is shown for masters on this machine only.
 - The two-engine check of §23.5 is manual (`docs/DEVELOPMENT.md`); the bench
   numbers are printed by `SyncCompositorTests`, which asserts no allocation.

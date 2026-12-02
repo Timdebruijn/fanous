@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { ReadinessItemDoc } from './docs';
 import {
   ageText, blockingNote, citpIdleText, listenerLines, droppedTone, filterLines, formatClock, headerCaption, memoryText, metricTiles, outputTone, parseMetrics, parseOpenRoles, permissionRow, staleCaption,
-  plural, readinessBadge, readinessSummary, resumedDetail, resumedText, sparkline, stampText, thermalTone, typedNumber,
+  plural, readinessBadge, readinessSummary, resumedDetail, resumedText, sparkline, stampText, thermalTone, typedNumber, watchdogArg, watchdogChoices,
 } from './system';
 
 const item = (state: ReadinessItemDoc['state'], acknowledged = false): ReadinessItemDoc => ({ id: state, title: state, state, detail: '', fix: '', acknowledged });
@@ -264,5 +264,22 @@ describe('typedNumber', () => {
     const typed = (value: string, min?: number) => typedNumber({ value } as HTMLInputElement, min);
     expect([typed('2.5'), typed(' -3 '), typed('0', 0)]).toEqual([2.5, -3, 0]);
     expect([typed(''), typed('  '), typed('abc'), typed('1e999'), typed('-1', 0)]).toEqual([null, null, null, null, null]);
+  });
+});
+
+describe('watchdog menu (B283)', () => {
+  it('offers Off and the bounds watchdog.set accepts', () => {
+    expect(watchdogChoices(null)).toEqual([
+      { value: 'off', label: 'Off' }, { value: '30', label: '30 s' }, { value: '60', label: '1 min' }, { value: '120', label: '2 min' }, { value: '300', label: '5 min' },
+    ]);
+    expect(watchdogChoices(60).map((c) => c.value)).toEqual(['off', '30', '60', '120', '300']);
+  });
+  it('lists a value set by hand in settings.json in order', () => {
+    expect(watchdogChoices(45).map((c) => c.label)).toEqual(['Off', '30 s', '45 s', '1 min', '2 min', '5 min']);
+    expect(watchdogChoices(5).map((c) => c.label)).toEqual(['Off', '5 s', '30 s', '1 min', '2 min', '5 min']);
+  });
+  it('turns the choice into the command argument', () => {
+    expect(watchdogArg('off')).toBeNull();
+    expect(watchdogArg('120')).toBe(120);
   });
 });

@@ -505,6 +505,9 @@ public struct ReadinessContext: Sendable {
     public var syncMasterIssues: [String] = []
     /// "Layer 2 (group 1)" for slaves playing a file whose master is lost.
     public var syncLost: [String] = []
+    /// "10.0.0.12:52311": a sender of sync packets with this machine's id in the last minute (B540: a copied
+    /// `install-uuid`; `SyncReceiver.sameIdSender`); nil when none.
+    public var syncSameIdFrom: String?
     public var hardwareSupported = true
     /// Folder 0 files the layers show now; a permission counts only for inputs in use (B122): capture devices 1–20,
     /// displays 21–28, or a scene entry's `capture:` / `screen:`.
@@ -606,6 +609,11 @@ public enum Readiness {
             "syncpackets", "Sync packets arriving", context.syncLost.isEmpty,
             context.syncLost.isEmpty ? "arriving, or no slave in use" : "lost (freewheeling): \(context.syncLost.joined(separator: "; "))",
             "Check the master machine and the network; sync uses UDP port 8002 by default (System › Sync)", failing: .warn)
+        add(
+            "syncid", "Sync machine id not shared", context.syncSameIdFrom == nil,
+            context.syncSameIdFrom.map { "packets with this Mac's id from \($0) (a copied install-uuid), ignored" } ?? "no other sender in the last minute",
+            "On the other Mac: stop the engine, delete ~/Library/Application Support/Fanous/install-uuid and start the engine; it makes a new id (also its CITP server id)",
+            failing: .warn)
         // a permission prompt must never come up during a show (B73): it blocks until acknowledged, only for inputs in use
         // (B122). A display in use warns even when granted: macOS asks a screen-capturing app again about monthly
         // (DESIGN.md §20 R18).

@@ -67,7 +67,8 @@ channels 52 to 64 are reserved. Outputs 9 and up have no Output fixture.
   intensities up to focus.
 - **Syphon servers** are folder 0, files 150 to 169. A server gets its
   number only when it is numbered once on the Inputs screen (**Number**),
-  so number every server the cues use before the show; a number no server
+  so number every server the cues use before the show (Number also works in
+  show mode, not while the show is locked); a number no server
   has shows black and "no Syphon server numbered N" on the Layers screen
   ([Live inputs](live-inputs.md#syphon-servers-150169)).
 - **Retrigger** (Layer channel 50 at 8 to 15) fires once when the channel

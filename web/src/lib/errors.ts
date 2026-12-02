@@ -30,12 +30,13 @@ export function isRootSwitch(message: string): boolean {
 }
 
 /**
- * A refusal that says nothing the screen does not show already (B324): GO at the last cue and Back at the first. The
- * transport reads "Next: no further cue"; a banner would move it under the pointer, and pressing GO at the end would push
- * real refusals out of Recent messages. A Go to a missing number keeps its banner.
+ * `entry` first in Recent messages, at most 20. A repeat of the newest (GO pressed again at the last cue, a bouncing
+ * MIDI button) renews its time instead of adding a row, so it does not push other refusals out.
  */
-export function isQuietRefusal(command: string, code: string): boolean {
-  return code === 'notFound' && (command === 'cue.go' || command === 'cue.back');
+export function withMessage(messages: readonly UIMessage[], entry: UIMessage): UIMessage[] {
+  const [newest, ...rest] = messages;
+  if (newest && newest.code === entry.code && newest.message === entry.message) return [{ ...newest, at: entry.at }, ...rest];
+  return [entry, ...messages].slice(0, 20);
 }
 
 /**
@@ -57,6 +58,12 @@ export function errorHint(code: string, message = ''): string {
       return 'Something changed since — undo no longer applies. Check the current values and redo the edit by hand.';
     case 'invalidArgs':
       return 'The value was not accepted — check it and try again.';
+    case 'notFound':
+      // the engine's cue refusals (B324); other notFound texts say it all
+      if (message === 'no next cue') return 'The last cue in the list is current — Back or Go to fires another one.';
+      if (message === 'no previous cue') return 'No cue before the current one — GO fires the next cue, Go to any other.';
+      if (message.startsWith('no cue ')) return 'No cue has that number — check it against the cue list.';
+      return '';
     case 'unknownCommand':
       return 'The engine does not know this command — the UI and the engine may be different versions; reload the page.';
     default:

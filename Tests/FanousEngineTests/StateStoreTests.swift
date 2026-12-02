@@ -546,6 +546,51 @@ extension StateStoreTests {
         #expect(applied.withLock { $0.count } == 3)
     }
 
+    /// B283: `watchdog.set` validates against the watchdog's own bounds, writes `settings.json` › `watchdog` next to the
+    /// passwords, applies, and like the other machine settings is programmer-only, refused in show mode and under the
+    /// show lock.
+    @Test func watchdogSetValidatesSavesAndApplies() throws {
+        let directory = try tempDir("watchdog")
+        let file = directory.appending(path: "settings.json")
+        let auth = RoleAuth(settingsURL: file, shellTokenURL: nil, iterations: 1000, logger: testLogger)
+        try auth.setPassword("pw", for: .programmer)
+        let store = StateStore(project: testProject(layers: 1, outputs: 1, libraryRoot: "/x"), logger: testLogger)
+        let showMode = Mutex(false), applied = Mutex<[Double?]>([])
+        ProjectDocument.registerCommands(
+            on: store, auth: auth, showModeOn: { showMode.withLock { $0 } }, applyWatchdog: { seconds in applied.withLock { $0.append(seconds) } })
+        func stored() throws -> JSONValue? { try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: file))["watchdog"] }
+
+        _ = try store.execute("watchdog.set", args: ["exitAfterSeconds": 30], role: .programmer).get()
+        #expect(try stored() == ["exitAfterSeconds": 30])
+        #expect(MachineSettings.load(from: file).watchdog?.exitAfterSeconds == 30, "what the engine reads at its next start")
+        _ = try store.execute("watchdog.set", args: ["exitAfterSeconds": 5], role: .programmer).get()
+        _ = try store.execute("watchdog.set", args: ["exitAfterSeconds": 3600], role: .programmer).get()
+        _ = try store.execute("watchdog.set", args: ["exitAfterSeconds": .null], role: .programmer).get()
+        #expect(try stored() == ["exitAfterSeconds": .null])
+        #expect(MachineSettings.load(from: file).watchdog?.exitAfterSeconds == nil, "off")
+        #expect(applied.withLock { $0 } == [30, 5, 3600, nil])
+        #expect(auth.verify("pw", for: .programmer), "the passwords stay in the file")
+        #expect(store.rev == 0, "a machine setting, not a project change")
+
+        for bad: JSONValue in [[:], ["exitAfterSeconds": 4.9], ["exitAfterSeconds": 0], ["exitAfterSeconds": -30], ["exitAfterSeconds": 3601], ["exitAfterSeconds": "30"], ["exitAfterSeconds": true]] {
+            #expect(store.execute("watchdog.set", args: bad, role: .programmer).failureCode == "invalidArgs", "\(bad)")
+        }
+        #expect(store.execute("watchdog.set", args: ["exitAfterSeconds": 30], role: .operator).failureCode == "forbidden")
+        showMode.withLock { $0 = true }
+        #expect(store.execute("watchdog.set", args: ["exitAfterSeconds": 30], role: .programmer).failureCode == "showMode")
+        showMode.withLock { $0 = false }
+        _ = try store.execute("show.lock", args: [:], role: .programmer).get()
+        #expect(store.execute("watchdog.set", args: ["exitAfterSeconds": 30], role: .programmer).failureCode == "showLocked")
+        #expect(try stored() == ["exitAfterSeconds": .null])
+        #expect(applied.withLock { $0.count } == 4)
+        // a settings.json that does not read: refused, nothing applied, the file left as it is
+        _ = try store.execute("show.unlock", args: [:], role: .programmer).get()
+        try Data("{ not json".utf8).write(to: file)
+        #expect(store.execute("watchdog.set", args: ["exitAfterSeconds": 30], role: .programmer).failureCode == "failed")
+        #expect(try String(contentsOf: file, encoding: .utf8) == "{ not json")
+        #expect(applied.withLock { $0.count } == 4)
+    }
+
     /// B4: settings.json `audio.device` read by hand: a string is the UID, absent or null the system default, and an
     /// empty or non-string one is a problem that leaves the default and keeps `offsetMs`.
     @Test func audioDeviceIsReadFromTheSettingsFile() throws {

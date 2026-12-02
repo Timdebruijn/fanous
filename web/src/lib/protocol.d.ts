@@ -75,7 +75,8 @@ export type CommandName =
   | 'wall.remove'
   | 'wall.seam'
   | 'wall.seams'
-  | 'wall.set';
+  | 'wall.set'
+  | 'watchdog.set';
 
 export interface CommandArgs {
   /** Audio output: device (a UID from live.audio.outputs, or null for the system default; a device that is not connected plays nowhere), offsetMs (−200 to 200, positive plays the sound later than the picture); machine setting, not part of the project; applies live; refused in show mode. Role: programmer, refused under show lock. */
@@ -176,7 +177,7 @@ export interface CommandArgs {
   'sync.set': { interface?: string; port?: number; target?: string };
   /** Forget a numbered Syphon server that is not running (folder 0, 150–169), or without file every one not running: the number is free again. Role: programmer, refused under show lock, undoable. */
   'syphon.forget': { file?: number };
-  /** Give a running Syphon server that has no number the lowest free one (folder 0, 150–169); `server` as `live.syphon.unnumbered` names it. A console selects a server by number, so one nobody numbered cannot be selected. Refused in show mode. Role: programmer, refused under show lock. */
+  /** Give a running Syphon server that has no number the lowest free one (folder 0, 150–169); `server` as `live.syphon.unnumbered` names it. A console selects a server by number, so one nobody numbered cannot be selected. Allowed in show mode. Role: programmer, refused under show lock. */
   'syphon.number': { server: string };
   /** Give a Syphon server (folder 0, 150–169) another number: a free one moves it, a taken one swaps the two; refused for a server whose app and name another numbered server shares. Refused in show mode, also its undo and redo. Role: programmer, refused under show lock, undoable. */
   'syphon.renumber': { file: number; to: number };
@@ -198,6 +199,8 @@ export interface CommandArgs {
   'wall.seams': { id: number; power?: number; gamma?: number; gammaRGB?: [number, number, number] | null };
   /** Change a wall's geometry and compile it again; seams of pairs that stay keep their values. resetManual true gives every hand-edited field back to the wall, a list only those fields. fit as wall.add. With only a name it renames, without compiling. Role: programmer, refused under show lock, undoable. */
   'wall.set': { id: number; cols?: number; rows?: number; outputs?: number[]; overlap?: { x: number; y: number }; canvas?: number; name?: string; fit?: 'canvas' | 'makeCanvas'; resetManual?: true | { output: number; field: 'source' | 'overlap.left' | 'overlap.right' | 'overlap.top' | 'overlap.bottom' }[] };
+  /** Watchdog: exitAfterSeconds (5–3600, or null for off, the default): stop the engine after the picture or its command queue has been stuck that long, so macOS starts it again; machine setting, not part of the project; applies live; refused in show mode. Role: programmer, refused under show lock. */
+  'watchdog.set': { exitAfterSeconds: number | null };
 }
 
 export type ClientMessage =

@@ -154,8 +154,9 @@ characters of its id; the lower id wins a group with two masters),
 a damaged packet or one with a clock no real master sends; a repeated or
 late packet never replaces a newer one; out counts at the
 frame rate while a master plays, one a second otherwise; in stays 0 on a
-Mac that hears no other; a red "*n* with this machine id" counts packets
-from another Mac with this Mac's id, which are ignored), **Masters here**, **Conflicts**, and the settings
+Mac that hears no other; "*n* with this machine id" counts packets
+from another Mac with this Mac's id, which are ignored, in red with that
+Mac's address while they came in the last minute), **Masters here**, **Conflicts**, and the settings
 below ([System screen](screens/system.md#sync)). While nothing renders
 on this Mac the panel says so and shows no settings.
 
@@ -208,9 +209,10 @@ flowchart TD
   packets dropped". Allow `fanousd` in the filter.
 - Two Macs with one machine id (a cloned disk, or a copied
   `Application Support/Fanous` folder) ignore each other's packets:
-  Packets in stays 0 and a red "*n* with this machine id" counts up next
-  to it; the log says "sync packets with this machine's id from another
-  sender". Delete `install-uuid` on one Mac (engine stopped,
+  Packets in stays 0 and a red "*n* with this machine id, from
+  10.0.0.12:52311" (the other Mac's address) counts up next to it; the readiness item **Sync
+  machine id not shared** warns with the same address, and the log says
+  "sync packets with this machine's id from another sender". Delete `install-uuid` on one Mac (engine stopped,
   [Files and ports](reference/files-and-ports.md)) and start its engine:
   it makes a new id, which is also its CITP server id, so a console that
   found it over CITP sees a new server.

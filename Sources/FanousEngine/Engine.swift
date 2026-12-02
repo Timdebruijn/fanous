@@ -55,7 +55,7 @@ public final class Engine: @unchecked Sendable {
     /// so a layer added at runtime renders at once; status, CITP and readiness list only these.
     private var projectLayers: ArraySlice<RenderLayer> { render?.layers.prefix(projectLayerCount.load(ordering: .relaxed)) ?? [] }
     /// Multi-server sync (DESIGN.md §23); made with the render service.
-    private var syncReceiver: SyncReceiver?
+    var syncReceiver: SyncReceiver?  // internal: a test sets it (B540)
     private var syncSender: SyncSender?
     /// Replaced when the library root changes (B51); read from the HTTP, CITP, loader and feed threads.
     private let libraryBox = Mutex<LibraryIndex?>(nil)
@@ -220,6 +220,13 @@ public final class Engine: @unchecked Sendable {
     /// B200: leaves so far; an entry that arrived before a leave does not enter after it.
     private let showLeaves = Atomic<Int>(0)
     public let metrics = MetricsRing()
+    /// The watchdog's exit bound in seconds as `Double` bits, 0 = off (B283): set at start from settings.json and by
+    /// `watchdog.set`; the watchdog reads it at every look and `live.watchdog` shows it.
+    private let watchdogExitAfter = Atomic<UInt64>(0)
+    private var watchdogExitSeconds: Double? {
+        let bits = watchdogExitAfter.load(ordering: .relaxed)
+        return bits == 0 ? nil : Double(bitPattern: bits)
+    }
 
     /// The command registry as `fanousd protocol-dts` sees it: no engine needed.
     public static func commandSpecs() -> [CommandSpec] {
@@ -421,6 +428,7 @@ public final class Engine: @unchecked Sendable {
         let auth = RoleAuth(settingsURL: AppPaths.settingsFile, shellTokenURL: AppPaths.shellTokenFile, logger: logger)
         let project = loadedProject ?? ProjectDocument.initial(patch: patch, layerCount: layerCount, libraryRoot: libraryRoot.path, policy: policy, canvas: startCanvas)
         let store = StateStore(project: project, logger: logger)
+        loadWatchdogBound()
         ProjectDocument.registerCommands(
             on: store, auth: auth, showModeOn: { [weak self] in self?.showMode.isOn ?? false },
             checkLibraryRoot: { [weak self] root in if let refusal = self?.libraryRootRefusal(root) { throw refusal } },
@@ -432,6 +440,7 @@ public final class Engine: @unchecked Sendable {
                 mixer.offsetMs = audio.offsetMs  // a change lands every playing layer on the clock
                 mixer.use(device: audio.device, rebuild: deviceNamed)
             },
+            applyWatchdog: { [weak self] seconds in self?.watchdogExitAfter.store(seconds?.bitPattern ?? 0, ordering: .relaxed) },
             liveRunning: { [weak self] in
                 Set((self?.liveCatalogs ?? []).flatMap(\.entries).filter(\.running).map(\.file))  // the ranges do not overlap
             },
@@ -819,14 +828,21 @@ public final class Engine: @unchecked Sendable {
         showMode.quietLog()  // a resumed show mode: warnings and errors only from here (B42)
     }
 
-    /// B283: logs a frame loop or control queue that stopped moving; ends the engine only when settings.json sets
-    /// `watchdog.exitAfterSeconds` (5 s or more). Armed until `stop()` begins, which ends its thread.
-    private func startWatchdog(compositor: Compositor?, control: DispatchQueue) {
+    /// B283: the exit bound from settings.json, stored before any command can run, so a `watchdog.set` is never
+    /// overwritten by the file's older value.
+    private func loadWatchdogBound() {
         var exitAfter = MachineSettings.load(from: AppPaths.settingsFile).watchdog?.exitAfterSeconds  // RoleAuth logs the file's problems
-        if let seconds = exitAfter, !(seconds >= 5 && seconds.isFinite) {
-            logger.warning("settings.json: watchdog.exitAfterSeconds below 5 s ignored; the watchdog only logs", metadata: ["value": "\(seconds)"])
+        if let seconds = exitAfter, !Watchdog.exitBounds.contains(seconds) {
+            logger.warning("settings.json: watchdog.exitAfterSeconds outside 5–3600 s ignored; the watchdog only logs", metadata: ["value": "\(seconds)"])
             exitAfter = nil
         }
+        watchdogExitAfter.store(exitAfter?.bitPattern ?? 0, ordering: .relaxed)
+    }
+
+    /// B283: logs a frame loop or control queue that stopped moving; ends the engine only when settings.json sets
+    /// `watchdog.exitAfterSeconds` (`Watchdog.exitBounds`; also `watchdog.set`, read at every look). Armed until `stop()`
+    /// begins, which ends its thread.
+    private func startWatchdog(compositor: Compositor?, control: DispatchQueue) {
         var loops: [(name: String, beat: () -> UInt64?)] = [("control queue", Watchdog.beat(of: control))]
         // While a driver runs it ticks at least once a second, also with no bound output (headless) and on a display that
         // gives no drawable (B275), so a still tick count is a stuck loop. Not watched before the first tick (the drivers
@@ -840,10 +856,10 @@ public final class Engine: @unchecked Sendable {
                 }), at: 0)
         }
         Watchdog(
-            loops: loops, exitAfter: exitAfter, armed: { [weak self] in self?.commandsStopped.load(ordering: .relaxed) == false }, logger: logger,
+            loops: loops, exitAfter: { [weak self] in self?.watchdogExitSeconds }, armed: { [weak self] in self?.commandsStopped.load(ordering: .relaxed) == false }, logger: logger,
             logFile: AppPaths.logs.appending(path: "fanousd.log")
         ).start()
-        logger.info("watchdog", metadata: ["exitAfter": "\(exitAfter.map { "\($0) s" } ?? "off")"])
+        logger.info("watchdog", metadata: ["exitAfter": "\(watchdogExitSeconds.map { "\($0) s" } ?? "off")"])
     }
 
     /// An output's pixels: its region, else its display's size, else 1920×1080 (the UI's `outputSize`).
@@ -1006,11 +1022,13 @@ public final class Engine: @unchecked Sendable {
         for (i, entry) in table.entries.enumerated() {
             if let entry, now - entry.receivedAt <= SlaveClock.freewheelSeconds { masters["\(i + 1)"] = syncMaster(entry) }
         }
-        let live: [String: JSONValue] = [
+        var live: [String: JSONValue] = [
             "machine": .string(receiver.machine.uuidString), "interface": .string(sender.settings.interface),
             "port": .number(Double(sender.settings.port)), "target": .string(sender.settings.target), "masters": .object(masters),
             "conflicts": .array((1...LayerSync.groups).filter { table.conflict(group: $0, now: now) != nil }.map { .number(Double($0)) }),
         ]
+        // B540: the rule of the readiness item `syncid`, so System › Sync and the readiness list agree
+        if let from = receiver.sameIdSender(at: now) { live["sameIdFrom"] = .string(from) }
         return .object(live.merging(syncCounters()?.json ?? [:]) { a, _ in a })
     }
 
@@ -1529,6 +1547,7 @@ public final class Engine: @unchecked Sendable {
             var table = SyncTable()
             receiver.table.withLock { table.copy(from: $0) }
             let now = CACurrentMediaTime()
+            context.syncSameIdFrom = receiver.sameIdSender(at: now)
             // only where this machine's own master is the one ignored; a conflict it wins is the other machine's to report
             for group in 1...LayerSync.groups where table.conflict(group: group, now: now) == receiver.machine {
                 let winner = table.entries[group - 1]?.machine.uuidString ?? "another machine"
@@ -2312,6 +2331,7 @@ public final class Engine: @unchecked Sendable {
             "citp": citpLive(),
             "versions": versions?.live ?? .null,
             "sync": syncLive(),
+            "watchdog": ["exitAfterSeconds": watchdogExitSeconds.map { .number($0) } ?? .null],
             "syphon": syphonLive(),
             "capture": captureLive(),
         ]

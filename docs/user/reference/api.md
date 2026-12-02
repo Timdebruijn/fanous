@@ -168,7 +168,7 @@ messages, MIDI sources), `midi`, `audio` (`inputs`; `outputs` with each
 device's `uid`, `name`, `channels`, `default`; `output` with `device`,
 `offsetMs`, `state` `default`, `connected` or `missing`, and `error`),
 `capture`, `syphon`, `citp`,
-`sync`, `library`, `ingest`, `versions`, `system`, `engine`, `security`,
+`sync`, `watchdog` (`exitAfterSeconds`, null = off), `library`, `ingest`, `versions`, `system`, `engine`, `security`,
 `metrics`, `layers` and the DMX parts. It is rebuilt every 100 ms while a
 client is connected (a `welcome` while none is gets one built for it, whose
 `clients.count` leaves out the joining client) and
@@ -271,7 +271,7 @@ while the show is locked. A fixture is written `Layer n`, `Master`,
 | `show.mode` | `on` | Enters or leaves show mode; refused with the blocking items. `on: true` while show mode is on does nothing | operator | allowed | no |
 | `sync.set` | `interface?, port?, target?` | The sync settings; refused in show mode | programmer | refused | no |
 | `syphon.forget` | `file?` | Frees a Syphon number (150–169) | programmer | refused | yes |
-| `syphon.number` | `server` | Gives a running Syphon server without a number (`server` as `live.syphon.unnumbered` spells it, "App/Server") the lowest free number and answers it; refused when all 20 are taken or the server has one, and in show mode | programmer | refused | no |
+| `syphon.number` | `server` | Gives a running Syphon server without a number (`server` as `live.syphon.unnumbered` spells it, "App/Server") the lowest free number and answers it; refused when all 20 are taken or the server has one; allowed in show mode | programmer | refused | no |
 | `syphon.renumber` | `file, to` | Moves a Syphon server to another number; refused in show mode | programmer | refused | yes |
 | `timecode.set` | `path, value` | `/source` (`off`, `ltc`, `mtc`), `/device`, `/channel` (0-based), `/offset` (frames), `/freewheel` (s), `/layerOffsets/<n>` (frames; `<n>` is the layer number as written, `3`, and a new `03` is refused; one a project already holds is kept) | programmer | refused | yes |
 | `timecode.enable` | `on` | The timecode switch | operator | allowed | no |
@@ -281,6 +281,7 @@ while the show is locked. A fixture is written `Layer n`, `Master`,
 | `wall.seam` | `id, a, b, power?, gamma?, gammaRGB?` | Tunes one seam | programmer | refused | yes |
 | `wall.seams` | `id, power?, gamma?, gammaRGB?` | Tunes every seam | programmer | refused | yes |
 | `wall.remove` | `id` | Removes a wall; its outputs stay | programmer | refused | yes |
+| `watchdog.set` | `exitAfterSeconds` (5–3600, or null for off) | Stop the engine after the picture or its command queue has been stuck that long, so macOS starts it again (`settings.json` › `watchdog`), applied at once; refused in show mode | programmer | refused | no |
 | `undo`, `redo` | none | The global history | programmer | refused | no |
 
 ## Limits

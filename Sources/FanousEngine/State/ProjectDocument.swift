@@ -594,6 +594,7 @@ public enum ProjectDocument {
         checkLibraryRoot: @escaping @Sendable (String) throws -> Void = { _ in },
         applySync: @escaping @Sendable (SyncSettings) throws -> Void = { _ in },
         applyAudio: @escaping @Sendable (_ audio: AudioOutputSettings, _ deviceNamed: Bool) -> Void = { _, _ in },
+        applyWatchdog: @escaping @Sendable (_ exitAfterSeconds: Double?) -> Void = { _ in },
         liveRunning: @escaping @Sendable () -> Set<Int> = { [] },
         liveNow: @escaping @Sendable (LiveCatalog.Kind) -> JSONValue? = { _ in nil },
         syphonUnnumbered: @escaping @Sendable () -> [LiveCatalog.Entry] = { [] },
@@ -801,16 +802,17 @@ public enum ProjectDocument {
         }
         // B343: a Syphon server gets a number only when it is picked. Not undoable: the catalog keeps a running server's
         // number whatever the project says (`LiveCatalog.adopt`), so an undo would only be written back; Forget frees the
-        // number once the server stops. Refused in show mode as a renumber is: a layer or console cue parked on the free
-        // number would go live on the output at the press (until the owner decides otherwise, B546).
+        // number once the server stops. Allowed in show mode (owner, 2026-12-02): a server that first appears during the show
+        // must be usable without leaving it. It moves no numbered server (that is why `syphon.renumber` is refused there);
+        // a layer or console cue parked on the free number goes live at the press. Refused under show lock like every
+        // configuration command.
         store.register(
             CommandSpec(
                 name: "syphon.number", role: .programmer, undoable: false,
-                summary: "Give a running Syphon server that has no number the lowest free one (folder 0, 150–169); `server` as `live.syphon.unnumbered` names it. A console selects a server by number, so one nobody numbered cannot be selected. Refused in show mode.",
+                summary: "Give a running Syphon server that has no number the lowest free one (folder 0, 150–169); `server` as `live.syphon.unnumbered` names it. A console selects a server by number, so one nobody numbered cannot be selected. Allowed in show mode.",
                 argsType: "{ server: string }"
             ) { project, args in
                 guard let label = args["server"]?.string else { throw CommandError.invalidArgs("args: { server }") }
-                guard !showModeOn() else { throw CommandError("showMode", "numbers are not changed in show mode; leave show mode first") }
                 let numbers = liveNumbers(.syphon, from: project)
                 // also a second server with the same app and name (two engines' canvases): the catalog could not tell them
                 // apart and would drop the new number again (`LiveCatalog.adopt`)
@@ -1063,6 +1065,26 @@ public enum ProjectDocument {
                     throw CommandError("failed", "cannot save settings: \(error)")
                 }
                 applyAudio(audio, args["device"] != nil)
+                return nil
+            })
+        store.register(
+            CommandSpec(
+                name: "watchdog.set", role: .programmer, undoable: false,
+                summary: "Watchdog: exitAfterSeconds (\(Int(Watchdog.exitBounds.lowerBound))–\(Int(Watchdog.exitBounds.upperBound)), or null for off, the default): stop the engine after the picture or its command queue has been stuck that long, so macOS starts it again; machine setting, not part of the project; applies live; refused in show mode.",
+                argsType: "{ exitAfterSeconds: number | null }"
+            ) { _, args in
+                guard let value = args["exitAfterSeconds"] else { throw CommandError.invalidArgs("args: { exitAfterSeconds: number | null }") }
+                guard value == .null || value.double.map(Watchdog.exitBounds.contains) == true else {
+                    throw CommandError.invalidArgs("exitAfterSeconds must be \(Int(Watchdog.exitBounds.lowerBound))–\(Int(Watchdog.exitBounds.upperBound)) or null")
+                }
+                guard !showModeOn() else { throw CommandError("showMode", "watchdog settings cannot change in show mode; leave show mode first") }
+                let watchdog: WatchdogSettings
+                do {
+                    watchdog = try auth.setWatchdog(["exitAfterSeconds": value])
+                } catch {
+                    throw CommandError("failed", "cannot save settings: \(error)")
+                }
+                applyWatchdog(watchdog.exitAfterSeconds)
                 return nil
             })
         registerUniverseCommands(on: store)
