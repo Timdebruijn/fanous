@@ -231,7 +231,6 @@ public final class ShowModeController: @unchecked Sendable {
         guard stateWriteFailure != nil else { return }
         state.withLock { s in if !s.stopping { persist(s) } }
     }
-
     /// Side effects owned by the engine (ingest pause, display modes, thumbnails, preview encoders), run on enter/leave.
     nonisolated(unsafe) public var onChange: (@Sendable (Bool) -> Void)?
 
