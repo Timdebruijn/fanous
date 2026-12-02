@@ -10,7 +10,7 @@ import Synchronization
 /// on the projectors while `/healthz` (its own queue) still answers and launchd only reacts to an exit. It logs a stall at
 /// 2 s and every 10 s after, and once when the loop moves again; it ends the process (`abort()`, so launchd starts the
 /// engine again and a crash report holds every thread's stack) only after `exitAfter` seconds, which is off unless
-/// settings.json sets `watchdog.exitAfterSeconds`. A loop whose beat is nil is not watched at that look (the frame loop
+/// settings.json sets `watchdog.exitAfterSeconds` (or System › Watchdog, `watchdog.set`, which applies at once). A loop whose beat is nil is not watched at that look (the frame loop
 /// before its first tick and while its drivers change), and time the watchdog did not observe itself (a look later than
 /// one period: a debugger, SIGSTOP, a starved thread) does not count as stall time.
 final class Watchdog: @unchecked Sendable {
@@ -48,13 +48,14 @@ final class Watchdog: @unchecked Sendable {
     private let loops: [(name: String, beat: () -> UInt64?)]
     private var watches: [Watch]
     private var lastPoll: Double?
-    private let exitAfter: Double?
+    /// Read at every look, so `watchdog.set` applies at once.
+    private let exitAfter: () -> Double?
     private let armed: () -> Bool
     private let logger: Logger
     private let period: Double
-    /// Per loop, the line written straight to stderr and appended to the log file before the exit, made here: at the exit
-    /// the log sink (a lock and a blocking write) may be what is stuck, and nothing there may allocate.
-    private let exitLines: [[UInt8]]
+    /// Per loop, the start of the line written straight to stderr and appended to the log file before the exit, made here:
+    /// at the exit the log sink (a lock and a blocking write) may be what is stuck, and nothing there may allocate.
+    private let exitPrefixes: [[UInt8]]
     /// The log file's path as a C string, opened at the exit with `O_APPEND` (so after a rotation the line still lands in
     /// the current file), nil without one.
     private let logPath: [CChar]?
@@ -63,7 +64,7 @@ final class Watchdog: @unchecked Sendable {
     /// `loops`: a name and a counter that moves while the loop runs (nil: not watched now). `armed` false (the engine
     /// stops) ends the thread. `period`: between looks (tests shorten it).
     init(
-        loops: [(name: String, beat: () -> UInt64?)], exitAfter: Double?, armed: @escaping () -> Bool, logger: Logger, logFile: URL? = nil,
+        loops: [(name: String, beat: () -> UInt64?)], exitAfter: @escaping () -> Double?, armed: @escaping () -> Bool, logger: Logger, logFile: URL? = nil,
         period: Double = 0.5, exit: @escaping (String) -> Void = { _ in abort() }
     ) {
         logPath = logFile.map { Array($0.path.utf8CString) }
@@ -73,7 +74,7 @@ final class Watchdog: @unchecked Sendable {
         self.armed = armed
         self.logger = logger
         self.period = period
-        exitLines = loops.map { Array("fanousd watchdog: the \($0.name) has not moved for \(Int(min(exitAfter ?? 0, 1e9))) s: abort\n".utf8) }
+        exitPrefixes = loops.map { Array("fanousd watchdog: the \($0.name) has not moved for ".utf8) }
         self.exit = exit
     }
 
@@ -89,6 +90,7 @@ final class Watchdog: @unchecked Sendable {
         }
         lastPoll = now
         let armed = armed()
+        let exitAfter = exitAfter()
         for i in loops.indices {
             let name = loops[i].name
             switch watches[i].look(beat: loops[i].beat(), armed: armed, now: now, exitAfter: exitAfter) {
@@ -97,17 +99,32 @@ final class Watchdog: @unchecked Sendable {
                 logger.warning("watchdog: the \(name) has not moved for \(String(format: "%.1f", age)) s", metadata: ["exitAfter": "\(exitAfter.map { "\($0) s" } ?? "off")"])
             case .recovered(let age): logger.warning("watchdog: the \(name) moves again after \(String(format: "%.1f", age)) s")
             case .exit:
-                exitLines[i].withUnsafeBufferPointer { line in
-                    _ = write(2, line.baseAddress, line.count)
-                    logPath?.withUnsafeBufferPointer { path in
-                        let fd = open(path.baseAddress!, O_WRONLY | O_APPEND)
-                        if fd >= 0 {
-                            _ = write(fd, line.baseAddress, line.count)
-                            close(fd)
-                        }
-                    }
-                }
+                Self.writeExitLine(exitPrefixes[i], seconds: Int(min(exitAfter ?? 0, 1e9)), logPath: logPath)
                 exit(name)
+            }
+        }
+    }
+
+    /// `prefix`, the seconds and " s: abort" as one line on stderr and appended to the log file, composed in a temporary
+    /// buffer (on the stack at this size): no lock, no heap.
+    private static func writeExitLine(_ prefix: [UInt8], seconds: Int, logPath: [CChar]?) {
+        let suffix: StaticString = " s: abort\n"
+        withUnsafeTemporaryAllocation(of: UInt8.self, capacity: prefix.count + 20 + suffix.utf8CodeUnitCount) { line in
+            var count = 0
+            for byte in prefix { line[count] = byte; count += 1 }
+            var digits = 1, rest = max(0, seconds) / 10
+            while rest > 0 { digits += 1; rest /= 10 }
+            rest = max(0, seconds)
+            for k in stride(from: count + digits - 1, through: count, by: -1) { line[k] = UInt8(48 + rest % 10); rest /= 10 }
+            count += digits
+            for k in 0..<suffix.utf8CodeUnitCount { line[count] = suffix.utf8Start[k]; count += 1 }
+            _ = write(2, line.baseAddress, count)
+            logPath?.withUnsafeBufferPointer { path in
+                let fd = open(path.baseAddress!, O_WRONLY | O_APPEND)
+                if fd >= 0 {
+                    _ = write(fd, line.baseAddress, count)
+                    close(fd)
+                }
             }
         }
     }
@@ -137,6 +154,11 @@ final class Watchdog: @unchecked Sendable {
             return now >> 1
         }
     }
+}
+
+extension Watchdog {
+    /// The exit bounds `watchdog.set` and settings.json accept, seconds.
+    static let exitBounds = 5.0...3600.0
 }
 
 /// settings.json `watchdog` (B283).

@@ -220,6 +220,13 @@ public final class Engine: @unchecked Sendable {
     /// B200: leaves so far; an entry that arrived before a leave does not enter after it.
     private let showLeaves = Atomic<Int>(0)
     public let metrics = MetricsRing()
+    /// The watchdog's exit bound in seconds as `Double` bits, 0 = off (B283): set at start from settings.json and by
+    /// `watchdog.set`; the watchdog reads it at every look and `live.watchdog` shows it.
+    private let watchdogExitAfter = Atomic<UInt64>(0)
+    private var watchdogExitSeconds: Double? {
+        let bits = watchdogExitAfter.load(ordering: .relaxed)
+        return bits == 0 ? nil : Double(bitPattern: bits)
+    }
 
     /// The command registry as `fanousd protocol-dts` sees it: no engine needed.
     public static func commandSpecs() -> [CommandSpec] {
@@ -432,6 +439,7 @@ public final class Engine: @unchecked Sendable {
                 mixer.offsetMs = audio.offsetMs  // a change lands every playing layer on the clock
                 mixer.use(device: audio.device, rebuild: deviceNamed)
             },
+            applyWatchdog: { [weak self] seconds in self?.watchdogExitAfter.store(seconds?.bitPattern ?? 0, ordering: .relaxed) },
             liveRunning: { [weak self] in
                 Set((self?.liveCatalogs ?? []).flatMap(\.entries).filter(\.running).map(\.file))  // the ranges do not overlap
             },
@@ -820,13 +828,15 @@ public final class Engine: @unchecked Sendable {
     }
 
     /// B283: logs a frame loop or control queue that stopped moving; ends the engine only when settings.json sets
-    /// `watchdog.exitAfterSeconds` (5 s or more). Armed until `stop()` begins, which ends its thread.
+    /// `watchdog.exitAfterSeconds` (`Watchdog.exitBounds`; also `watchdog.set`, read at every look). Armed until `stop()`
+    /// begins, which ends its thread.
     private func startWatchdog(compositor: Compositor?, control: DispatchQueue) {
         var exitAfter = MachineSettings.load(from: AppPaths.settingsFile).watchdog?.exitAfterSeconds  // RoleAuth logs the file's problems
-        if let seconds = exitAfter, !(seconds >= 5 && seconds.isFinite) {
-            logger.warning("settings.json: watchdog.exitAfterSeconds below 5 s ignored; the watchdog only logs", metadata: ["value": "\(seconds)"])
+        if let seconds = exitAfter, !Watchdog.exitBounds.contains(seconds) {
+            logger.warning("settings.json: watchdog.exitAfterSeconds outside 5–3600 s ignored; the watchdog only logs", metadata: ["value": "\(seconds)"])
             exitAfter = nil
         }
+        watchdogExitAfter.store(exitAfter?.bitPattern ?? 0, ordering: .relaxed)
         var loops: [(name: String, beat: () -> UInt64?)] = [("control queue", Watchdog.beat(of: control))]
         // While a driver runs it ticks at least once a second, also with no bound output (headless) and on a display that
         // gives no drawable (B275), so a still tick count is a stuck loop. Not watched before the first tick (the drivers
@@ -840,7 +850,7 @@ public final class Engine: @unchecked Sendable {
                 }), at: 0)
         }
         Watchdog(
-            loops: loops, exitAfter: exitAfter, armed: { [weak self] in self?.commandsStopped.load(ordering: .relaxed) == false }, logger: logger,
+            loops: loops, exitAfter: { [weak self] in self?.watchdogExitSeconds }, armed: { [weak self] in self?.commandsStopped.load(ordering: .relaxed) == false }, logger: logger,
             logFile: AppPaths.logs.appending(path: "fanousd.log")
         ).start()
         logger.info("watchdog", metadata: ["exitAfter": "\(exitAfter.map { "\($0) s" } ?? "off")"])
@@ -2312,6 +2322,7 @@ public final class Engine: @unchecked Sendable {
             "citp": citpLive(),
             "versions": versions?.live ?? .null,
             "sync": syncLive(),
+            "watchdog": ["exitAfterSeconds": watchdogExitSeconds.map { .number($0) } ?? .null],
             "syphon": syphonLive(),
             "capture": captureLive(),
         ]

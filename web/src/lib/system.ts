@@ -278,3 +278,14 @@ export function parseOpenRoles(value: unknown): Role[] {
   const open = (value as { open?: unknown } | null)?.open;
   return Array.isArray(open) ? ROLES.filter((role) => open.includes(role)) : [];
 }
+
+/** System › Watchdog (B283): the exit bounds `watchdog.set` offers, Off first; a value set by hand in settings.json
+ * that is not among them is listed too, so the menu shows what the engine uses. Values are seconds as text, 'off' = null. */
+export const WATCHDOG_CHOICES = [30, 60, 120, 300];
+export function watchdogChoices(current: number | null): { value: string; label: string }[] {
+  const seconds = current !== null && !WATCHDOG_CHOICES.includes(current) ? [...WATCHDOG_CHOICES, current].sort((a, b) => a - b) : WATCHDOG_CHOICES;
+  return [{ value: 'off', label: 'Off' }, ...seconds.map((s) => ({ value: String(s), label: s % 60 === 0 ? `${s / 60} min` : `${s} s` }))];
+}
+export function watchdogArg(value: string): number | null {
+  return value === 'off' ? null : Number(value);
+}

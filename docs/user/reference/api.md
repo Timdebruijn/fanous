@@ -168,7 +168,7 @@ messages, MIDI sources), `midi`, `audio` (`inputs`; `outputs` with each
 device's `uid`, `name`, `channels`, `default`; `output` with `device`,
 `offsetMs`, `state` `default`, `connected` or `missing`, and `error`),
 `capture`, `syphon`, `citp`,
-`sync`, `library`, `ingest`, `versions`, `system`, `engine`, `security`,
+`sync`, `watchdog` (`exitAfterSeconds`, null = off), `library`, `ingest`, `versions`, `system`, `engine`, `security`,
 `metrics`, `layers` and the DMX parts. It is rebuilt every 100 ms while a
 client is connected (a `welcome` while none is gets one built for it, whose
 `clients.count` leaves out the joining client) and
@@ -278,6 +278,7 @@ while the show is locked. A fixture is written `Layer n`, `Master`,
 | `universe.set` | `id, path, value` | `/protocol` (`artnet`, `sacn`, `both`), `/interface`, `/holdOnLoss` (`hold`, `zero`, `internal`), `/lossTimeout` (1–60 s), `/sacnPriorityMode` (`highest`, `htp`), `/artnetMerge` (`standby`, `htp`, `ltp`), `/pair` | programmer | refused | yes |
 | `wall.add` | `cols, rows, outputs, overlap: {x, y}, canvas?, fit: canvas or makeCanvas, name?` | Makes a projector wall (1–4 by 1–4, at least 2 outputs, overlap 0–0.5 of a projector); returns the id | programmer | refused | yes |
 | `wall.set` | `id, cols?, rows?, outputs?, overlap?, canvas?, name?, fit?, resetManual?` | Changes a wall's geometry and compiles it again | programmer | refused | yes |
+| `watchdog.set` | `exitAfterSeconds` (5–3600, or null for off) | Ends the engine after that many seconds without a frame or a command, so macOS starts it again (`settings.json` › `watchdog`), applied at once; refused in show mode | programmer | refused | no |
 | `wall.seam` | `id, a, b, power?, gamma?, gammaRGB?` | Tunes one seam | programmer | refused | yes |
 | `wall.seams` | `id, power?, gamma?, gammaRGB?` | Tunes every seam | programmer | refused | yes |
 | `wall.remove` | `id` | Removes a wall; its outputs stay | programmer | refused | yes |

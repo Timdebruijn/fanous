@@ -97,6 +97,7 @@ badge appears when a poll fails.
 | Thermal | nominal (green), fair (yellow; readiness still passes it), serious or critical (red) |
 | Power | AC power, or on battery (yellow) |
 | Memory | The free share of memory as a percentage, and the total |
+| Watchdog | A menu: **Off** (the default), **30 s**, **1 min**, **2 min**, **5 min** (and a value set by hand in `settings.json`, if another), under it "Stop the engine after this long without a frame or a command, so macOS starts it again; a stop loses what a crash loses. Off: a stall is only logged. Applies at once; refused in show mode." Programmer only, refused under the show lock; see [the watchdog](../reference/files-and-ports.md) for what a stop loses and how long to choose |
 | Library | The root path, "folder found" or "folder not found", the folder and file counts and "N invalid" when names are invalid; a field with **Apply** (greyed until the text differs) to switch to another existing folder at once (programmer; refused in show mode and while ingest jobs are queued or running). Every layer then looks its folder and file number up in the new library |
 | Displays | Every display with its mode and the badges **main** and **built-in** |
 | Outputs | Every output with a dot (green bound, red lost, grey unassigned), its display and mode |
