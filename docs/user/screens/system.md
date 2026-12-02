@@ -104,7 +104,7 @@ badge appears when a poll fails.
 
 ## Network
 
-<img src="../images/network.png" width="692" alt="System › Network: the web UI open warning, host, addresses, port, Bonjour, TLS fingerprint with Copy, clients and CITP; Bonjour and CITP are empty on a Mac without network">
+<img src="../images/network.png" width="692" alt="System › Network: the web UI open warning, host, addresses, port, listeners, Bonjour, TLS fingerprint with Copy, clients and CITP; on a Mac without network Listeners reads HTTPS listening only, Bonjour — and CITP not running">
 
 | Part | Shows |
 |---|---|
