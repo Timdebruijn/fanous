@@ -590,9 +590,9 @@ public final class MediaLoader: @unchecked Sendable {
     /// test's loader leaves the decoder alone.
     public var warmsDecoders = false
     /// B277: file opens that normally run at once within their deadline (measured: 4 at a time opens 8 ProRes files about
-    /// twice as fast as one at a time, 8 at a time no faster; a layer that leaves its open for a clear or a live input
-    /// frees its slot while that thread may still run), and open threads alive at most, given-up ones included: never
-    /// more, and with that many on volumes that do not answer, further file opens wait until one does.
+    /// twice as fast as one at a time, 8 at a time no faster; a layer that leaves its open for a clear, a live input or the
+    /// clip it plays (B514) frees its slot while that thread may still run), and open threads alive at most, given-up ones
+    /// included: never more, and with that many on volumes that do not answer, further file opens wait until one does.
     var maxOpens = 4
     var maxOpenThreads = 8
     /// B440: the open's marker stays until the decoder has decoded this many frames: its first ring fill, the frames a
