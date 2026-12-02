@@ -48,6 +48,18 @@ struct OSCReceiverTests {
         OSCPacket.bundle(OSCBundle(timetag: timetag(seconds), elements: [.message(OSCMessage("/fanous/cue/goto", [.int32(n)]))])).encoded()
     }
 
+    /// One UDP socket for a probe loop and the burst after it, as a console sends them. Across two flows that start at the
+    /// same moment the receiver does not keep the order of a burst (B252), which is not these tests' subject.
+    private final class OneSocket {
+        let fd = socket(AF_INET, SOCK_DGRAM, 0)
+        let port: UInt16
+        init(to port: UInt16) { self.port = port }
+        deinit { close(fd) }
+        func send(_ datagrams: [[UInt8]]) {
+            for bytes in datagrams { _ = withSockaddr(port: port, host: "127.0.0.1") { sendto(fd, bytes, bytes.count, 0, $0, $1) } }
+        }
+    }
+
     /// B312: a sender whose clock runs 40 s ahead stamps its GO 40 s in the future; beyond the horizon (1 s) it runs at
     /// once and is counted, where it used to wait the 40 s (pressed again, it then fired twice).
     @Test func bundleFarAheadRunsAtOnce() async throws {
@@ -164,12 +176,13 @@ struct OSCReceiverTests {
         try receiver.start()
         defer { receiver.stop() }
         let port = try await listeningPort { receiver.boundUDPPort }
+        let socket = OneSocket(to: port)  // the probes and the burst leave from one socket: one flow (B252)
         #expect(await waitUntil(every: .milliseconds(50)) {
-            sendUDP(OSCMessage("/fanous/cue/goto", [.int32(0)]).encoded(), to: port)
+            socket.send([OSCMessage("/fanous/cue/goto", [.int32(0)]).encoded()])
             return seen.withLock { $0.contains(0) }
         })
         seen.withLock { $0 = [] }
-        sendUDP((1...5).map { gotoBundle(Int32($0), ahead: 3) }, to: port)
+        socket.send((1...5).map { gotoBundle(Int32($0), ahead: 3) })
         #expect(await waitUntil(.seconds(5)) { seen.withLock { $0.filter { $0 != 0 }.count } >= 2 })
         #expect(store.queue.sync { (receiver.held, receiver.ranEarly) } == (3, 2))
         #expect(seen.withLock { $0.filter { $0 != 0 } } == [4, 5])  // a late probe aside
