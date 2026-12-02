@@ -14,15 +14,15 @@ import Testing
 /// cancelled and their number is capped, so senders that come and go cannot use up the process's open-file limit.
 /// Descriptors are counted from the kernel: the UDP sockets of this process bound to the receiver's port (its listener's
 /// and one per live flow), which other tests running at the same time do not hold (a TCP socket of theirs can have the
-/// same number: it is not counted, B560). The idle time passes without
-/// waiting for it (B378): a test sets the flows' last datagram back and runs the sweep, as the timer would after that
-/// time; `theSweepTimerRunsOnItsOwn` covers the timer itself.
+/// same number: it is not counted, B560). The idle time passes without waiting for it (B378): a test sets the flows'
+/// last datagram back and runs the sweep, as the timer would after that time; `theSweepTimerRunsOnItsOwn` covers the
+/// timer itself.
 @Suite(.serialized) struct UDPFlowTests {
     final class Seen: Sendable { let list = Mutex<[Double]>([]) }
 
     /// UDP sockets of this process whose local port is `port`. TCP has a port space of its own: another test's TCP
-    /// socket can hold the number the kernel gave the receiver's UDP listener, and counting it made a full run end with
-    /// "-1 flow sockets left" once it closed (B560).
+    /// socket can hold the number the kernel gave the receiver's UDP listener; counted, it ends a test with "-1 flow
+    /// sockets left" once it closes (B560: once in a full run).
     static func sockets(on port: UInt16) -> Int {
         let pid = getpid()
         let stride = MemoryLayout<proc_fdinfo>.stride
@@ -37,7 +37,8 @@ import Testing
     }
 
     /// A TCP socket with the number of a UDP one is not counted (B560): the kernel picks TCP and UDP ports apart, so in
-    /// a full run they meet (500 sockets of each, bound to port 0 in one process, had 19 numbers in common).
+    /// a full run they meet (on the development Mac 500 sockets of each, bound to port 0 in one process, had 19 numbers
+    /// in common).
     @Test func aTCPSocketWithTheSameNumberIsNotCounted() {
         // a number free for UDP is free for TCP too, unless another socket on this Mac holds it there by chance
         for _ in 0..<20 {
