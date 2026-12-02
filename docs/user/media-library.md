@@ -262,8 +262,9 @@ is listed so is treated as a missing mask). For a layer this covers the open and
 first eight, for five seconds at most), and a frame that takes over a second to decode until it is done (a Force Quit
 or a power cut then; a normal quit is not counted), counted apart from the open: a stop in the open and one in such a
 frame are not two of a kind, and a playback of the file that decoded its first frames and has stopped without such a
-frame starts that count again; a crash at a
-later frame of a file whose first frames decode is not counted. After an update that rewords the reasons, every file that is not playable
+frame starts that count again; a stop at a
+later frame of a file whose first frames decode is not counted (a damaged frame there is an error, not a crash: it is
+skipped, see [The picture is frozen](troubleshooting.md#the-picture-is-frozen)). After an update that rewords the reasons, every file that is not playable
 (needs transcode, unreadable) is probed again once and shows "probing…" until then; playable files and files listed
 as stopping the engine twice are not touched. The cache is saved every 200 files or 2 seconds while files are read,
 when the reading is done and when the engine stops, and not in show mode (it is saved when show mode ends), so after a
