@@ -187,6 +187,8 @@ export interface SyncLiveDoc {
   decodeErrors: number;
   /** Packets with this machine's id that its own sender did not send: another Mac with a copied install-uuid (B179); absent from engines before it. */
   sameIdPackets?: number;
+  /** "10.0.0.12:52311": the last such packet's sender while it is less than 60 s old, as the readiness item `syncid` (B540); absent otherwise and from engines before it. */
+  sameIdFrom?: string;
   masters: Record<string, SyncMasterDoc>;
   conflicts: number[];
 }

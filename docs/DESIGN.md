@@ -5890,7 +5890,9 @@ other because the console sends both. The slave's dissolve runs on its own
   and `live.sync = {interface, port, target, packetsPerSecond, masters: {group: {machine, name, layer}}, conflicts: [group]}`.
 - Readiness (§14): "Sync groups have one master" (conflict or no master
   for a slave in use → yellow), "Sync packets arriving" (a slave in use and
-  no packet for 2 s → yellow). Neither blocks show mode: a slave without a
+  no packet for 2 s → yellow), "Sync machine id not shared" (since B540: a
+  packet with this machine's id from another sender in the last 60 s →
+  yellow, naming its address). None blocks show mode: a slave without a
   master plays on its own.
 - System screen, section **Sync**: interface, port, target (broadcast or an
   address), packet totals in and out, machine id and name.
@@ -6028,7 +6030,8 @@ differs from the text above:
 - `live.sync` carries packet totals (`packetsIn`, `packetsOut`,
   `packetsDropped` since B123, `decodeErrors`, `sameIdPackets` since B179: packets with this machine's id from a
   source port other than this engine's sender, so another Mac with a copied `install-uuid`; discarded, counted and
-  logged once a minute) and the machine id instead of `packetsPerSecond`; the UI
+  logged once a minute; `sameIdFrom` since B540, the last such sender's "address:port" while it is under 60 s
+  old, absent otherwise, the rule of the readiness item `syncid`) and the machine id instead of `packetsPerSecond`; the UI
   shows the totals. A master's `name` is shown for masters on this machine only.
 - The two-engine check of §23.5 is manual (`docs/DEVELOPMENT.md`); the bench
   numbers are printed by `SyncCompositorTests`, which asserts no allocation.

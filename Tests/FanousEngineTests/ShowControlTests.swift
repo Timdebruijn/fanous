@@ -2015,7 +2015,7 @@ struct ShowControlTests {
         context.libraryRoot = NSHomeDirectory()
         let items = Readiness.check(context, acknowledged: ["dmx"])
         let ids = items.map(\.id)
-        #expect(ids == ["project", "power", "thermal", "disk", "home", "memory", "dmx", "interfaces", "artnetport", "sacnport", "oscport", "outputs", "modes", "mirroring", "syncmaster", "syncpackets", "camera", "screen", "microphone", "audiodevice", "decoders", "maskimages", "library", "spotlight", "updates", "timemachine", "focus", "displaysleep", "hardware"])
+        #expect(ids == ["project", "power", "thermal", "disk", "home", "memory", "dmx", "interfaces", "artnetport", "sacnport", "oscport", "outputs", "modes", "mirroring", "syncmaster", "syncpackets", "syncid", "camera", "screen", "microphone", "audiodevice", "decoders", "maskimages", "library", "spotlight", "updates", "timemachine", "focus", "displaysleep", "hardware"])
         let dmx = items.first { $0.id == "dmx" }!
         #expect(dmx.state == .fail && dmx.acknowledged && !dmx.blocks)
         let outputs = items.first { $0.id == "outputs" }!
@@ -2029,6 +2029,7 @@ struct ShowControlTests {
         #expect(items.first { $0.id == "syncmaster" }!.state == .ok)
         let sync = items.first { $0.id == "syncpackets" }!
         #expect(sync.state == .warn && !sync.blocks && sync.detail.contains("Layer 2 (group 1)"))
+        #expect(items.first { $0.id == "syncid" }!.state == .ok)
         #expect(items.first { $0.id == "library" }!.state == .ok)
         // B182: an exclusion under Spotlight Privacy is not readable without root, so the hint must not offer it
         #expect(items.first { $0.id == "spotlight" }!.fix == "sudo mdutil -i off <volume>")
@@ -2187,6 +2188,34 @@ struct ShowControlTests {
         #expect(item?.state == .warn && item?.blocks == false && item?.detail == "mirrored: Output 2: LG HDR 4K")
         #expect(item?.fix == "System Settings › Displays: set the display's Use as to Extended display")
         #expect(Readiness.check(ReadinessContext(), acknowledged: []).first { $0.id == "mirroring" }?.state == .ok)
+    }
+
+    /// B540: sync packets with this Mac's id from another sender (a copied install-uuid) warn, never block, and name the
+    /// sender; none in the window passes.
+    @Test func aSenderWithThisMachinesIdWarnsByAddress() {
+        var context = ReadinessContext()
+        context.syncSameIdFrom = "10.0.0.12:52311"
+        let item = Readiness.check(context, acknowledged: []).first { $0.id == "syncid" }
+        #expect(item?.state == .warn && item?.blocks == false)
+        #expect(item?.detail == "packets with this Mac's id from 10.0.0.12:52311 (a copied install-uuid), ignored")
+        #expect(item?.fix.contains("delete ~/Library/Application Support/Fanous/install-uuid") == true)
+        let none = Readiness.check(ReadinessContext(), acknowledged: []).first { $0.id == "syncid" }
+        #expect(none?.state == .ok && none?.detail == "no other sender in the last minute")
+    }
+
+    /// B540: the engine's readiness context carries the receiver's last sender with this machine's id, a real packet over
+    /// loopback; a receiver without one leaves it nil.
+    @Test func aSenderWithThisMachinesIdReachesTheReadinessContext() async throws {
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        let receiver = SyncReceiver(machine: SyncReceiverTests.own, logger: testLogger)  // no own sender: every packet with our id counts
+        let port = try receiver.start(port: 0, loopbackOnly: true)
+        defer { receiver.stop() }
+        engine.syncReceiver = receiver
+        #expect(engine.readinessContext().syncSameIdFrom == nil)
+        sendUDP(SyncReceiverTests.packet(from: SyncReceiverTests.own, []), to: port)
+        // the count goes up before the sender is stored: wait on what is asserted
+        #expect(await waitUntil { engine.readinessContext().syncSameIdFrom != nil })
+        #expect(engine.readinessContext().syncSameIdFrom?.hasPrefix("127.0.0.1:") == true)
     }
 
     /// B180: show mode's PreventUserIdleDisplaySleep assertion keeps the display awake whatever `pmset` displaysleep says,

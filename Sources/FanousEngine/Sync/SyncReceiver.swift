@@ -84,6 +84,17 @@ final class SyncReceiver: @unchecked Sendable {
     /// Packets with this machine's id that this engine's sender did not send (B179): another Mac with the same install
     /// UUID (a cloned disk, a copied `Application Support/Fanous`). Discarded like our own, but counted and logged.
     let sameIdPackets = Atomic<Int>(0)
+    /// B540: the arrival time (`Double.bitPattern`, the receive path's clock) and the IPv4 address and port (address <<
+    /// 16 | port, network-order address) of the last such packet; the address is stored first and the time released
+    /// after it, so a reader that sees a time sees an address, but two stores, so it may pair one packet's time with the
+    /// next one's sender. Read through `sameIdSender(at:)`.
+    private let sameIdAt = Atomic<UInt64>(0)
+    private let sameIdFrom = Atomic<UInt64>(0)
+    /// How long after the last packet with this machine's id from another sender `sameIdSender` still names it: the log
+    /// line's interval, so it stays named while the log repeats it. An engine that renders and whose target resolves
+    /// sends at least a keepalive a second, so it stays named while it runs; one switched off, given its own id, or not
+    /// sending is gone after this, and this Mac hears nothing from it then anyway.
+    static let sameIdWindow = 60.0
     /// The local port of this engine's sync sender (`SyncSender.sourcePort`, known before its first packet); 0 = no
     /// sender, so every packet with our id is another sender's. Our own broadcast echo comes back from that port.
     let ownPort: UInt16
@@ -162,6 +173,21 @@ final class SyncReceiver: @unchecked Sendable {
         }
     }
 
+    /// "10.0.0.12:52311" of the last packet with this machine's id from another sender, while it is less than
+    /// `sameIdWindow` old at `now` (`CACurrentMediaTime`); nil otherwise (B540: readiness and System › Sync).
+    func sameIdSender(at now: Double) -> String? {
+        let at = Double(bitPattern: sameIdAt.load(ordering: .acquiring))
+        guard at > 0, now - at < Self.sameIdWindow else { return nil }
+        return Self.text(sameIdFrom.load(ordering: .relaxed))
+    }
+
+    /// "a.b.c.d:port" of a packed sender (address << 16 | port).
+    private static func text(_ from: UInt64) -> String {
+        var address = in_addr(s_addr: in_addr_t(truncatingIfNeeded: from >> 16))
+        var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+        return "\(String(cString: inet_ntop(AF_INET, &address, &text, socklen_t(text.count))!)):\(UInt16(truncatingIfNeeded: from))"
+    }
+
     private func receive(_ bytes: [UInt8], from sender: sockaddr_in, at now: Double) {
         let packet: SyncPacket
         do {
@@ -180,14 +206,14 @@ final class SyncReceiver: @unchecked Sendable {
             // Mac's addresses too if that ever matters.
             guard UInt16(bigEndian: sender.sin_port) != ownPort else { return }
             let count = sameIdPackets.wrappingAdd(1, ordering: .relaxed).newValue
+            let from = UInt64(sender.sin_addr.s_addr) << 16 | UInt64(UInt16(bigEndian: sender.sin_port))
+            sameIdFrom.store(from, ordering: .relaxed)
+            sameIdAt.store(now.bitPattern, ordering: .releasing)  // after the address: see `sameIdAt`
             if now - lastSameIdLog >= 60 {
                 lastSameIdLog = now
-                var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-                var address = sender.sin_addr
-                let from = "\(String(cString: inet_ntop(AF_INET, &address, &text, socklen_t(text.count))!)):\(UInt16(bigEndian: sender.sin_port))"
                 logger.warning(
                     "sync packets with this machine's id from another sender, discarded: a copied install-uuid? Delete it on one Mac and restart that engine",
-                    metadata: ["from": "\(from)", "count": "\(count)"])
+                    metadata: ["from": "\(Self.text(from))", "count": "\(count)"])
             }
             return
         }

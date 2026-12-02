@@ -59,7 +59,7 @@ a planned Restart, Shut Down or Log Out leaves show mode.
 | Item row | A dot, the title, what it found in monospace, a fix hint when it is not ok, and **Acknowledge** (programmer) for a failed item, or a badge. Acknowledging accepts the risk: show mode can then start although the item still fails. Do it only for something you decided on purpose, such as a spare display that is not connected. On an acknowledged row the same button reads **Take back** (programmer): the item blocks again |
 | Badges | **warning** (yellow, never blocks), **blocking** (red, cannot be acknowledged: Supported hardware), **acknowledged** (yellow), **manual** (grey outline: Fanous cannot read it, check by hand). A **failed** item (red dot) shows the Acknowledge button instead of a badge |
 
-The 29 items with their thresholds and fixes:
+The 30 items with their thresholds and fixes:
 [Readiness items](../reference/readiness.md). An
 acknowledgement ends when it is taken back, show mode is left, the engine
 restarts, or (only outside show mode) the item passes a check: green or
@@ -123,7 +123,7 @@ badge appears when a poll fails.
 | Part | Does |
 |---|---|
 | Machine | This Mac's name and the first 8 characters of its machine id (hover for all of it) |
-| Packets | in · out · decode errors, counting live; in red "*n* with this machine id" when another Mac sends with this Mac's id (a copied `install-uuid`: [Multi-server sync](../multi-server.md#when-the-slave-does-not-follow)) |
+| Packets | in · out · decode errors, counting live; "*n* with this machine id" when another Mac sent with this Mac's id, in red with its address (", from 10.0.0.12:52311") while such packets came in the last minute, as the readiness item Sync machine id not shared (a copied `install-uuid`: [Multi-server sync](../multi-server.md#when-the-slave-does-not-follow)) |
 | Masters here | The Sync groups this Mac is the Sync master of, with the layer |
 | Conflicts | Sync groups in which another Mac also sends a Sync master; the lower machine id wins |
 | **Interface**, **Port**, **Target**, **Apply** | The settings, saved on this Mac, not in the project; programmer, refused while the show is locked and in show mode. Interface: "any" (the default) or an interface that can broadcast and multicast. Port: 1–65535, 8002 by default, the same on every Mac of the show. Target: `broadcast` (the default) or one address, `10.0.0.12` or `10.0.0.12:8003`. Apply is greyed until something changed |

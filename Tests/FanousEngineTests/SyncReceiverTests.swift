@@ -129,12 +129,18 @@ struct SyncReceiverTests {
         sendUDP(Self.packet(from: Self.low, [Self.clock(group: 2)]), to: port)
         #expect(try await Self.entry(receiver, group: 2) != nil)
         #expect(receiver.sameIdPackets.load(ordering: .relaxed) == 0, "our own echo is not another sender")
+        #expect(receiver.sameIdSender(at: CACurrentMediaTime()) == nil, "nor named as one (B540)")
 
         sendUDP([Self.packet(from: Self.own, [Self.clock(group: 3)]), Self.packet(from: Self.low, [Self.clock(group: 4)])], to: port)
         #expect(try await Self.entry(receiver, group: 4) != nil)
         let table = receiver.table.withLock { $0 }
         #expect(table.entries[0] == nil && table.entries[2] == nil, "both packets with our id are dropped")
         #expect(receiver.sameIdPackets.load(ordering: .relaxed) == 1)
+        // B540: named for a minute after it, by the time the packet arrived
+        let now = CACurrentMediaTime()
+        let from = try #require(receiver.sameIdSender(at: now))
+        #expect(from.hasPrefix("127.0.0.1:") && from != "127.0.0.1:\(sender.sourcePort)", "the other socket, not our sender")
+        #expect(receiver.sameIdSender(at: now + SyncReceiver.sameIdWindow) == nil)
         #expect(receiver.packetsIn.load(ordering: .relaxed) == 2, "only the two from the other machine")
     }
 

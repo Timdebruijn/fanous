@@ -55,7 +55,7 @@ public final class Engine: @unchecked Sendable {
     /// so a layer added at runtime renders at once; status, CITP and readiness list only these.
     private var projectLayers: ArraySlice<RenderLayer> { render?.layers.prefix(projectLayerCount.load(ordering: .relaxed)) ?? [] }
     /// Multi-server sync (DESIGN.md §23); made with the render service.
-    private var syncReceiver: SyncReceiver?
+    var syncReceiver: SyncReceiver?  // internal: a test sets it (B540)
     private var syncSender: SyncSender?
     /// Replaced when the library root changes (B51); read from the HTTP, CITP, loader and feed threads.
     private let libraryBox = Mutex<LibraryIndex?>(nil)
@@ -1006,11 +1006,13 @@ public final class Engine: @unchecked Sendable {
         for (i, entry) in table.entries.enumerated() {
             if let entry, now - entry.receivedAt <= SlaveClock.freewheelSeconds { masters["\(i + 1)"] = syncMaster(entry) }
         }
-        let live: [String: JSONValue] = [
+        var live: [String: JSONValue] = [
             "machine": .string(receiver.machine.uuidString), "interface": .string(sender.settings.interface),
             "port": .number(Double(sender.settings.port)), "target": .string(sender.settings.target), "masters": .object(masters),
             "conflicts": .array((1...LayerSync.groups).filter { table.conflict(group: $0, now: now) != nil }.map { .number(Double($0)) }),
         ]
+        // B540: the rule of the readiness item `syncid`, so System › Sync and the readiness list agree
+        if let from = receiver.sameIdSender(at: now) { live["sameIdFrom"] = .string(from) }
         return .object(live.merging(syncCounters()?.json ?? [:]) { a, _ in a })
     }
 
@@ -1529,6 +1531,7 @@ public final class Engine: @unchecked Sendable {
             var table = SyncTable()
             receiver.table.withLock { table.copy(from: $0) }
             let now = CACurrentMediaTime()
+            context.syncSameIdFrom = receiver.sameIdSender(at: now)
             // only where this machine's own master is the one ignored; a conflict it wins is the other machine's to report
             for group in 1...LayerSync.groups where table.conflict(group: group, now: now) == receiver.machine {
                 let winner = table.entries[group - 1]?.machine.uuidString ?? "another machine"
