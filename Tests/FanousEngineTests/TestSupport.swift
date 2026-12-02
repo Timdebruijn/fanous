@@ -20,6 +20,9 @@ import UniformTypeIdentifiers
 /// with every pool thread parked the run hangs, B63; a `recv` with a timeout) or computes for long (a simulated ten
 /// minutes) holds a pool thread meanwhile; on a 3-core runner three of them stall every other test's `Task.sleep` and
 /// network completion for seconds, and the tightest 10 s `waitUntil` fails (B353). Such a test runs its body in here.
+/// (The late `waitUntil`s of a full LOCAL run were a different cause: an unbounded number of tests started at once, whose
+/// backlog every waiter's continuation queued behind (B556). `scripts/test.sh` caps the width at the core count; marking
+/// long tests `.offPool` did not change that, measured.)
 /// Limits: a `Task {}` started in the body does not inherit the executor and runs on the pool again (task-locals do
 /// reach it); a `@MainActor` body still runs on the main thread. The threads compete for the cores like any other: off
 /// the pool frees a pool thread, not CPU time.
