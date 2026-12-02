@@ -49,8 +49,10 @@ struct ProjectVersionsTests {
         try FileManager.default.removeItem(at: aside)
     }
 
-    /// B281: the kinds of damage a crash, a full disk, a hand edit or a downgrade leave in `project.json`.
-    enum Damage: CaseIterable, Sendable { case truncated, otherSchema, empty, newerSchema }
+    /// B281: the kinds of damage a crash, a full disk, a hand edit or a downgrade leave in `project.json`. `tooDeep` (B332):
+    /// nested past `JSONValue.depthLimit` (200 levels under `/ui`), which an engine of before the limit crashed on at start
+    /// (from about 180 levels, encoding the start version on a 512 KB GCD thread).
+    enum Damage: CaseIterable, Sendable { case truncated, otherSchema, empty, newerSchema, tooDeep }
 
     static func damaged(_ project: JSONValue, _ damage: Damage) throws -> Data {
         let data = try JSONEncoder().encode(project)
@@ -60,6 +62,12 @@ struct ProjectVersionsTests {
         case .empty: return Data()
         case .otherSchema: try other.set(0, at: "/schema")
         case .newerSchema: try other.set(2, at: "/schema")
+        case .tooDeep:
+            // spliced in as text: neither a write nor JSONEncoder may build it (the test's own stack)
+            try other.set("DEEP", at: "/ui/deep")
+            let text = String(decoding: try JSONEncoder().encode(other), as: UTF8.self)
+            let deep = String(repeating: #"{"a":"#, count: 200) + "1" + String(repeating: "}", count: 200)
+            return Data(text.replacingOccurrences(of: #""DEEP""#, with: deep).utf8)
         }
         return try JSONEncoder().encode(other)
     }

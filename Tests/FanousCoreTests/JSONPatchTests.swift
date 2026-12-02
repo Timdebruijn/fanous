@@ -414,11 +414,34 @@ struct RFCExample: Sendable, CustomTestStringConvertible {
     /// are not nesting.
     @Test func networkJSONIsRefusedPastTheDepthLimit() throws {
         func nested(_ n: Int) -> Data { Data((String(repeating: "[", count: n) + String(repeating: "]", count: n)).utf8) }
-        #expect(try JSONValue.network(nested(JSONValue.networkDepthLimit)) != .null)
-        #expect(throws: DecodingError.self) { try JSONValue.network(nested(JSONValue.networkDepthLimit + 1)) }
+        #expect(try JSONValue.network(nested(JSONValue.depthLimit)) != .null)
+        #expect(throws: DecodingError.self) { try JSONValue.network(nested(JSONValue.depthLimit + 1)) }
         #expect(throws: DecodingError.self) { try JSONValue.network(nested(100_000)) }
         let brackets = String(repeating: "{[", count: 80)
         let text = #"{"a": "x\"[[[[\\", "b": ""# + brackets + #""}"#  // an escaped quote, then an escaped backslash before the quote
         #expect(try JSONValue.network(Data(text.utf8)) == ["a": #"x"[[[[\"#, "b": .string(brackets)])
+    }
+
+    /// B332: a write may not nest the document deeper than `depthLimit`, counting the path's tokens and the value's own
+    /// depth (the root is level 1); `nests(deeperThan:)` stops at its limit, so a deep value is measured without recursing
+    /// as deep as it is, and a path of 100 000 tokens is refused before it is walked.
+    @Test func writesAreRefusedPastTheDepthLimit() throws {
+        func nested(_ n: Int) -> JSONValue { (0..<n).reduce(JSONValue.number(1)) { v, _ in ["a": v] } }
+        func path(_ n: Int) -> JSONPointer { JSONPointer(tokens: Array(repeating: "a", count: n)) }
+        #expect(!nested(3).nests(deeperThan: 3) && nested(3).nests(deeperThan: 2) && !JSONValue.number(1).nests(deeperThan: 0))
+        let limit = JSONValue.depthLimit
+        var document: JSONValue = [:]
+        try document.set(1, at: path(limit))
+        #expect(!document.nests(deeperThan: limit) && document.nests(deeperThan: limit - 1))
+        #expect(throws: JSONPatch.PatchError.tooDeep(path(limit + 1))) { try document.set(1, at: path(limit + 1)) }
+        var shallow: JSONValue = [:]
+        try shallow.set(nested(limit - 2), at: path(2))
+        #expect(throws: JSONPatch.PatchError.tooDeep(path(2))) { try shallow.set(nested(limit - 1), at: path(2)) }
+        #expect(throws: JSONPatch.PatchError.tooDeep(JSONPointer(tokens: []))) { try shallow.set(nested(limit + 1), at: JSONPointer(tokens: [])) }
+        #expect(throws: JSONPatch.PatchError.self) { try shallow.set(1, at: path(100_000)) }
+        #expect(nested(1000).nests(deeperThan: limit))
+        // JSON Patch goes through the same check
+        var patched: JSONValue = [:]
+        #expect(throws: JSONPatch.PatchError.tooDeep(path(1))) { try JSONPatch(operations: [.add(path(1), nested(limit))]).apply(to: &patched) }
     }
 }
