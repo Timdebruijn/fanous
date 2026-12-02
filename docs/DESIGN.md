@@ -4574,7 +4574,8 @@ version (age of the last automatic version, links to System); clients (count,
 lagging ones in yellow); "sync lost" (while a slave layer gets no sync packets);
 "web UI open" (yellow, while the programmer role has no password); undo, redo,
 the shortcut list and the role badge on the right. Not built: the audio device
-(B137 step 5, §12.1), thermal/power (yellow on battery or thermal pressure;
+item (B137 step 5, §12.1; the device itself is on the Outputs screen's Audio
+tab, B4), thermal/power (yellow on battery or thermal pressure;
 System shows both) and backup (v2). Red means "look now": a lost DMX universe
 and lost sync always; dropped frames above 0, a lost timecode and an outputs
 item that is yellow, `0` or `off` only under **show lock**, not show mode; a
@@ -5130,8 +5131,8 @@ write worked and its volume has 1 GB free, B188); memory headroom; all patched u
 granted" and "Screen recording granted" (`camera` and `screen`, only for
 inputs a layer shows or a scene entry names, the screen warning while in use and granted; B73 steps 2b and 3,
 B122; §8.2.1) and "Microphone permission granted" (`microphone`, only while
-timecode is on LTC; B137 step 2; "Audio device connected" is designed in
-§12.1, not built); all outputs bound and in the desired mode;
+timecode is on LTC; B137 step 2); "Audio device connected" (`audiodevice`,
+fails while the chosen output device is missing, B4; §12.1); all outputs bound and in the desired mode;
 no output display mirrored (a warning); no decoder errors; library on a local volume; Spotlight indexing of the
 library volume (`mdutil -s` state read via `MDQuery`/`mdutil` output) off or
 acknowledged; automatic macOS updates state (read from
