@@ -511,7 +511,7 @@ public enum ShaderSource {
         if (g.kind == 100u) return float4(1.0);
         if (g.kind >= 101u && g.kind <= 107u) return float4(test_pattern(g.kind - 100u, 1u, uv, g.size), 1.0);
         if (g.kind == 111u) {  // slow diagonal hue sweep
-            float hue = fract(uv.x * 0.5 + uv.y * 0.25 + g.time * 0.05);
+            float hue = fract(uv.x * 0.5 + uv.y * 0.25 + g.time * 0.05);  // 20 s: a divisor of Compositor.generatorTimeWrap
             return float4(hsv2rgb(float3(hue, 0.75, 0.9)), 1.0);
         }
         if (g.kind == 113u) {
@@ -555,7 +555,7 @@ public enum ShaderSource {
         c = mix(c, float3(1.0), gen_text(g, 0u, 11u, px, float2(g.size.x * 0.5, h * 0.5), h * 0.16));
         c = mix(c, float3(1.0, 0.77, 0.2), gen_text(g, 11u, 6u, px, float2(g.size.x * 0.5, h * 0.7), h * 0.07));
         if (uv.y > 0.82 && uv.y < 0.9 && uv.x > 0.1 && uv.x < 0.9) {
-            float x = 0.1 + 0.8 * fract(g.time);
+            float x = 0.1 + 0.8 * fract(g.time);  // 1 s: a divisor of Compositor.generatorTimeWrap
             c = abs(uv.x - x) < 0.006 ? float3(1.0) : float3(0.08);
         }
         // alternate every frame: a dropped or doubled frame shows as both squares lit or both dark in a photo

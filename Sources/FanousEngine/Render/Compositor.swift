@@ -173,6 +173,13 @@ public final class Compositor: @unchecked Sendable {
     /// 3600 s 240 of the 256 rates jumped, up to half a cycle. A smaller wrap also keeps the Float
     /// clock fine: about 0.0005 cycle at 30 Hz. The 255 belongs to the 8-bit grid: a 16-bit rate would need its own wrap.
     static let timeWrap: Double = 255
+    /// The generators' clock (`GeneratorUniforms.time`) in seconds since the first one was drawn, wrapped at
+    /// `generatorTimeWrap`. Wrapped at a day, Float steps grew to 3.9 ms after 9.1 h (7.8 ms after 18.2 h), and the test
+    /// card's bar judders at 60 fps (B332).
+    static func generatorTime(_ elapsed: Double) -> Float { Float(elapsed.truncatingRemainder(dividingBy: generatorTimeWrap)) }
+    /// 60 s: a whole number of every period of `g.time` in `generator_fragment` (the colour sweep's `g.time * 0.05`, 20 s;
+    /// the test card's bar `fract(g.time)`, 1 s), so the wrap moves neither picture; `GeneratorClockTests` pins the list.
+    static let generatorTimeWrap: Double = 60
     /// Seconds as whole microseconds for a metrics record, clamped to 0…4e9, NaN to 0: a negative, infinite or NaN
     /// difference, or one past 4294.97 s (a command buffer that never started reports GPU start 0, so end − start is the
     /// host uptime), would trap the plain `UInt32` conversion on the render thread (B263).
@@ -366,7 +373,7 @@ public final class Compositor: @unchecked Sendable {
                 if firstTarget == 0 { firstTarget = target }
                 let frame = ticks.load(ordering: .relaxed)
                 u.frame = UInt32(truncatingIfNeeded: frame)
-                u.time = Float((target - firstTarget).truncatingRemainder(dividingBy: 86_400))
+                u.time = Self.generatorTime(target - firstTarget)
                 // test card: incoming timecode when it runs, otherwise the running time at the canvas rate
                 if let timecode, let frames = timecode.frames(at: target) {
                     let tc = Timecode(frameCount: Int(frames), rate: timecode.read(at: target).rate)
