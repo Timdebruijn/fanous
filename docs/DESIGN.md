@@ -5107,8 +5107,8 @@ with public APIs:
   encodes, else the busiest, then largest), the other H.264 viewers on the
   limit's fallback, starting at a key frame after their description, and
   back on leaving; a viewer with nothing of its target or canvas to share
-  keeps or gets its own (all B42). Not built: library rescans reduced to
-  manual (B552).
+  keeps or gets its own (all B42). Library rescans are the same in and out
+  of show mode (owner, 2026-12-02; B552).
 - The status bar's reds follow the show lock, not show mode (§12): dropped
   frames, a lost timecode and a missing output. A patched universe's DMX loss
   is red with or without either.
