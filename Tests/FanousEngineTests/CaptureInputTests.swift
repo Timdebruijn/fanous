@@ -374,7 +374,9 @@ struct CaptureInputTests {
         let opened = Mutex<[String]>([])
         loader.captureFactory = { uid in
             opened.withLock { $0.append(uid) }
-            return Self.input(device)
+            // no frame is ever delivered here: with the default 2 s of real time an input turns "no signal" on its own, which a
+            // starved first poll would take for the layer's state
+            return Self.input(device, noSignalAfter: 3600)
         }
         loader.start()
         defer { loader.stop() }

@@ -195,7 +195,8 @@ struct ReferenceSwapTests {
         let open = engine.timecodeLive()
         #expect(open["error"] != .null || open["device"] != .string(""), "an open MTC input reports an error or its sources: \(open)")
         engine.projectChanged(documents[1])
-        #expect(engine.timecodeLive()["error"] == .null)
+        let off = engine.timecodeLive()  // no input: no error, and `device` is the empty string (not null, not a source name)
+        #expect(off["error"] == .null && off["device"] == .string(""), "no MTC input open: \(off)")
     }
 
     /// On a thread of the test's own: until `condition` holds, for 10 s at most (the expectations after it then fail).
