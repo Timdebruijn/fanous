@@ -608,20 +608,28 @@ public final class MediaLoader: @unchecked Sendable {
     /// `tried`: a marker was asked for the long call in work (none comes after the library's stop or a root switch: asked once);
     /// `long`: the playback had a long call.
     private var watches: [(decoder: LayerDecoder, marker: LibraryIndex.DecodeMarker, since: ContinuousClock.Instant, held: Bool, tried: Bool, long: Bool, hang: LibraryIndex.DecodeMarker?)] = []
-    /// Loader thread: the open each layer waits for; nil when none, or given up. `stamp`: `fileStamp` when it started (B299).
-    private var opening: [(id: Int, key: MediaKey, url: URL, deadline: ContinuousClock.Instant, stamp: String?)?]
+    /// An open in flight: `stamp` is `fileStamp` when it started (B299).
+    typealias Open = (id: Int, key: MediaKey, url: URL, deadline: ContinuousClock.Instant, stamp: String?)
+    /// Loader thread: the open each layer waits for; nil when none, given up, or left for another selection (`left`).
+    private var opening: [Open?]
+    /// Loader thread (B514): the opens a layer no longer waits for (given up, or left for another selection) whose answer
+    /// has not been taken. A file selection on the same layer takes such an open of its file back instead of starting a
+    /// second thread on it: a selection rolled back and forth between the clip a layer plays and a file on a slow volume
+    /// would otherwise start a thread at every return and take all `maxOpenThreads` in a few rolls.
+    private var left: [(layer: Int, open: Open)] = []
     /// Loader thread: the id of each layer's newest open (file or not). An answer is played only when its id is the
     /// newest and the layer still wants its key, so neither an older open nor one the layer has moved away from (a
     /// selection still waiting for a slot) replaces the last selection.
     private var newest: [Int]
     private var lastID = 0
-    /// Loader thread: open threads started whose answer has not been taken (tests read it between `pass()` calls).
+    /// Loader thread: open threads started whose answer has not been taken. Tests only read it, between `pass()` calls.
     private(set) var openThreads = 0
     /// Loader thread (B42): the opens `giveUpLateOpens` logged "media open not answering" for, until their answer is
     /// taken: its line ends that one at warning. An open the layer left for another selection logged nothing.
     private var notAnswering = Set<Int>()
     /// Loader thread: the packed key of the playback last handed to each layer (what it shows), which the live-input
-    /// checks follow while a file selection is still opening, was given up or failed late. `loaded` is the packed key of the
+    /// checks follow while a file selection is still opening, was given up or failed late; `.max` (never a packed key)
+    /// after a root switch for a library clip until the next hand-over, so it is not kept as it is. `loaded` is the packed key of the
     /// selection last taken (what the layer asked for; `.max`: open it again) and `newest` the id of that selection's
     /// open (or of a selection that needs none): they differ from `shown` while a file has not come.
     private var shown: [UInt32]
@@ -812,7 +820,10 @@ public final class MediaLoader: @unchecked Sendable {
                 let key = MediaKey(packed: loaded[i])
                 guard !key.isNone, key.folder != 0, media[key] == nil else { continue }
                 if all {
-                    loaded[i] = .max  // never a packed key: opened again below
+                    // what the layer shows decides, as for a dropped answer: a shown library clip (`.max` above) or nothing
+                    // is opened again below, a scene entry or a live input the layer shows is kept when selected again
+                    if loaded[i] != shown[i] { layers[i].mediaStatus.withLock { $0.notCome = nil } }  // about a selection left here: taken again below if still wanted
+                    loaded[i] = blank[i] ? .max : shown[i]
                     continue
                 }
                 // a missing number, or a failed open whose file the library now stamps otherwise (B299: replaced, re-saved,
@@ -845,7 +856,7 @@ public final class MediaLoader: @unchecked Sendable {
         if changes.contains(.screens) { liveSourcesChanged(.screens) }
         if changes.contains(.capturePermission) {
             // the camera the layer shows, also while its file selection has not come or waits (B366)
-            for i in shown.indices where captureOpen[i] == nil {
+            for i in shown.indices where captureOpen[i] == nil && shown[i] != .max {  // `.max` unpacks to 255/255
                 let key = MediaKey(packed: shown[i])
                 if media[key]?.capture != nil || isNumbered(key, .capture) { reopenShown(i) }
             }
@@ -915,7 +926,7 @@ public final class MediaLoader: @unchecked Sendable {
             // open again (a library change, a live input back) and a layer with no playback has nothing to keep.
             if want == shown[i], loaded[i] != .max, !blank[i] {
                 loaded[i] = want
-                opening[i] = nil
+                leave(i)
                 waiting[i] = nil
                 lastID += 1
                 newest[i] = lastID
@@ -925,6 +936,21 @@ public final class MediaLoader: @unchecked Sendable {
             var file: URL?
             let playback = autoreleasepool { open(MediaKey(packed: want), layer: i, file: &file) }
             if let file {
+                // B514 review: an open of this file the layer left and that has not answered is taken back, also past the
+                // open limits (no thread starts): one in time is waited for again until its own deadline, a given-up one
+                // says again that it is not answering and plays when it answers
+                if opening[i] == nil, let k = left.lastIndex(where: { $0.layer == i && $0.open.url == file && $0.open.key.packed == want }) {
+                    let open = left[k].open
+                    (loaded[i], newest[i], waiting[i]) = (want, open.id, nil)
+                    if notAnswering.contains(open.id) {
+                        notCome(i, open.key, "\(open.url.lastPathComponent) is not answering: the volume is slow or gone")
+                    } else {
+                        left.remove(at: k)
+                        opening[i] = open
+                        layer.mediaStatus.withLock { if $0.notCome != nil { $0.notCome = nil } }
+                    }
+                    continue
+                }
                 // B277: the layer's open in flight answers or is given up first, and with all open slots taken the
                 // layer keeps its picture and asks again on the next pass; one that has waited a whole deadline says so
                 // (B366: all open threads stuck on volumes that do not answer)
@@ -946,7 +972,7 @@ public final class MediaLoader: @unchecked Sendable {
                 // not a file: at once, also with an open in flight (its answer is no longer the newest, and it is
                 // not given up over this selection's status)
                 loaded[i] = want
-                opening[i] = nil
+                leave(i)
                 waiting[i] = nil
                 lastID += 1
                 newest[i] = lastID
@@ -966,6 +992,13 @@ public final class MediaLoader: @unchecked Sendable {
             box.set = true
             box.playback = playback
         }
+    }
+
+    /// Loader thread (B514): the layer stops waiting for its open in flight, which `left` keeps until it answers.
+    private func leave(_ layer: Int) {
+        guard let open = opening[layer] else { return }
+        opening[layer] = nil
+        left.append((layer, open))
     }
 
     /// Loader thread (B277): opens `url` for `layer` on a thread of its own; `takeAnswers` finishes it.
@@ -1019,6 +1052,7 @@ public final class MediaLoader: @unchecked Sendable {
             let logged = notAnswering.remove(answer.id) != nil  // "not answering" was logged for it
             let stamp = givenUp ? nil : opening[i]?.stamp
             if !givenUp { opening[i] = nil }
+            left.removeAll { $0.open.id == answer.id }
             guard answer.id == newest[i], layers[i].wanted.load(ordering: .relaxed) == answer.key.packed else {
                 // the layer wants something else, read again by the layers' loop below (it can move back to this key
                 // meanwhile). B514: `loaded` becomes what the layer shows, so a selection of that keeps it playing and any
@@ -1060,7 +1094,7 @@ public final class MediaLoader: @unchecked Sendable {
         let now = ContinuousClock.now
         for i in opening.indices {
             guard let open = opening[i], now >= open.deadline else { continue }
-            opening[i] = nil
+            leave(i)
             notAnswering.insert(open.id)
             logger.warning("media open not answering: the layer keeps its picture; the file plays if it answers before another is selected", metadata: [
                 "layer": "\(i + 1)", "media": "\(open.key)", "file": "\(open.url.lastPathComponent)", "after": "\(openDeadline)",
