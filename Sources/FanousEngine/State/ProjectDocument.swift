@@ -801,16 +801,17 @@ public enum ProjectDocument {
         }
         // B343: a Syphon server gets a number only when it is picked. Not undoable: the catalog keeps a running server's
         // number whatever the project says (`LiveCatalog.adopt`), so an undo would only be written back; Forget frees the
-        // number once the server stops. Refused in show mode as a renumber is: a layer or console cue parked on the free
-        // number would go live on the output at the press (until the owner decides otherwise, B546).
+        // number once the server stops. Allowed in show mode (owner, 2026-12-02): a server that first appears during the show
+        // must be usable without leaving it. It moves no numbered server (that is why `syphon.renumber` is refused there);
+        // a layer or console cue parked on the free number goes live at the press. Refused under show lock like every
+        // configuration command.
         store.register(
             CommandSpec(
                 name: "syphon.number", role: .programmer, undoable: false,
-                summary: "Give a running Syphon server that has no number the lowest free one (folder 0, 150–169); `server` as `live.syphon.unnumbered` names it. A console selects a server by number, so one nobody numbered cannot be selected. Refused in show mode.",
+                summary: "Give a running Syphon server that has no number the lowest free one (folder 0, 150–169); `server` as `live.syphon.unnumbered` names it. A console selects a server by number, so one nobody numbered cannot be selected. Allowed in show mode.",
                 argsType: "{ server: string }"
             ) { project, args in
                 guard let label = args["server"]?.string else { throw CommandError.invalidArgs("args: { server }") }
-                guard !showModeOn() else { throw CommandError("showMode", "numbers are not changed in show mode; leave show mode first") }
                 let numbers = liveNumbers(.syphon, from: project)
                 // also a second server with the same app and name (two engines' canvases): the catalog could not tell them
                 // apart and would drop the new number again (`LiveCatalog.adopt`)

@@ -13,8 +13,10 @@ in [Built-in content](reference/built-in-content.md). Terms are
 in the [glossary](reference/glossary.md).
 
 Authorize, Number, Forget and Use for timecode need the programmer role and
-are refused while the show is locked; Authorize and Number (and their Undo)
-are also refused in show mode. Putting an input on a layer from the UI is
+are refused while the show is locked. Authorize and renumbering an input
+(Number and Apply in its detail, and their Undo) are also refused in show
+mode; the Number button that gives a Syphon server its first number is not
+([Syphon servers](#syphon-servers-150169)). Putting an input on a layer from the UI is
 refused while the show is locked.
 
 ## Slides from a laptop through a capture card
@@ -196,10 +198,11 @@ it needs no Screen recording permission and is never re-asked.
 Other apps on the same Mac that publish video over Syphon appear on the
 Inputs screen under Syphon servers, first without a number: a console
 selects a server by its number, so a server must be picked once in Fanous
-before a console can select it, and before the show. Press **Number** next
-to it (programmer, refused while the show is locked and in show mode, as
-Apply is: a layer or cue already on that number would go live at the press):
-it gets the lowest free number from 150
+before a console can select it. Press **Number** next to it (programmer,
+refused while the show is locked; it works in show mode, so a server that
+first appears during the show can be used without leaving show mode, but a
+layer or cue already on the number it takes goes live at the press): it
+gets the lowest free number from 150
 and keeps it, also across engine restarts and while it is not running, until
 you forget it. A cue written for a number that no server has yet shows
 nothing until you number a server onto it (Number, then Apply in its detail

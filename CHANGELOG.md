@@ -10,6 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- Numbering a Syphon server on the Inputs screen (`syphon.number`) works in show mode, so a server that first appears during the show is usable without leaving it; the show lock still refuses it (PR #643)
 - Docs: row B148 struck: counted again on a quiet Mac, a dissolve on layers with blur and edge allocates nothing beyond its draws (headless, quiet Mac) (PR #639)
 - Docs: row B252 notes that no test checks order across two new OSC flows since PR #635, and what the held-bundle test showed while it did (PR #637)
 - Tests: `scripts/test.sh` caps the parallel run at the core count (the `SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH` environment variable; `FANOUS_TEST_WIDTH` overrides): the 90 to 180 late `waitUntil` waits of a full local run are gone in seven capped runs, and the run was no slower (51 to 54 s at width 10 in five of six runs, 66 s in the sampled one; 45 to 135 s uncapped) (B556, PR #633)

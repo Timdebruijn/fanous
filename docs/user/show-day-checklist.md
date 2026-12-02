@@ -101,7 +101,7 @@ wallpaper, desktop icons and widgets, the menu bar, the Dock and the pointer.
       screen); it refuses while an item blocks and names the items.
 - [ ] Timecode on and **Locked**, if used.
 - [ ] Every Syphon number the cues use is numbered on the Inputs screen
-      (Number is refused in show mode).
+      (Number works in show mode too, but not while the show is locked).
 - [ ] Lock the show: L (programmer); the status bar's tag reads **Locked**.
 - [ ] "dropped" in the status bar reads 0 for a full minute with a looping
       cue running.

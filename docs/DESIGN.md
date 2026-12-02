@@ -1656,7 +1656,7 @@ screen) is skipped with a warning.
 `Syphon/SyphonCatalog.swift` follows Syphon's directory (an unconnected
 `SyphonInput` for its announce/update/retire notifications, which need the
 main run loop). Since B343 (owner decision 2026-12-01) a server gets a number only when it
-is picked: `syphon.number {server}` (programmer, refused under show lock and in show mode, not undoable) gives a running server
+is picked: `syphon.number {server}` (programmer, refused under show lock, allowed in show mode since 2026-12-02 by the owner's decision, not undoable) gives a running server
 listed in `live.syphon.unnumbered` the lowest free number in the project, which the catalog adopts; until then
 no layer, cue or console can select it, since all of them select by number. Numbers a project already has are
 kept. A server that goes keeps

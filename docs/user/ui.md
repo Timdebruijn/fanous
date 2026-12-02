@@ -292,3 +292,6 @@ changing the library root, renumbering an input, the Authorize buttons,
 the sync settings, Revert under Project versions, Hold to compare, Show on
 output, and the test patterns of the wall wizard and the seam check. Leave
 show mode for those.
+
+Show mode does not refuse Number for a Syphon server without a number, so a
+server that first appears during the show can be used; the show lock does.
