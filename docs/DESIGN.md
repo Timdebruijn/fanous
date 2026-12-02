@@ -4614,17 +4614,18 @@ client, no output rendering.
    timecode" (sets `project.timecode` to LTC on a channel) and a level meter
    on the LTC channel; a Microphone (LTC) permission row while timecode is on
    LTC.
-4. **Outputs & Mapping** — three tabs sharing a live preview that can show
-   the canvas, the selected output (post-warp) or the physical display
-   arrangement: *Canvases* (size, layers assigned, clock master), *Outputs*
+4. **Outputs & Mapping** — four tabs, three of them sharing a live preview
+   that can show the canvas, the selected output (post-warp) or the physical
+   display arrangement: *Canvases* (size, layers assigned, clock master), *Outputs*
    (display assignment with identity, region, mode, intensity, blend edges
    with curve plot, black lift; test pattern buttons), *Warp & Slices* (corner
    pin and mesh editor over the live output preview, slice quads/meshes, mask
    path editor with feather, numeric fields for every point, nudge keys,
    point density selector, "raw" bypass). Designed for iPad: large handles,
    two-finger pan/zoom, a "send test pattern to this output" toggle that
-   stays visible. Designed in §12.1 (2026-11-02, not built): a fourth tab,
-   *Audio* (output device, latency offset, an output pair per layer).
+   stays visible. The fourth tab, *Audio*, has no preview: the output device
+   and its offset (built 2026-12-01, B4). An output pair per layer is designed
+   in §12.1 (2026-11-02) and not built (B76).
 5. **Patch / DMX** — fixture list (type, universe, address, footprint,
    collisions in red), add/remove layers (bounded by the constant limit of 32,
    shown next to the count; a tier's measured limit is not built, B145),
