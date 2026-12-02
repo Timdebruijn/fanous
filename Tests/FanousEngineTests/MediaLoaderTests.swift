@@ -925,23 +925,24 @@ import Testing
         #expect(opens.most.load(ordering: .relaxed) == bound)
     }
 
-    /// B365: an operator steps through 8 clips on a share that went away: its opens stay stuck, but at most 4 open threads
-    /// are on that volume, so a file on another volume (the boot disk) still opens. Before, the 8 threads were global: the
-    /// local file waited ("is waiting") with the other layers' files.
-    @Test func filesOnAVolumeThatDoesNotAnswerLeaveOpensForOtherVolumes() async throws {
+    /// B365: an operator steps through 8 clips on a share (or a cloud folder) that went away: its opens stay stuck, but at
+    /// most 4 open threads are on that root, so a file on the boot disk still opens. Before, the 8 threads were global:
+    /// the local file waited ("is waiting") with the other layers' files.
+    @Test(arguments: ["/Volumes/Gone Share/show", "/Users/op/Library/CloudStorage/OneDrive-Personal/show", "/net/nas/show"])
+    func filesOnARootThatDoesNotAnswerLeaveOpensForOthers(root: String) async throws {
         let opens = Opens()
         opens.held.withLock { $0 = Set((1...8).map { "\($0).png" }) }
-        let media = (1...8).map { MediaEntry(folder: 1, file: $0, path: "/Volumes/Gone Share/show/\($0).png") } + [MediaEntry(folder: 1, file: 9, path: "/nonexistent/9.png")]
+        let media = (1...8).map { MediaEntry(folder: 1, file: $0, path: "\(root)/\($0).png") } + [MediaEntry(folder: 1, file: 9, path: "/nonexistent/9.png")]
         let (loader, layers) = try Self.loader(layers: 9, opens: opens, deadline: .milliseconds(50), media: media)
         loader.start()
         defer { loader.stop() }
         defer { opens.held.withLock { $0 = [] } }
         for layer in layers.prefix(8) { Self.select(layer, layer.index + 1, loader) }
-        // four open on the share and are given up, four wait for the share's threads
+        // four open on the root and are given up, four wait for the root's threads
         #expect(await waitUntil { layers.prefix(8).filter { layer in layer.mediaStatus.withLock { $0.error?.contains("is waiting") == true } }.count == 4 })
-        #expect(opens.started.withLock { $0.count } == 4, "more than 4 threads on one volume")
+        #expect(opens.started.withLock { $0.count } == 4, "more than 4 threads on one root")
         Self.select(layers[8], 9, loader)
-        #expect(await waitUntil { Self.take(layers[8]) == MediaKey(folder: 1, file: 9) }, "the local file waited for the share")
+        #expect(await waitUntil { Self.take(layers[8]) == MediaKey(folder: 1, file: 9) }, "the local file waited for the root")
         opens.held.withLock { $0 = [] }
         var got: [MediaKey?] = Array(repeating: nil, count: 8)
         #expect(await waitUntil {
@@ -951,12 +952,29 @@ import Testing
         #expect(got == (1...8).map { MediaKey(folder: 1, file: $0) })
     }
 
-    /// B365: the volume of a file, by its path alone.
+    /// Review of B365: the boot disk has no cap of its own; files there are held by the total alone, as before (a
+    /// first version capped it at 4 too, so 4 stuck cloud placeholders there locked out the local library).
+    @Test func theBootDiskIsHeldOnlyByTheTotal() async throws {
+        let opens = Opens()
+        opens.held.withLock { $0 = Set((1...9).map { "\($0).png" }) }
+        let (loader, layers) = try Self.loader(layers: 9, opens: opens, deadline: .milliseconds(50))
+        loader.start()
+        defer { loader.stop() }
+        defer { opens.held.withLock { $0 = [] } }
+        for layer in layers { Self.select(layer, layer.index + 1, loader) }
+        #expect(await waitUntil { opens.started.withLock { $0.count } == 8 }, "the boot disk was capped below the total")
+        #expect(await waitUntil { layers.contains { layer in layer.mediaStatus.withLock { $0.error?.contains("is waiting") == true } } })
+        #expect(opens.started.withLock { $0.count } == 8)
+    }
+
+    /// B365: the named root of a file, by its path alone; nil for the boot disk.
     @Test(arguments: [
-        ("/Volumes/Show Share/clips/a.mov", "/Volumes/Show Share"), ("/Volumes/Show Share", "/Volumes/Show Share"), ("/Users/op/Movies/a.mov", ""),
-        ("/private/tmp/lib/a.mov", ""), ("/Volumes", ""),
-    ])
-    func aFilesVolumeIsItsPathUnderVolumes(path: String, volume: String) {
+        ("/Volumes/Show Share/clips/a.mov", "/volumes/show share"), ("/Volumes/Show Share", "/volumes/show share"), ("/volumes/SHOW share/a.mov", "/volumes/show share"),
+        ("/Users/op/Library/CloudStorage/OneDrive-Personal/show/a.mov", "/users/op/library/cloudstorage/onedrive-personal"),
+        ("/net/nas/show/a.mov", "/net/nas"), ("/Volumes/A/../B/a.mov", "/volumes/a"),
+        ("/Users/op/Movies/a.mov", nil), ("/Users/op/Library/CloudStorage", nil), ("/private/tmp/lib/a.mov", nil), ("/Volumes", nil), ("/network/a.mov", nil),
+    ] as [(String, String?)])
+    func aFilesRootIsItsPathUnderANamedRoot(path: String, volume: String?) {
         #expect(MediaLoader.volume(of: URL(fileURLWithPath: path)) == volume)
     }
 
