@@ -33,6 +33,13 @@ if [[ "${1:-}" == "--hosted" ]]; then
   hosted+='|UniverseSettingsEngineTests|WallCommandsTests|WatchdogTests|WebSocketHandshakeTests|WebSocketSessionTests'
   set -- --no-parallel --filter "FanousCoreTests|FanousEngineTests\.($hosted)/" "$@"
 fi
+# Parallel run: at most as many tests in flight as the Mac has cores (FANOUS_TEST_WIDTH overrides). Without a cap Swift
+# Testing starts a task for every test at once, and a waiting test's continuation queues behind the tests not yet started on
+# the shared pool: in a full local run 90 to 170 `waitUntil` waits ended together 10 s in, each having polled 2 to 4 times
+# where hundreds were due (B556). Capped at the core count there are none, and the run is not slower (measured).
+if (( ${@[(I)--no-parallel]} == 0 && ${@[(I)--experimental-maximum-parallelization-width]} == 0 )); then
+  set -- --experimental-maximum-parallelization-width "${FANOUS_TEST_WIDTH:-$(sysctl -n hw.ncpu)}" "$@"
+fi
 # Test engines get a throwaway FANOUS_HOME, so an AppPaths write lands there and not in the real install (B240); a
 # FANOUS_HOME already set is kept.
 if [[ -z "${FANOUS_HOME:-}" ]]; then
