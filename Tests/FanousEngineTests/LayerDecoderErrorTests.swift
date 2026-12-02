@@ -166,10 +166,14 @@ import VideoToolbox
     }
 
     /// B440: a damaged frame after the first ones (its bytes, its header, a span, all 0x00 or 0xFF, another frame's bytes
-    /// shifted in, its size in the sample table, its chunk's offset) is a decode error, never a stop of the process: ProRes
-    /// decodes in VideoToolbox's decoder service (a fault there returns -12911), HAP in hap.c with B265's bounds checks.
-    /// Fixed seed; asserted: no stop, the frames before the damage decode, most damaged files fail a frame. Measured 2026-12-02 with
-    /// 600 files per codec (the 4444 and software ProRes decoders and HAP Q and Q Alpha too): no fault.
+    /// shifted in, its size in the sample table, its chunk's offset) came back as a decode error, with no stop of the process,
+    /// in every case measured: ProRes decodes in VideoToolbox's decoder service (a fault there returns -12911), HAP in hap.c
+    /// with B265's bounds checks. Measured 2026-12-02 with 600 files per codec (the 4444 and software ProRes decoders and
+    /// HAP Q and Q Alpha too): no fault. Fixed seed; asserted: no stop, the frames before the damage decode, and at least
+    /// half the damaged files fail a frame. The floor (24 of 48) checks that the decoders really saw bad data. Some damage
+    /// decodes without an error: VideoToolbox decodes a few flipped bytes in the picture data to a slightly wrong picture.
+    /// The probe saw 60–78 % of ProRes files and 95–97 % of HAP files fail a frame, so the floor leaves room. It may move
+    /// with the OS's decoder.
     @Test(arguments: [MovieWriter.Codec.proRes422HQ, .hap(.hap)])
     func aDamagedLaterFrameIsAnErrorNotAStop(_ codec: MovieWriter.Codec) async throws {
         let directory = try tempDir("fanous-decode-errors")

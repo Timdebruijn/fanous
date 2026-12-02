@@ -260,11 +260,14 @@ more at the next start; after the second time in two starts in a row it is liste
 so a file that crashes the engine while it is read cannot keep it from starting (a still used as an image mask that
 is listed so is treated as a missing mask). For a layer this covers the open and the movie's first frames (the
 first eight, for five seconds at most), and a frame that takes over a second to decode until it is done (a Force Quit
-or a power cut then; a normal quit is not counted), counted apart from the open: a stop in the open and one in such a
+or a power cut then; a normal quit is not counted). An open that hangs (a volume that went away) or a frame that never
+finishes stays in that window for the rest of the run, so a Force Quit, a kill, a power cut, or macOS ending an engine
+stop that takes too long, in that run, counts against that file even when the file is fine. A frame that takes long is
+counted apart from the open: a stop in the open and one in such a
 frame are not two of a kind, and a playback of the file that decoded its first frames and has stopped without such a
 frame starts that count again; a stop at a
-later frame of a file whose first frames decode is not counted (a damaged frame there is an error, not a crash: it is
-skipped, see [The picture is frozen](troubleshooting.md#the-picture-is-frozen)). After an update that rewords the reasons, every file that is not playable
+later frame of a file whose first frames decode is not counted. A damaged frame there is normally a decode error,
+and the layer skips it (see [The picture is frozen](troubleshooting.md#the-picture-is-frozen)). After an update that rewords the reasons, every file that is not playable
 (needs transcode, unreadable) is probed again once and shows "probing…" until then; playable files and files listed
 as stopping the engine twice are not touched. The cache is saved every 200 files or 2 seconds while files are read,
 when the reading is done and when the engine stops, and not in show mode (it is saved when show mode ends), so after a

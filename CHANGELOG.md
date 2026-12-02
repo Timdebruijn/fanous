@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- Tests and docs: B440 struck as not reproduced: a damaged frame after the first ones of a ProRes or HAP file (its bytes, its sample-table entry, its volume ejected) is a decode error the layer skips, never a crash, measured over 3600 damaged files; the known limitation that such a file stops the engine at every selection is gone from the guide (PR #659)
+- Tests and docs: B440 struck as not reproduced. In 3600 ProRes and HAP files with a damaged later frame (its bytes, its sample-table entry), and with a volume ejected during playback, no stop was seen: each damaged frame came back as a decode error that the layer skips. The guide no longer lists such a file as one that stops the engine at every selection; it now names the cases where a file that is fine can be listed as unreadable, and the unmarked sound read (PR #659)
 - Docs: retake the Outputs screen pictures for the fourth tab (Audio): getting-started output, canvases, outputs, wall wizard, wall panel, corner pin, masks, screens-warp, README outputs-warp and the tour.gif warp frame; also the readiness list (30 items), the System screen and Machine panel pictures (with the Watchdog row) and the tour.gif System frame, and the Universes settings picture (Two Art-Net senders) (PR #640)
 - Docs: DESIGN §12 says the Outputs screen has four tabs and that the audio device sits on its Audio tab, not on System: the tab (output device and offset) is built, the output pair per layer is not (B76) (PR #648)
 - Numbering a Syphon server on the Inputs screen (`syphon.number`) works in show mode, so a server that first appears during the show is usable without leaving it; the show lock still refuses it (PR #643)
