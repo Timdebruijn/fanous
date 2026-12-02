@@ -168,7 +168,7 @@ messages, MIDI sources), `midi`, `audio` (`inputs`; `outputs` with each
 device's `uid`, `name`, `channels`, `default`; `output` with `device`,
 `offsetMs`, `state` `default`, `connected` or `missing`, and `error`),
 `capture`, `syphon`, `citp`,
-`sync`, `library`, `ingest`, `versions`, `system`, `engine`, `security`,
+`sync`, `watchdog` (`exitAfterSeconds`, null = off), `library`, `ingest`, `versions`, `system`, `engine`, `security`,
 `metrics`, `layers` and the DMX parts. It is rebuilt every 100 ms while a
 client is connected (a `welcome` while none is gets one built for it, whose
 `clients.count` leaves out the joining client) and
@@ -281,6 +281,7 @@ while the show is locked. A fixture is written `Layer n`, `Master`,
 | `wall.seam` | `id, a, b, power?, gamma?, gammaRGB?` | Tunes one seam | programmer | refused | yes |
 | `wall.seams` | `id, power?, gamma?, gammaRGB?` | Tunes every seam | programmer | refused | yes |
 | `wall.remove` | `id` | Removes a wall; its outputs stay | programmer | refused | yes |
+| `watchdog.set` | `exitAfterSeconds` (5–3600, or null for off) | Stop the engine after the picture or its command queue has been stuck that long, so macOS starts it again (`settings.json` › `watchdog`), applied at once; refused in show mode | programmer | refused | no |
 | `undo`, `redo` | none | The global history | programmer | refused | no |
 
 ## Limits

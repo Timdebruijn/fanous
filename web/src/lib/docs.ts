@@ -361,6 +361,8 @@ export interface LiveDoc {
   capture?: CaptureLiveDoc;
   /** Multi-server sync (B60); null without rendering, absent from engines before B60. */
   sync?: SyncLiveDoc | null;
+  /** The watchdog's exit bound in seconds, null = off (B283, `watchdog.set`); absent from older engines. */
+  watchdog?: { exitAfterSeconds: number | null };
 }
 
 export interface ListenerDoc {

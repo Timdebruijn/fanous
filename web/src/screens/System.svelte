@@ -11,8 +11,8 @@
   import { isRootSwitch } from '../lib/errors';
   import { modeText } from '../lib/outputs';
   import { LOCKED_TITLE } from '../lib/patch-screen';
-  import { app, can, cmd } from '../lib/state.svelte';
-  import { OPERATOR_TITLE, ageText, citpIdleText, listenerLines, headerCaption, memoryText, outputTone, plural, readinessBadge, readinessSummary, resumedDetail, resumedText, stampText, thermalTone } from '../lib/system';
+  import { app, can, cmd, programmerLock } from '../lib/state.svelte';
+  import { OPERATOR_TITLE, watchdogArg, watchdogChoices, ageText, citpIdleText, listenerLines, headerCaption, memoryText, outputTone, plural, readinessBadge, readinessSummary, resumedDetail, resumedText, stampText, thermalTone } from '../lib/system';
 
   const show = $derived(app.live.show);
   const sys = $derived(app.live.system);
@@ -42,6 +42,15 @@
     input.checked = show.mode;
     // a root switch (B51) names no readiness item: nothing to scroll to
     if (on && !isRootSwitch(app.lastError?.message ?? '')) readinessPanel?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+  }
+
+  // System › Watchdog (B283): applies on choosing, like the other machine settings refused in show mode; a refused
+  // command puts the menu back on what the engine uses
+  const watchdog = $derived(app.live.watchdog ?? null);
+  const watchdogLocked = $derived(programmerLock() ?? (show.mode ? 'Leave show mode first' : undefined));
+  async function setWatchdog(event: Event & { currentTarget: HTMLSelectElement }) {
+    const select = event.currentTarget;
+    if ((await cmd('watchdog.set', { exitAfterSeconds: watchdogArg(select.value) })) === undefined) select.value = String(watchdog?.exitAfterSeconds ?? 'off');
   }
 
   let rootDraft = $state<string | null>(null);
@@ -124,6 +133,15 @@
       <dd><span class="pill pill-{sys.onAC ? 'green' : 'yellow'}"><span class="dot"></span>{sys.power || (sys.onAC ? 'AC power' : 'on battery')}</span></dd>
       <dt>Memory</dt>
       <dd class="mono">{memoryText(sys.memoryFreeFraction, sys.memoryGB)}</dd>
+      {#if watchdog}
+        <dt>Watchdog</dt>
+        <dd>
+          <select class="select" aria-label="Watchdog: stop a stuck engine" value={String(watchdog.exitAfterSeconds ?? 'off')} disabled={watchdogLocked !== undefined} title={watchdogLocked} onchange={setWatchdog}>
+            {#each watchdogChoices(watchdog.exitAfterSeconds) as choice (choice.value)}<option value={choice.value}>{choice.label}</option>{/each}
+          </select>
+          <div class="caption">Stop the engine after the picture or its command queue has been stuck this long, so macOS starts it again, as after a crash. Off: a stall is only logged. Applies at once; refused in show mode.</div>
+        </dd>
+      {/if}
       <dt>Library</dt>
       <dd>
         <div class="mono wrap">{library.root || '—'}</div>

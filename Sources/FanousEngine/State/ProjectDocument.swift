@@ -594,6 +594,7 @@ public enum ProjectDocument {
         checkLibraryRoot: @escaping @Sendable (String) throws -> Void = { _ in },
         applySync: @escaping @Sendable (SyncSettings) throws -> Void = { _ in },
         applyAudio: @escaping @Sendable (_ audio: AudioOutputSettings, _ deviceNamed: Bool) -> Void = { _, _ in },
+        applyWatchdog: @escaping @Sendable (_ exitAfterSeconds: Double?) -> Void = { _ in },
         liveRunning: @escaping @Sendable () -> Set<Int> = { [] },
         liveNow: @escaping @Sendable (LiveCatalog.Kind) -> JSONValue? = { _ in nil },
         syphonUnnumbered: @escaping @Sendable () -> [LiveCatalog.Entry] = { [] },
@@ -1064,6 +1065,26 @@ public enum ProjectDocument {
                     throw CommandError("failed", "cannot save settings: \(error)")
                 }
                 applyAudio(audio, args["device"] != nil)
+                return nil
+            })
+        store.register(
+            CommandSpec(
+                name: "watchdog.set", role: .programmer, undoable: false,
+                summary: "Watchdog: exitAfterSeconds (\(Int(Watchdog.exitBounds.lowerBound))–\(Int(Watchdog.exitBounds.upperBound)), or null for off, the default): stop the engine after the picture or its command queue has been stuck that long, so macOS starts it again; machine setting, not part of the project; applies live; refused in show mode.",
+                argsType: "{ exitAfterSeconds: number | null }"
+            ) { _, args in
+                guard let value = args["exitAfterSeconds"] else { throw CommandError.invalidArgs("args: { exitAfterSeconds: number | null }") }
+                guard value == .null || value.double.map(Watchdog.exitBounds.contains) == true else {
+                    throw CommandError.invalidArgs("exitAfterSeconds must be \(Int(Watchdog.exitBounds.lowerBound))–\(Int(Watchdog.exitBounds.upperBound)) or null")
+                }
+                guard !showModeOn() else { throw CommandError("showMode", "watchdog settings cannot change in show mode; leave show mode first") }
+                let watchdog: WatchdogSettings
+                do {
+                    watchdog = try auth.setWatchdog(["exitAfterSeconds": value])
+                } catch {
+                    throw CommandError("failed", "cannot save settings: \(error)")
+                }
+                applyWatchdog(watchdog.exitAfterSeconds)
                 return nil
             })
         registerUniverseCommands(on: store)

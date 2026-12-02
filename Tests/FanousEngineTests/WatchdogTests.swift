@@ -74,7 +74,7 @@ struct WatchdogTests {
         let lines = HTTPSServerLogTests.Lines()
         let logger = Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) }
         let watchdog = Watchdog(
-            loops: [("frame loop", { state.beat.load(ordering: .relaxed) }), ("control queue", { 7 })], exitAfter: 5, armed: { true },
+            loops: [("frame loop", { state.beat.load(ordering: .relaxed) }), ("control queue", { 7 })], exitAfter: { 5 }, armed: { true },
             logger: logger, exit: { name in state.exits.withLock { $0.append(name) } })
         for t in stride(from: 10.0, through: 14.5, by: 0.5) {
             state.beat.wrappingAdd(1, ordering: .relaxed)
@@ -93,6 +93,7 @@ struct WatchdogTests {
     final class Rig: @unchecked Sendable {
         final class State: Sendable {
             let beat = Mutex<UInt64?>(7)
+            let exitAfter = Mutex<Double?>(nil)
             let exits = Mutex<[String]>([])
         }
         let state = State()
@@ -102,8 +103,9 @@ struct WatchdogTests {
 
         init(exitAfter: Double? = 5, logFile: URL? = nil) {
             let (state, lines) = (self.state, self.lines)
+            state.exitAfter.withLock { $0 = exitAfter }
             watchdog = Watchdog(
-                loops: [("frame loop", { state.beat.withLock { $0 } })], exitAfter: exitAfter, armed: { true },
+                loops: [("frame loop", { state.beat.withLock { $0 } })], exitAfter: { state.exitAfter.withLock { $0 } }, armed: { true },
                 logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) }, logFile: logFile,
                 exit: { name in state.exits.withLock { $0.append(name) } })
         }
@@ -143,6 +145,19 @@ struct WatchdogTests {
         #expect(try String(contentsOf: log, encoding: .utf8) == "earlier line\nfanousd watchdog: the frame loop has not moved for 5 s: abort\n")
     }
 
+    /// System › Watchdog (`watchdog.set`) applies at once: the bound is read at every look, and the exit line names it.
+    @Test func aNewExitBoundAppliesAtTheNextLook() throws {
+        let log = tempFile("watchdog", ext: "log")
+        try Data().write(to: log)
+        let rig = Rig(exitAfter: nil, logFile: log)
+        for t in stride(from: 10.0, through: 200, by: 0.5) { rig.watchdog.poll(now: t) }
+        #expect(rig.state.exits.withLock { $0 }.isEmpty, "off: 190 s of stall, warnings only")
+        rig.state.exitAfter.withLock { $0 = 120 }
+        rig.watchdog.poll(now: 200.5)
+        #expect(rig.state.exits.withLock { $0 } == ["frame loop"], "set to 120 s during a 190 s stall: the next look ends it")
+        #expect(try String(contentsOf: log, encoding: .utf8) == "fanousd watchdog: the frame loop has not moved for 190 s: abort\n", "the stall's age, not the bound")
+    }
+
     /// The frame loop before its first tick, and while the coordinator stops and starts its drivers (nil), is not
     /// watched; after a change the new drawable loop's first tick may take one period plus `nextDrawable()`'s 1 s.
     @Test func noFirstTickAndADriverChangeAreNoStall() {
@@ -176,7 +191,7 @@ struct WatchdogTests {
         }
         let state = State()
         let watchdog = Watchdog(
-            loops: [("frame loop", { UInt64(state.looks.add(1, ordering: .relaxed).newValue) })], exitAfter: nil,
+            loops: [("frame loop", { UInt64(state.looks.add(1, ordering: .relaxed).newValue) })], exitAfter: { nil },
             armed: { state.armed.load(ordering: .relaxed) }, logger: Logger(label: "test"), period: 0.01)
         watchdog.start()
         #expect(await waitUntil { state.looks.load(ordering: .relaxed) >= 3 })

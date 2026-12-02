@@ -161,9 +161,11 @@ on every display link. Budgets are measured, not assumed (§13).
   Ending the engine (a prepared line written with `write(2)` to stderr and
   appended to `fanousd.log`, then `abort()`, so launchd starts it again and a
   crash report holds every thread's stack) is off unless
-  `settings.json` sets `watchdog.exitAfterSeconds` (5 s or more): ending the
-  engine during a show is the owner's call. Armed from the end of `start()`
-  until `stop()` begins.
+  `settings.json` sets `watchdog.exitAfterSeconds` (5–3600 s), read at
+  start, or `watchdog.set` (System › Machine › Watchdog; programmer, refused
+  in show mode and under the show lock, written to the file) changes it,
+  which the watchdog reads at every look (`live.watchdog`); off by default,
+  the owner's decision. Armed from the end of `start()` until `stop()` begins.
 
 ### 2.4 Phase 8 as built (2026-10-24)
 

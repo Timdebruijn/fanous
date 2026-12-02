@@ -172,6 +172,18 @@ public final class RoleAuth: @unchecked Sendable {
         return audio
     }
 
+    /// Stores the watchdog members (`watchdog.set`: `exitAfterSeconds`, a number or null for off); the others keep the
+    /// file's values. Returns the merged settings, to apply live.
+    public func setWatchdog(_ members: [String: JSONValue]) throws -> WatchdogSettings {
+        var watchdog = WatchdogSettings()
+        try rewrite("watchdog", members) { settings, object in
+            watchdog = (try? JSONValue.object(object).decoded(as: WatchdogSettings.self)) ?? WatchdogSettings()
+            settings.watchdog = watchdog
+        }
+        logger.info("watchdog settings set", metadata: ["exitAfterSeconds": "\(watchdog.exitAfterSeconds.map { "\($0)" } ?? "off")"])
+        return watchdog
+    }
+
     struct UnreadableSettings: Error, CustomStringConvertible, Equatable {
         var description = "settings.json could not be read; fix or remove it first"
     }

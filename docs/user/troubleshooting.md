@@ -361,11 +361,12 @@ moved for 2.0 s` (or `the control queue`: the UI and the console then get
 no answers either), every 10 seconds while it lasts, and `moves again
 after … s` when it is over. Still stuck: at the Mac, Engine › **Restart
 Engine**, and keep the log. The engine can end itself after a stall of a
-length you choose, so macOS restarts it, at the cost of a crash:
-`watchdog.exitAfterSeconds` in [`settings.json`](reference/files-and-ports.md);
+length you choose, so macOS restarts it, at the cost of a crash: System ›
+Machine › **Watchdog** ([System screen](screens/system.md#machine)), or
+`watchdog.exitAfterSeconds` in [`settings.json`](reference/files-and-ports.md#the-watchdog);
 it is off by default. After such an exit the log ends with the warnings and
-`fanousd watchdog: the frame loop has not moved for 30 s: abort` (your
-number), and a crash report of `fanousd` is in
+`fanousd watchdog: the frame loop has not moved for 30 s: abort` (the
+number is how long it was stuck), and a crash report of `fanousd` is in
 `~/Library/Logs/DiagnosticReports`.
 
 A movie whose frames do not decode holds the last good frame. A bad frame
