@@ -364,7 +364,9 @@ Engine**, and keep the log. The engine can end itself after a stall of a
 length you choose, so macOS restarts it, at the cost of a crash: System ›
 Machine › **Watchdog** ([System screen](screens/system.md#machine)), or
 `watchdog.exitAfterSeconds` in [`settings.json`](reference/files-and-ports.md#the-watchdog);
-it is off by default. After such an exit the log ends with the warnings and
+it is off by default, and can be turned off in show mode too, should it
+end the engine again and again. After such an exit the log ends with the
+warnings and
 `fanousd watchdog: the frame loop has not moved for 30 s: abort` (the
 number is how long it was stuck), and a crash report of `fanousd` is in
 `~/Library/Logs/DiagnosticReports`.

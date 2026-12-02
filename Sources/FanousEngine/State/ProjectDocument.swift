@@ -1070,19 +1070,27 @@ public enum ProjectDocument {
         store.register(
             CommandSpec(
                 name: "watchdog.set", role: .programmer, undoable: false,
-                summary: "Watchdog: exitAfterSeconds (\(Int(Watchdog.exitBounds.lowerBound))–\(Int(Watchdog.exitBounds.upperBound)), or null for off, the default): stop the engine after the picture or its command queue has been stuck that long, so macOS starts it again; machine setting, not part of the project; applies live; refused in show mode.",
+                summary: "Watchdog: exitAfterSeconds (\(Int(Watchdog.exitBounds.lowerBound))–\(Int(Watchdog.exitBounds.upperBound)), or null for off, the default): stop the engine after the picture or its command queue has been stuck that long, so macOS starts it again; machine setting, not part of the project; applies live; in show mode only null (off) is accepted.",
                 argsType: "{ exitAfterSeconds: number | null }"
             ) { _, args in
                 guard let value = args["exitAfterSeconds"] else { throw CommandError.invalidArgs("args: { exitAfterSeconds: number | null }") }
                 guard value == .null || value.double.map(Watchdog.exitBounds.contains) == true else {
                     throw CommandError.invalidArgs("exitAfterSeconds must be \(Int(Watchdog.exitBounds.lowerBound))–\(Int(Watchdog.exitBounds.upperBound)) or null")
                 }
-                guard !showModeOn() else { throw CommandError("showMode", "watchdog settings cannot change in show mode; leave show mode first") }
+                // Off is the one change show mode allows: it can never end the engine, and an engine the watchdog keeps
+                // ending comes back in show mode, where the operator must be able to stop that.
+                guard value == .null || !showModeOn() else {
+                    throw CommandError("showMode", "in show mode the watchdog can only be turned off; leave show mode to set a bound")
+                }
                 let watchdog: WatchdogSettings
                 do {
                     watchdog = try auth.setWatchdog(["exitAfterSeconds": value])
                 } catch {
-                    throw CommandError("failed", "cannot save settings: \(error)")
+                    // off holds for this run even when the file cannot be written (a full disk, say): it is the safe
+                    // direction, and the way out of an engine the watchdog keeps ending. The file is left as it is.
+                    guard value == .null else { throw CommandError("failed", "cannot save settings: \(error)") }
+                    applyWatchdog(nil)
+                    throw CommandError("failed", "the watchdog is off until the engine starts again; cannot save settings: \(error)")
                 }
                 applyWatchdog(watchdog.exitAfterSeconds)
                 return nil

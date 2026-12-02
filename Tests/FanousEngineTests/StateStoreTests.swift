@@ -547,8 +547,8 @@ extension StateStoreTests {
     }
 
     /// B283: `watchdog.set` validates against the watchdog's own bounds, writes `settings.json` › `watchdog` next to the
-    /// passwords, applies, and like the other machine settings is programmer-only, refused in show mode and under the
-    /// show lock.
+    /// passwords, applies, and like the other machine settings is programmer-only and refused under the show lock. Show
+    /// mode refuses a bound and accepts off.
     @Test func watchdogSetValidatesSavesAndApplies() throws {
         let directory = try tempDir("watchdog")
         let file = directory.appending(path: "settings.json")
@@ -576,19 +576,31 @@ extension StateStoreTests {
             #expect(store.execute("watchdog.set", args: bad, role: .programmer).failureCode == "invalidArgs", "\(bad)")
         }
         #expect(store.execute("watchdog.set", args: ["exitAfterSeconds": 30], role: .operator).failureCode == "forbidden")
+        // show mode: a bound is refused and the one in use stays; off is accepted, saved and applied
+        _ = try store.execute("watchdog.set", args: ["exitAfterSeconds": 30], role: .programmer).get()
         showMode.withLock { $0 = true }
-        #expect(store.execute("watchdog.set", args: ["exitAfterSeconds": 30], role: .programmer).failureCode == "showMode")
+        #expect(store.execute("watchdog.set", args: ["exitAfterSeconds": 60], role: .programmer).failureCode == "showMode")
+        #expect(try stored() == ["exitAfterSeconds": 30])
+        #expect(applied.withLock { $0 } == [30, 5, 3600, nil, 30])
+        _ = try store.execute("watchdog.set", args: ["exitAfterSeconds": .null], role: .programmer).get()
+        #expect(try stored() == ["exitAfterSeconds": .null])
+        #expect(applied.withLock { $0 } == [30, 5, 3600, nil, 30, nil])
         showMode.withLock { $0 = false }
         _ = try store.execute("show.lock", args: [:], role: .programmer).get()
         #expect(store.execute("watchdog.set", args: ["exitAfterSeconds": 30], role: .programmer).failureCode == "showLocked")
+        #expect(store.execute("watchdog.set", args: ["exitAfterSeconds": .null], role: .programmer).failureCode == "showLocked")
         #expect(try stored() == ["exitAfterSeconds": .null])
-        #expect(applied.withLock { $0.count } == 4)
+        #expect(applied.withLock { $0.count } == 6)
         // a settings.json that does not read: refused, nothing applied, the file left as it is
         _ = try store.execute("show.unlock", args: [:], role: .programmer).get()
         try Data("{ not json".utf8).write(to: file)
         #expect(store.execute("watchdog.set", args: ["exitAfterSeconds": 30], role: .programmer).failureCode == "failed")
         #expect(try String(contentsOf: file, encoding: .utf8) == "{ not json")
-        #expect(applied.withLock { $0.count } == 4)
+        #expect(applied.withLock { $0.count } == 6)
+        // off is the exception: it answers the failure and leaves the file, but holds for this run
+        #expect(store.execute("watchdog.set", args: ["exitAfterSeconds": .null], role: .programmer).failureCode == "failed")
+        #expect(try String(contentsOf: file, encoding: .utf8) == "{ not json")
+        #expect(applied.withLock { $0 } == [30, 5, 3600, nil, 30, nil, nil])
     }
 
     /// B4: settings.json `audio.device` read by hand: a string is the UID, absent or null the system default, and an

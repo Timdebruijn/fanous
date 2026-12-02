@@ -44,10 +44,10 @@
     if (on && !isRootSwitch(app.lastError?.message ?? '')) readinessPanel?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
   }
 
-  // System › Watchdog (B283): applies on choosing, like the other machine settings refused in show mode; a refused
-  // command puts the menu back on what the engine uses
+  // System › Watchdog (B283): applies on choosing. Show mode refuses a bound and accepts Off, so there the menu offers
+  // only Off, and is greyed when it is on Off already; a refused command puts the menu back on what the engine uses
   const watchdog = $derived(app.live.watchdog ?? null);
-  const watchdogLocked = $derived(programmerLock() ?? (show.mode ? 'Leave show mode first' : undefined));
+  const watchdogLocked = $derived(programmerLock() ?? (show.mode && watchdog?.exitAfterSeconds == null ? 'Leave show mode first' : undefined));
   async function setWatchdog(event: Event & { currentTarget: HTMLSelectElement }) {
     const select = event.currentTarget;
     if ((await cmd('watchdog.set', { exitAfterSeconds: watchdogArg(select.value) })) === undefined) select.value = String(watchdog?.exitAfterSeconds ?? 'off');
@@ -137,9 +137,9 @@
         <dt>Watchdog</dt>
         <dd>
           <select class="select" aria-label="Watchdog: stop a stuck engine" value={String(watchdog.exitAfterSeconds ?? 'off')} disabled={watchdogLocked !== undefined} title={watchdogLocked} onchange={setWatchdog}>
-            {#each watchdogChoices(watchdog.exitAfterSeconds) as choice (choice.value)}<option value={choice.value}>{choice.label}</option>{/each}
+            {#each watchdogChoices(watchdog.exitAfterSeconds) as choice (choice.value)}<option value={choice.value} disabled={show.mode && choice.value !== 'off'}>{choice.label}</option>{/each}
           </select>
-          <div class="caption">Stop the engine after the picture or its command queue has been stuck this long, so macOS starts it again, as after a crash. Off: a stall is only logged. Applies at once; refused in show mode.</div>
+          <div class="caption">Stop the engine after the picture or its command queue has been stuck this long, so macOS starts it again, as after a crash. Off: a stall is only logged. Applies at once; in show mode it can only be turned off.</div>
         </dd>
       {/if}
       <dt>Library</dt>

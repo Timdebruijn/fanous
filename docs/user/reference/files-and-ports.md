@@ -84,8 +84,10 @@ stuck engine, not an idle one: an engine that nobody sends anything does
 not trip it. The frame loop is watched from its first frame on, and not
 while outputs are rebound or the canvases change. It does nothing else
 unless a bound is set, on System › Machine › **Watchdog** (Off, 30 s,
-1 min, 2 min or 5 min; applies at once, programmer, not in show mode nor
-under the show lock) or as `watchdog.exitAfterSeconds` in `settings.json`
+1 min, 2 min or 5 min; applies at once, programmer, not under the show
+lock; in show mode it can only be turned off, which the log records as
+`watchdog turned off in show mode`; Off holds until the engine starts again
+even when `settings.json` cannot be written, with the error shown) or as `watchdog.exitAfterSeconds` in `settings.json`
 (5 to 3600 seconds, read at start; another value is ignored with a warning
 in the log): then a loop stuck that long ends the engine, like a crash. A
 bound chosen while a stall has already lasted longer ends the engine at the
