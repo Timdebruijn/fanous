@@ -11,7 +11,7 @@ describe('errors', () => {
     expect(errorHint('notFound', 'no cue 7')).toBe('No cue has that number — check it against the cue list.');
     expect(errorHint('notFound', 'no project version Doors')).toBe('');
   });
-  it('keeps one Recent messages row for a held or repeated refusal', () => {
+  it('keeps one Recent messages row for a repeated refusal', () => {
     const entry = (id: number, at: number, message = 'no next cue'): UIMessage => ({ id, at, code: 'notFound', message, hint: '' });
     let messages: UIMessage[] = [entry(1, 0, 'the show is locked; unlock it first (programmer)')];
     for (let i = 0; i < 10; i++) messages = withMessage(messages, entry(2 + i, 100 + i * 100));

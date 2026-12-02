@@ -165,8 +165,8 @@ On an iPad in either orientation everything is there.
   "Top bar" in these texts is the status bar. The banner goes after 10
   seconds after the last refusal, or with **Dismiss**. **Recent messages**
   lists the last 20 with their time, so a refusal you missed can be read
-  back; the same refusal again (a held GO at the last cue) keeps one row and
-  renews its time.
+  back; the same refusal again (GO pressed again at the last cue) keeps one
+  row and renews its time.
 - **Yellow banner "Connecting to the engine…"** on the first load, or
   "Engine unreachable: …; retrying". **Red "Connection lost · … · values shown
   are stale"** when the connection dropped after it was up: the numbers on

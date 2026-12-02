@@ -30,8 +30,8 @@ export function isRootSwitch(message: string): boolean {
 }
 
 /**
- * `entry` first in Recent messages, at most 20. A repeat of the newest (a held GO at the last cue, a bouncing MIDI
- * button) renews its time instead of adding a row, so it does not push other refusals out.
+ * `entry` first in Recent messages, at most 20. A repeat of the newest (GO pressed again at the last cue, a bouncing
+ * MIDI button) renews its time instead of adding a row, so it does not push other refusals out.
  */
 export function withMessage(messages: readonly UIMessage[], entry: UIMessage): UIMessage[] {
   const [newest, ...rest] = messages;
