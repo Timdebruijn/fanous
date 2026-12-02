@@ -104,3 +104,30 @@ enum UDPSend {
         return error == EAGAIN || error == ENOBUFS ? .dropped : .failed(error)
     }
 }
+
+/// The log lines of a send path that fails and recovers (sync packets, the CITP beacon; B42): a failure line only when
+/// the path was fine and at most once a minute, the end line once per failure line. A path that flaps between failed
+/// and sent logs at most two lines a minute, not two per round. A plain value owned by the sending thread or queue:
+/// no lock, no allocation.
+struct FlapLines {
+    /// A failure line has no end line yet.
+    private(set) var open = false
+    private var lastFailure = -Double.infinity
+
+    /// A send failed: true when its line is due.
+    mutating func failed(now: Double) -> Bool {
+        guard !open, now - lastFailure >= 60 else { return false }
+        lastFailure = now
+        open = true
+        return true
+    }
+
+    /// A failure line was logged under its own gate ("sync packets dropped", once a minute with a count).
+    mutating func noteFailure() { open = true }
+
+    /// A send went: true when the end line is due.
+    mutating func sent() -> Bool {
+        defer { open = false }
+        return open
+    }
+}

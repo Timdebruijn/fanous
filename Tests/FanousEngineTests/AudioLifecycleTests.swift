@@ -84,9 +84,13 @@ import Testing
         let errors = Atomic<Int>(0)
         mixer.onError = { _ in errors.add(1, ordering: .relaxed) }
         let uid = "fanous-test-no-such-device"
+        let troubled1 = mixer.troubled.load(ordering: .relaxed)
+        #expect(!troubled1, "nothing failed yet: the next \"audio output opened\" is info")
         mixer.use(device: uid)
         mixer.channels[0].setState(wantedPTS: 0, active: true, volume: 1, pan: 0)
         #expect(await waitUntil { mixer.lastError != nil })
+        let troubled2 = mixer.troubled.load(ordering: .relaxed)
+        #expect(troubled2, "a failed start: the next \"audio output opened\" ends it as a warning (B42)")
         mixer.channels[0].setState(wantedPTS: 0, active: false, volume: 1, pan: 0)
         mixer.channels[0].setState(wantedPTS: 0, active: true, volume: 1, pan: 0)  // tried again: the same error is not logged twice
         mixer.ensureRunning()
@@ -165,6 +169,8 @@ import Testing
         #expect(counts.starts.load(ordering: .relaxed) == 2 && counts.stops.load(ordering: .relaxed) == 1 && mixer.isRunning)
         #expect(mixer.channels[0].realignPending, "the restart lands every channel on the clock")
         #expect(reasons.withLock { $0 } == ["stopped"])
+        let troubled3 = mixer.troubled.load(ordering: .relaxed)
+        #expect(troubled3, "a restart: the next \"audio output opened\" is a warning (B42)")
         mixer.stop()
     }
 
