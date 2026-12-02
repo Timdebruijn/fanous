@@ -10,6 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- A MIDI or MTC input whose CoreMIDI client is refused after the input was stopped (a device change or the engine's stop while the client was being made) no longer writes that error on the stopped input or logs it afterwards (PR #N)
 - Docs: retake the Outputs screen pictures for the fourth tab (Audio): getting-started output, canvases, outputs, wall wizard, wall panel, corner pin, masks, screens-warp, README outputs-warp and the tour.gif warp frame; also the readiness list (30 items), the System screen and Machine panel pictures (with the Watchdog row) and the tour.gif System frame, and the Universes settings picture (Two Art-Net senders) (PR #640)
 - Docs: DESIGN §12 says the Outputs screen has four tabs and that the audio device sits on its Audio tab, not on System: the tab (output device and offset) is built, the output pair per layer is not (B76) (PR #648)
 - Numbering a Syphon server on the Inputs screen (`syphon.number`) works in show mode, so a server that first appears during the show is usable without leaving it; the show lock still refuses it (PR #643)
