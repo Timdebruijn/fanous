@@ -442,10 +442,10 @@ public final class Engine: @unchecked Sendable {
             },
             applyWatchdog: { [weak self] seconds in
                 guard let self else { return }
-                watchdogExitAfter.store(seconds?.bitPattern ?? 0, ordering: .relaxed)
-                // show mode accepts only off, and writes nothing under warning (B42): who turned the watchdog off during
-                // a show must be in the log
-                if showMode.isOn { logger.warning("watchdog turned off in show mode") }
+                let was = watchdogExitAfter.exchange(seconds?.bitPattern ?? 0, ordering: .relaxed)
+                // show mode accepts only off, and writes nothing under warning (B42): that the watchdog was turned off
+                // during a show, and when, must be in the log
+                if showMode.isOn, was != 0 { logger.warning("watchdog turned off in show mode") }
             },
             liveRunning: { [weak self] in
                 Set((self?.liveCatalogs ?? []).flatMap(\.entries).filter(\.running).map(\.file))  // the ranges do not overlap

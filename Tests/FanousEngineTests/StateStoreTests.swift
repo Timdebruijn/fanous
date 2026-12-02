@@ -597,6 +597,10 @@ extension StateStoreTests {
         #expect(store.execute("watchdog.set", args: ["exitAfterSeconds": 30], role: .programmer).failureCode == "failed")
         #expect(try String(contentsOf: file, encoding: .utf8) == "{ not json")
         #expect(applied.withLock { $0.count } == 6)
+        // off is the exception: it answers the failure and leaves the file, but holds for this run
+        #expect(store.execute("watchdog.set", args: ["exitAfterSeconds": .null], role: .programmer).failureCode == "failed")
+        #expect(try String(contentsOf: file, encoding: .utf8) == "{ not json")
+        #expect(applied.withLock { $0 } == [30, 5, 3600, nil, 30, nil, nil])
     }
 
     /// B4: settings.json `audio.device` read by hand: a string is the UID, absent or null the system default, and an
