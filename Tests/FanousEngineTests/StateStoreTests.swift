@@ -952,6 +952,32 @@ extension StateStoreTests {
         #expect(store.project["syphon"]?["152"]?["app"]?.string == "M")
     }
 
+    /// B332: a JSON Pointer path builds depth a message's own nesting does not show. `project.set` under `/ui`, `output.set`
+    /// and `timecode.set` with a path of 5000 tokens (about 10 KB) are refused with invalidArgs, on a thread with a GCD
+    /// worker's 512 KB stack, and the store answers afterwards; one token past the depth limit is refused, at it accepted.
+    /// Before, the store built the document (or encoded it to check it) and overflowed the stack: in the engine from
+    /// about 170 tokens (release build), where autosave and the patch broadcast encode it.
+    @Test func deepPathsAreRefused() async throws {
+        let (store, _) = testStore(outputs: 1) {
+            ProjectDocument.registerCommands(on: $0, auth: $1)
+            ShowCommands.register(on: $0, hooks: .noop)
+        }
+        func a(_ n: Int) -> String { String(repeating: "/a", count: n) }
+        let calls: [(String, JSONValue)] = [
+            ("project.set", ["path": .string("/ui" + a(5000)), "value": 1]),
+            ("output.set", ["id": 1, "path": .string(a(5000)), "value": 1]),
+            ("timecode.set", ["path": .string(a(5000)), "value": 1]),
+            ("project.set", ["path": .string("/ui" + a(JSONValue.depthLimit)), "value": 1]),  // 65 tokens: 65 levels with the root
+        ]
+        for (name, args) in calls {
+            let code = await onWorkerStack { store.execute(name, args: args, role: .programmer).failureCode }
+            #expect(code == "invalidArgs", "\(name)")
+        }
+        let atLimit: JSONValue = ["path": .string("/ui" + a(JSONValue.depthLimit - 1)), "value": 1]  // 64 tokens
+        #expect(await onWorkerStack { store.execute("project.set", args: atLimit, role: .programmer).failureCode } == nil)
+        #expect(store.project.nests(deeperThan: JSONValue.depthLimit - 1) && !store.project.nests(deeperThan: JSONValue.depthLimit))
+    }
+
     /// The engine records a new number with no client connected (a headless show driven by a console, B69).
     @Test func syphonNumbersAreRecordedWithoutClients() {
         let (store, _) = testStore(outputs: 0)
