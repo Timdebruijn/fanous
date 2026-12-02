@@ -372,10 +372,12 @@ display link's `targetTimestamp`:
   movie or still file is opened on a thread of its own
   (`org.fanous.media.open`), normally 4 at a time (a layer that leaves its
   open for a clear or a live input frees its slot while that thread may still
-  run) and never more than 8 threads, at most 4 of them on one volume
-  (`/Volumes/<name>` by the path, everything else is the boot disk; B365), so
-  a file on a slow or gone volume holds up only its layer, and the threads
-  stuck on it hold up no other volume's files. A selection that is not a file (clear, a generator, a
+  run) and never more than 8 threads, at most 4 of them on one named root
+  (`/Volumes/<name>`, `~/Library/CloudStorage/<name>`, `/net/<host>`, by the
+  path; the boot disk is held by the 8 alone; B365), so a file on a slow or
+  gone volume holds up only its layer, and the threads stuck on one root hold
+  up no other root's files once given up; in the first 2 s after 4 opens on a
+  root that has just died, other files still wait for the 4 opens at a time. A selection that is not a file (clear, a generator, a
   live input) is handed over at once, also while a file opens; a further file
   selection waits for the layer's open in flight. Until a file's playback is
   handed over, the loader's books (the live input a layer shows, its status)
