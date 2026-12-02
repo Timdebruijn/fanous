@@ -4,6 +4,7 @@
 
 import FanousCore
 import Foundation
+import Logging
 import Metal
 import Synchronization
 import Testing
@@ -44,11 +45,13 @@ import Testing
     }
 
     /// `count` layers on a loader whose files 1/1 … 1/9 are `<n>.png` (never read: `opens` stands in for the opener).
-    static func loader(layers count: Int, opens: Opens?, deadline: Duration = .seconds(60), media: [MediaEntry]? = nil) throws -> (MediaLoader, [RenderLayer]) {
+    static func loader(
+        layers count: Int, opens: Opens?, deadline: Duration = .seconds(60), media: [MediaEntry]? = nil, logger: Logger = testLogger
+    ) throws -> (MediaLoader, [RenderLayer]) {
         let layers = (0..<count).map { RenderLayer(index: $0) }
         let device = try #require(MTLCreateSystemDefaultDevice())
         let entries = media ?? (1...9).map { MediaEntry(folder: 1, file: $0, path: "/nonexistent/\($0).png") }
-        let loader = MediaLoader(layers: layers, media: entries, device: device, ringCapacity: 4, logger: testLogger)
+        let loader = MediaLoader(layers: layers, media: entries, device: device, ringCapacity: 4, logger: logger)
         if let opens { loader.openFile = { url, _ in try opens.open(url) } }
         loader.openDeadline = deadline
         return (loader, layers)
@@ -348,11 +351,14 @@ import Testing
         #expect(await waitUntil { layers[1].mediaStatus.withLock { $0.error } == "no file 2 in folder 1" })
     }
 
-    /// A given-up open that answers while it is still the layer's last selection plays (a disk that spun up late).
+    /// A given-up open that answers while it is still the layer's last selection plays (a disk that spun up late); its
+    /// line ends "not answering" at warning (B42).
     @Test func aGivenUpOpenStillPlaysWhenItAnswers() async throws {
         let opens = Opens()
         opens.held.withLock { $0 = ["1.png"] }
-        let (loader, layers) = try Self.loader(layers: 1, opens: opens, deadline: .milliseconds(50))
+        let lines = HTTPSServerLogTests.Lines()
+        let logger = Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) }
+        let (loader, layers) = try Self.loader(layers: 1, opens: opens, deadline: .milliseconds(50), logger: logger)
         loader.start()
         defer { loader.stop() }
         defer { opens.held.withLock { $0 = [] } }
@@ -361,6 +367,64 @@ import Testing
         opens.held.withLock { $0 = [] }
         #expect(await waitUntil { Self.take(layers[0]) == MediaKey(folder: 1, file: 1) })
         #expect(layers[0].mediaStatus.withLock { $0.kind == "still" && $0.error == nil })
+        #expect(lines.levels.withLock { $0["media open answered after it was given up; the file plays"] } == .warning)
+    }
+
+    /// B514: the layer plays 3; 1 is selected and given up ("is not answering", its open still stuck), then 3 is selected
+    /// again. 3 goes on playing: not opened again (a movie restarted from its first frame), nor "is waiting" when every
+    /// open thread is taken; 1's late answer, opened or failed, is dropped. Before, `loaded` was 1, so 3 counted as a new
+    /// selection, and 1's answer, still the newest, set `loaded` to `.max`, which would have opened 3 again too.
+    @Test(arguments: [(false, false), (true, false), (false, true)])
+    func reSelectingThePlayingFileWhileANewerOneHasNotComeKeepsItPlaying(threadsTaken: Bool, failsLate: Bool) async throws {
+        let opens = Opens()
+        let lines = HTTPSServerLogTests.Lines()
+        let logger = Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) }
+        let (loader, layers) = try Self.loader(layers: 1, opens: opens, deadline: .milliseconds(50), logger: logger)
+        if threadsTaken { loader.maxOpenThreads = 1 }
+        loader.start()
+        defer { loader.stop() }
+        defer { opens.held.withLock { $0 = [] } }
+        Self.select(layers[0], 3, loader)
+        #expect(await waitUntil { Self.take(layers[0]) == MediaKey(folder: 1, file: 3) })
+        opens.held.withLock { $0 = ["1.png"] }
+        if failsLate { opens.failing.withLock { $0 = ["1.png"] } }
+        Self.select(layers[0], 1, loader)
+        #expect(await waitUntil { layers[0].mediaStatus.withLock { $0.error } == "1/1 1.png is not answering: the volume is slow or gone" })
+        Self.select(layers[0], 3, loader)
+        #expect(await waitUntil { layers[0].mediaStatus.withLock { $0.file == 3 && $0.error == nil } }, "the text of 1, or 3 is waiting")
+        opens.held.withLock { $0 = [] }
+        let dropped = "media open answered after a newer selection, dropped"
+        #expect(await waitUntil { lines.levels.withLock { $0[dropped] } != nil }, "1's answer was not taken")
+        #expect(lines.levels.withLock { $0[dropped] } == .warning, "it ends a logged \"not answering\"")
+        #expect(opens.started.withLock { $0 } == ["3.png", "1.png"], "3 was opened again")
+        #expect(Self.take(layers[0]) == nil, "3 was handed over again, or 1 replaced it")
+        #expect(layers[0].mediaStatus.withLock { $0.file == 3 && $0.error == nil })
+    }
+
+    /// PR #607 review: "media open answered after a newer selection, dropped" ends "media open not answering" at warning
+    /// only where that was logged. A clear while the open is in flight (a console's file channel passing through 0 in a
+    /// fade) logs nothing first: its line is info, which show mode does not write.
+    @Test(arguments: [true, false])
+    func aDroppedAnswerIsAWarningOnlyAfterNotAnswering(givenUp: Bool) async throws {
+        let opens = Opens()
+        opens.held.withLock { $0 = ["1.png"] }
+        let lines = HTTPSServerLogTests.Lines()
+        let logger = Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) }
+        let (loader, layers) = try Self.loader(layers: 1, opens: opens, deadline: givenUp ? .milliseconds(50) : .seconds(60), logger: logger)
+        loader.start()
+        defer { loader.stop() }
+        defer { opens.held.withLock { $0 = [] } }
+        Self.select(layers[0], 1, loader)
+        #expect(await waitUntil { opens.started.withLock { $0 } == ["1.png"] })
+        if givenUp { #expect(await waitUntil { layers[0].mediaStatus.withLock { $0.error } != nil }) }
+        layers[0].wanted.store(0, ordering: .relaxed)
+        loader.wake.signal()
+        #expect(await waitUntil { Self.take(layers[0]) == MediaKey(packed: 0) })
+        opens.held.withLock { $0 = [] }
+        let dropped = "media open answered after a newer selection, dropped"
+        #expect(await waitUntil { lines.levels.withLock { $0[dropped] } != nil })
+        #expect(lines.levels.withLock { $0[dropped] } == (givenUp ? .warning : .info))
+        #expect(lines.levels.withLock { $0["media open not answering: the layer keeps its picture; the file plays if it answers before another is selected"] } == (givenUp ? .warning : nil))
     }
 
     /// The last selection wins also when the newer one has not started: an open that answers after the layer moved on

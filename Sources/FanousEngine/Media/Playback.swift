@@ -617,8 +617,12 @@ public final class MediaLoader: @unchecked Sendable {
     private var lastID = 0
     /// Loader thread: open threads started whose answer has not been taken.
     private var openThreads = 0
+    /// Loader thread (B42): the opens `giveUpLateOpens` logged "media open not answering" for, until their answer is
+    /// taken: its line ends that one at warning. An open the layer left for another selection logged nothing.
+    private var notAnswering = Set<Int>()
     /// Loader thread: the packed key of the playback last handed to each layer (what it shows), which the live-input
-    /// checks follow while a file selection is still opening, was given up or failed late.
+    /// checks follow while a file selection is still opening, was given up or failed late. `loaded` is the selection last
+    /// taken (what the layer asked for), `newest` its open: they differ from `shown` while a file has not come.
     private var shown: [UInt32]
     /// Loader thread (B366): a layer's file selection waiting for a free open: since when, whether it wrote "is waiting"
     /// yet, and the not-come text that this overwrote (a selection given up before, which the layer may go back to).
@@ -869,6 +873,19 @@ public final class MediaLoader: @unchecked Sendable {
                     }
                     continue
                 }
+                // B514: back to what the layer plays while a newer selection has not come is a selection too, taken at once:
+                // the layer stops waiting for the newer one, whose late answer is no longer the newest and is dropped, and
+                // the playing clip goes on (it is not opened again, nor "is waiting" for a free open). `.max` asks for an
+                // open again (a library change, a live input back) and a layer with no playback has nothing to keep.
+                if want == shown[i], loaded[i] != .max, !blank[i] {
+                    loaded[i] = want
+                    opening[i] = nil
+                    waiting[i] = nil
+                    lastID += 1
+                    newest[i] = lastID
+                    layer.mediaStatus.withLock { if $0.notCome != nil { $0.notCome = nil } }
+                    continue
+                }
                 var file: URL?
                 let playback = autoreleasepool { open(MediaKey(packed: want), layer: i, file: &file) }
                 if let file {
@@ -980,16 +997,16 @@ public final class MediaLoader: @unchecked Sendable {
         for answer in taken {
             let i = answer.layer
             openThreads -= 1
-            let givenUp = opening[i]?.id != answer.id
+            let givenUp = opening[i]?.id != answer.id  // given up, or left for another selection
+            let logged = notAnswering.remove(answer.id) != nil  // "not answering" was logged for it
             let stamp = givenUp ? nil : opening[i]?.stamp
             if !givenUp { opening[i] = nil }
             guard answer.id == newest[i], layers[i].wanted.load(ordering: .relaxed) == answer.key.packed else {
-                if answer.id == newest[i] {
-                    loaded[i] = .max  // never a packed key: what the layer wants now is opened below
-                    layers[i].mediaStatus.withLock { $0.notCome = nil }  // about a selection the layer has left
-                }
-                // a warning when it ends "media open not answering" (a given-up open, B42)
-                logger.log(level: givenUp ? .warning : .info, "media open answered after a newer selection, dropped", metadata: ["layer": "\(i + 1)", "media": "\(answer.key)"])
+                // the layer wants something else, which is not `loaded` (this open's key): taken below. B514: `loaded` is
+                // left alone, so a selection of what the layer plays keeps it playing
+                if answer.id == newest[i] { layers[i].mediaStatus.withLock { $0.notCome = nil } }  // about a selection the layer has left
+                // a warning when it ends "media open not answering" (B42); info after a selection that left it in flight
+                logger.log(level: logged ? .warning : .info, "media open answered after a newer selection, dropped", metadata: ["layer": "\(i + 1)", "media": "\(answer.key)"])
                 (try? answer.result.get())?.marker?.end(clean: false)  // no decoder comes for it: its frames are not through (B440)
                 continue
             }
@@ -999,7 +1016,7 @@ public final class MediaLoader: @unchecked Sendable {
                 continue
             }
             if givenUp {  // ends "media open not answering" (B42)
-                logger.warning("media open answered after it was given up; the file plays", metadata: ["layer": "\(i + 1)", "media": "\(answer.key)"])
+                logger.log(level: logged ? .warning : .info, "media open answered after it was given up; the file plays", metadata: ["layer": "\(i + 1)", "media": "\(answer.key)"])
             }
             let playback = autoreleasepool { finish(answer.key, layer: i, url: answer.url, answer.result) }
             (syphonOpen[i], captureOpen[i]) = (nil, nil)
@@ -1021,6 +1038,7 @@ public final class MediaLoader: @unchecked Sendable {
         for i in opening.indices {
             guard let open = opening[i], now >= open.deadline else { continue }
             opening[i] = nil
+            notAnswering.insert(open.id)
             logger.warning("media open not answering: the layer keeps its picture; the file plays if it answers before another is selected", metadata: [
                 "layer": "\(i + 1)", "media": "\(open.key)", "file": "\(open.url.lastPathComponent)", "after": "\(openDeadline)",
             ])
