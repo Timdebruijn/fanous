@@ -321,6 +321,7 @@ struct DMXStateBoundsTests {
             store.tick(at: 0.1)
         }
         let quiet = try JSONValue(encoding: store.snapshot(at: 0.1))
+        #expect(store.snapshot(at: 0.1).json == quiet)  // B24: what the live tick sends
         #expect(quiet["universesRefused"] == nil)
         #expect(quiet["universes"]?.array?.allSatisfy { $0["limits"] == nil } == true)
         store.queue.sync {
@@ -343,6 +344,7 @@ struct DMXStateBoundsTests {
         let refused = try #require(snapshot.universesRefused)
         #expect(refused.packets > 0 && refused.ageSeconds == 2.1)
         let wire = try JSONValue(encoding: snapshot)
+        #expect(snapshot.json == wire)  // B24: limits, conflict and universesRefused built directly as JSONEncoder made them
         #expect(wire["universesRefused"]?["packets"]?.int == refused.packets)
         let s1Wire = wire["universes"]?.array?.first { $0["id"]?.string == "sacn:1" }
         #expect(s1Wire?["limits"]?["sourcesRefused"]?["count"]?.int == 5)

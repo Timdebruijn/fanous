@@ -2251,7 +2251,7 @@ public final class Engine: @unchecked Sendable {
                 "uptimeSeconds": .number(Date().timeIntervalSince(startedAt).rounded()), "rendering": .bool(render != nil),
             ],
             "metrics": Self.liveMetrics(summary),
-            "dmx": (try? JSONValue(encoding: dmx.snapshot())) ?? [:],
+            "dmx": dmx.snapshot().json,
             "ingest": (try? JSONValue(encoding: ingest.jobs)) ?? [],
             "library": [
                 "root": .string(snapshot.root), "rootExists": .bool(snapshot.rootExists), "folders": .number(Double(snapshot.folders.count)),

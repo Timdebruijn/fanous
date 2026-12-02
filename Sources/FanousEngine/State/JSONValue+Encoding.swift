@@ -6,7 +6,8 @@ import Foundation
 import FanousCore
 
 extension JSONValue {
-    /// Any `Encodable` as a document tree (through `JSONEncoder`; fine for the 10 Hz live feed).
+    /// Any `Encodable` as a document tree, through `JSONEncoder` and back: not for large values built every tick (the DMX
+    /// snapshot at 16 layers took about 40 ms this way, B24; `LiveSnapshot.json` is its direct builder).
     public init<T: Encodable>(encoding value: T) throws {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
