@@ -209,8 +209,8 @@ flowchart TD
   packets dropped". Allow `fanousd` in the filter.
 - Two Macs with one machine id (a cloned disk, or a copied
   `Application Support/Fanous` folder) ignore each other's packets:
-  Packets in stays 0 and a red "*n* with this machine id, from" and the
-  other Mac's address counts up next to it; the readiness item **Sync
+  Packets in stays 0 and a red "*n* with this machine id, from
+  10.0.0.12:52311" (the other Mac's address) counts up next to it; the readiness item **Sync
   machine id not shared** warns with the same address, and the log says
   "sync packets with this machine's id from another sender". Delete `install-uuid` on one Mac (engine stopped,
   [Files and ports](reference/files-and-ports.md)) and start its engine:

@@ -2213,7 +2213,8 @@ struct ShowControlTests {
         engine.syncReceiver = receiver
         #expect(engine.readinessContext().syncSameIdFrom == nil)
         sendUDP(SyncReceiverTests.packet(from: SyncReceiverTests.own, []), to: port)
-        #expect(await waitUntil { receiver.sameIdPackets.load(ordering: .relaxed) == 1 })
+        // the count goes up before the sender is stored: wait on what is asserted
+        #expect(await waitUntil { engine.readinessContext().syncSameIdFrom != nil })
         #expect(engine.readinessContext().syncSameIdFrom?.hasPrefix("127.0.0.1:") == true)
     }
 

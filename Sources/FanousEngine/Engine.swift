@@ -1528,10 +1528,10 @@ public final class Engine: @unchecked Sendable {
             context.syncMasterIssues.append("Group \(group): \(count) masters on this machine")
         }
         if let receiver = syncReceiver {
-            context.syncSameIdFrom = receiver.sameIdSender(at: CACurrentMediaTime())
             var table = SyncTable()
             receiver.table.withLock { table.copy(from: $0) }
             let now = CACurrentMediaTime()
+            context.syncSameIdFrom = receiver.sameIdSender(at: now)
             // only where this machine's own master is the one ignored; a conflict it wins is the other machine's to report
             for group in 1...LayerSync.groups where table.conflict(group: group, now: now) == receiver.machine {
                 let winner = table.entries[group - 1]?.machine.uuidString ?? "another machine"
