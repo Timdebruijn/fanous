@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- Docs: B332, the stability review's leftover suspicions, measured: four fixed in their own PRs, nine done by earlier ones, eight cleared (three with a new test), sixteen left with what each measurement needs (PR #664)
+- Docs: B332, the stability review's leftover suspicions, measured: five fixed in their own PRs (one of them found in review), nine done by earlier ones, eight cleared (three with a new test), sixteen left with what each measurement needs (PR #664)
 - A `FANOUS_HOME` that is set but empty or not an absolute path stops `fanousd` and `fanousd reset-tls` (exit status 64, the reason on stderr, the engine's also in the unified log) before they open anything under a home folder, instead of running on the user's real home; `fanous-bench` does the same, and `scripts/test.sh` refuses a relative one before any test runs (PR #656)
 - Docs: row B13 moved to After 1.0 by the owner's decision of 2026-12-02: the CA profile for iPads comes after the release, with what was established about the present certificate (valid 3650 days, a self-signed leaf, not offered as a file), for which a step-by-step for trusting it on an iPad was not written: by Apple's documented requirements it would probably not work, and nothing was tried on a device (PR #661)
 - Engine: a timecode cue fires once when the source changes its frame rate (25 to 30 fps, keeping its time); it fired again when the new rate's frames, which read a little earlier, passed its trigger (B332) (PR #662)
