@@ -7,6 +7,7 @@ import Foundation
 import Logging
 import Network
 import QuartzCore
+import Synchronization
 
 /// Where an OSC packet came from and how to answer on the same flow (UDP datagram back to host:port, or SLIP on TCP).
 /// `host` keeps an IPv6 scope (`fe80::1%en0`), so a connection to it leaves on the right interface.
@@ -14,6 +15,11 @@ struct OSCSource: Sendable {
     var host: String
     var port: UInt16
     var reply: @Sendable ([UInt8]) -> Void
+    /// Set by `OSCFeedbackServer.release` (DMX queue) once the flow behind `reply` is cancelled: a bundle held for its
+    /// timetag that runs after that must not make the dead reply the way to its host again (B555).
+    let released = Released()
+
+    final class Released: Sendable { let flag = Atomic<Bool>(false) }
 }
 
 /// OSC feedback (B36): answers `get` queries and notifies confirmed subscribers of changed values every 50 ms.
@@ -147,14 +153,24 @@ public final class OSCFeedbackServer: @unchecked Sendable {
     /// An inbound UDP flow was cancelled (B268): its reply closure is dead, so it is no longer the way to that host:port.
     /// A confirmed subscriber's flow is not cancelled while it is subscribed (`onPins`); a failed listener's flows are
     /// (B272). Then `send` opens a connection of its own (`outbound`, from a port the kernel picks) until the host:port
-    /// sends again and `adopt` binds its new flow.
+    /// sends again and `adopt` binds its new flow. Called on the DMX queue; the work runs on this queue.
+    ///
+    /// The flow is cancelled before this block runs, and a notify in between still sent through it: that datagram was
+    /// lost while the table marked it sent, so the target kept the old value until the next change (B555, seen with a
+    /// probe: the change sent through the flow after the listener failed, the release after it). Whatever went over a
+    /// released flow is sent again at the next tick, over the connection of our own.
     func release(_ source: OSCSource) {
+        source.released.flag.store(true, ordering: .relaxed)
         let isFixed = fixed.map { $0.port == source.port && Self.sameHost($0.host, source.host) } ?? false
         queue.async { [self] in
-            flows[.init(host: source.host, port: source.port)] = nil
+            let key = OSCSubscriptions.Key(host: source.host, port: source.port)
+            if flows.removeValue(forKey: key) != nil { table.resend(key) }
             // the fixed target's flow is kept under its own spelling too (`adopt`: "localhost" for 127.0.0.1); a dead reply
             // left there took every notification after a listener recreate, also while the target sent (B352, measured)
-            if isFixed, let fixed { flows[.init(host: fixed.host, port: fixed.port)] = nil }
+            if isFixed, let fixed {
+                let key = OSCSubscriptions.Key(host: fixed.host, port: fixed.port)
+                if flows.removeValue(forKey: key) != nil { table.resend(key) }
+            }
         }
     }
 
@@ -220,10 +236,17 @@ public final class OSCFeedbackServer: @unchecked Sendable {
         }
     }
 
+    /// The source's flow becomes the way to the key, and the connection of our own goes: what was still queued on it
+    /// is cancelled unsent, so the key's values go out again over the flow (B555). A source whose flow was released
+    /// (a held bundle from it running late) is not taken: its reply is dead.
     private func useFlow(_ source: OSCSource, as key: OSCSubscriptions.Key? = nil) {
+        guard !source.released.flag.load(ordering: .relaxed) else { return }
         let key = key ?? OSCSubscriptions.Key(host: source.host, port: source.port)
         flows[key] = source.reply
-        connections.removeValue(forKey: key)?.cancel()
+        if let connection = connections.removeValue(forKey: key) {
+            connection.cancel()
+            table.resend(key)
+        }
     }
 
     private func send(_ bytes: [UInt8], to key: OSCSubscriptions.Key) {
