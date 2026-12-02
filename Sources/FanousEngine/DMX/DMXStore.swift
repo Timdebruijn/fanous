@@ -66,6 +66,54 @@ public struct LiveSnapshot: Encodable, Sendable {
     public var universesRefused: UniversesRefusedInfo? = nil
 }
 
+// B24: the live document's `dmx` built directly, equal to `JSONValue(encoding:)` of the same value (keys, nil optionals
+// absent, every number a `.number`) without that encode-then-decode round trip, which cost the 10 Hz feed 40 ms per tick
+// at 16 layers and more than the 100 ms between ticks at 32 (optimised build). A field added to one of these types must be
+// added here too: `DMXQueueTests.theLiveDocumentIsBuiltDirectly` compares the two and fails until it is.
+extension LiveSnapshot {
+    var json: JSONValue {
+        var object: [String: JSONValue] = [
+            "universes": .array(universes.map(\.json)),
+            "fixtures": .object(fixtures.mapValues { .array($0.map(\.json)) }),
+            "policies": .object(policies.mapValues { .string($0) }),
+            "internalValues": .object(internalValues.mapValues { .array($0.map(\.json)) }),
+            "uiExpiresIn": .object(uiExpiresIn.mapValues { .number($0) }),
+        ]
+        if let universesRefused { object["universesRefused"] = ["packets": .number(Double(universesRefused.packets)), "ageSeconds": .number(universesRefused.ageSeconds)] }
+        return .object(object)
+    }
+}
+
+extension UniverseInfo {
+    var json: JSONValue {
+        var object: [String: JSONValue] = [
+            "id": .string(id), "active": .bool(active), "packets": .number(Double(packets)), "source": .string(source),
+            "ageSeconds": .number(ageSeconds), "conflict": .bool(conflict),
+        ]
+        if let limits {
+            var counts: [String: JSONValue] = [:]
+            for (key, count) in [("sourcesRefused", limits.sourcesRefused), ("sourcesReplaced", limits.sourcesReplaced), ("sendersIgnored", limits.sendersIgnored)] {
+                if let count { counts[key] = ["count": .number(Double(count.count)), "ageSeconds": .number(count.ageSeconds)] }
+            }
+            object["limits"] = .object(counts)
+        }
+        return .object(object)
+    }
+}
+
+extension ResolvedParameterInfo {
+    var json: JSONValue {
+        .object([
+            "key": .string(key), "name": .string(name), "raw": .number(Double(raw)), "physical": .number(physical), "label": .string(label),
+            "unit": .string(unit), "source": .string(source),
+        ])
+    }
+}
+
+extension InternalValueInfo {
+    var json: JSONValue { .object(["key": .string(key), "raw": .number(Double(raw)), "source": .string(source)]) }
+}
+
 /// Owns the universe table and one resolver per fixture that exists, patched or not (DESIGN.md §6.6). Everything
 /// runs on `queue` (the DMX queue of ADR-0002); `snapshot()` is the only
 /// cross-thread read and copies. A packet costs the queue no allocation once its universes are held and its sources
