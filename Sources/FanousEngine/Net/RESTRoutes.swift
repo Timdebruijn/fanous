@@ -80,7 +80,7 @@ struct RESTRoutes: Sendable {
             guard request.method == "POST" else { return Self.postOnly }
             guard programmerAllowed(request) else { return .text(403, "programmer role required") }
             guard !showLocked else { return Self.locked }
-            guard let body = try? JSONDecoder().decode(JSONValue.self, from: Data(request.body)), let number = body["number"]?.int, (1...255).contains(number),
+            guard let body = try? JSONValue.network(Data(request.body)), let number = body["number"]?.int, (1...255).contains(number),
                 let name = body["name"]?.string, !name.trimmingCharacters(in: .whitespaces).isEmpty
             else { return .text(400, "expected {\"number\": 1–255, \"name\": …}") }
             switch library.createFolder(number: number, name: name) {  // check and create under one lock (B141)
@@ -102,7 +102,7 @@ struct RESTRoutes: Sendable {
             return json(dmx.recentSnapshot())
         case "/api/login":
             guard request.method == "POST" else { return Self.postOnly }
-            guard let body = try? JSONDecoder().decode(JSONValue.self, from: Data(request.body)),
+            guard let body = try? JSONValue.network(Data(request.body)),
                 let role = body["role"]?.string.flatMap(Role.init(rawValue:))
             else { return .text(400, "expected {\"role\": …, \"password\": …}") }
             do {

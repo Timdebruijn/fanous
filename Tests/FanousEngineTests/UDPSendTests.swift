@@ -28,6 +28,28 @@ struct UDPSendTests {
         }
     }
 
+    /// B332: the receivers' 4 MB `SO_RCVBUF` (sACN) on this machine. XNU grants a request up to `kern.ipc.maxsockbuf` ×
+    /// 2048 / (256 + 2048) (`sb_max_adj`); above that `setsockopt` fails, unchecked, and the socket keeps its default. So
+    /// this pins: where the limit allows 4 MB, 4 MB is what the socket reads back; elsewhere the default stays (no error,
+    /// a smaller buffer). A stock macOS (`maxsockbuf` 8 MB) is the first case.
+    @Test func theReceiveBufferIsGrantedWhereTheKernelAllowsIt() throws {
+        var maxSockBuf: Int64 = 0
+        var length = MemoryLayout<Int64>.size
+        #expect(sysctlbyname("kern.ipc.maxsockbuf", &maxSockBuf, &length, nil, 0) == 0)
+        func received(_ fd: Int32) -> Int32 {
+            var size: Int32 = 0
+            var length = socklen_t(MemoryLayout<Int32>.size)
+            _ = getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, &length)
+            return size
+        }
+        let plain = socket(AF_INET, SOCK_DGRAM, 0)
+        defer { close(plain) }
+        let fd = try UDPSend.bound(port: 0, address: inet_addr("127.0.0.1"), receiveBuffer: 4 << 20)
+        defer { close(fd) }
+        let allowed = (4 << 20) <= maxSockBuf * 2048 / (256 + 2048)
+        #expect(received(fd) == (allowed ? 4 << 20 : received(plain)), "maxsockbuf \(maxSockBuf)")
+    }
+
     @Test func socketIsNonBlocking() {
         let fd = UDPSend.socket()
         #expect(fd >= 0)

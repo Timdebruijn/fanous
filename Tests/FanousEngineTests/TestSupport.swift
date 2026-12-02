@@ -607,3 +607,13 @@ func mallocCounterCountsOnlyTheMeasuredThread() async throws {
     }
     #expect(helpers == 100, "the helper's 100 mallocs, not this thread's 50: \(helpers)")
 }
+
+/// `body` on a thread with a GCD worker's 512 KB stack (a connection's queue, autosave), not the test's own: a stack
+/// overflow there is what a deep document does in the engine.
+func onWorkerStack<T: Sendable>(_ body: @escaping @Sendable () -> T) async -> T {
+    await withCheckedContinuation { continuation in
+        let thread = Thread { continuation.resume(returning: body()) }
+        thread.stackSize = 512 * 1024
+        thread.start()
+    }
+}

@@ -182,7 +182,7 @@ public final class ProjectVersions: Sendable {
         if let project = ProjectDocument.load(from: file) { return (project, waiting, true, false) }
         guard FileManager.default.fileExists(atPath: file.path) else { return (nil, waiting, true, false) }
         // a downgrade is not damage: say so, the newer file is kept like any other
-        let schema = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(JSONValue.self, from: $0) }?["schema"]?.int ?? 0
+        let schema = (try? Data(contentsOf: file)).flatMap { try? JSONValue.network($0) }?["schema"]?.int ?? 0
         let newer = schema > ProjectDocument.schema
         let what = "At the start of \(now.formatted(Date.ISO8601FormatStyle(timeZone: .current))): "
             + (newer ? "project.json is from a newer Fanous (schema \(schema))" : "project.json was not readable")

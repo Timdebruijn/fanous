@@ -16,6 +16,9 @@ public struct JSONPatch: Equatable, Sendable, Codable {
         case notAContainer(JSONPointer)
         /// `move`, `copy`, `test`, unknown ops, or removing the document root.
         case unsupportedOperation(String)
+        /// The write would nest the document deeper than `JSONValue.depthLimit` (the path's tokens plus the value's own
+        /// depth).
+        case tooDeep(JSONPointer)
     }
 
     public enum Operation: Equatable, Sendable, Codable {

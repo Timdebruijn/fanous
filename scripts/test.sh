@@ -25,7 +25,7 @@ cd "$(dirname "$0")/.."
 if [[ "${1:-}" == "--hosted" ]]; then
   shift
   hosted='AudioLifecycleTests|AudioTests|BonjourTests|CITPServerTests|ClientErrorTextTests|ConnectionLimitTests|ControlQueueTests|DXTCompressorTests|DisplayModeSwitcherTests'
-  hosted+='|EditOverlayTests|HTTPSServerLogTests|IngestAPITests|LayerGeometryTests|LibraryIndexTests|LibraryRedactionTests|ListenerRecoveryTests|LiveCatalogTests'
+  hosted+='|EditOverlayTests|GeneratorClockTests|HTTPSServerLogTests|IngestAPITests|LayerGeometryTests|LibraryIndexTests|LibraryRedactionTests|ListenerRecoveryTests|LiveCatalogTests'
   hosted+='|DMXQueueTests|DMXStateBoundsTests|HAPFrameBoundsTests|HTTPSPipeliningTests|MetricsMicrosTests|MetricsRingTests|MetricsStaleFramesTests|ProjectValueRangeTests'
   hosted+='|MIDIControlTests|MovieWriterTests|OSCFeedbackServerTests|OSCReceiverTests|OSLogHandlerTests|PresetCommandsTests|ProjectVersionsTests'
   hosted+='|ReferenceSwapTests|RESTAuthTests|RoleAuthTests|ShowControlTests|SlaveClockTests|StateServerTests|StateStoreRedactionTests|StateStoreTests'
