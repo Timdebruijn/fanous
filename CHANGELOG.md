@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- Tests: the device-switch, capture-renumber and timecode-swap tests wait for their whole outcome instead of reading it at the first sign: the mixer's error after `isRunning` is false, no "no signal" from a 2 s real clock, and an open MTC input judged by an error or a device (PR #PRNUM)
+- Tests: the device-switch, capture-renumber and timecode-swap tests wait for their whole outcome instead of reading it at the first sign: the mixer's error after `isRunning` is false, no "no signal" from a 2 s real clock, and an open MTC input judged by an error or a device (PR #627)
 - Docs: backlog row B556: in the four full local suite runs read, many waits end after 5 to 9 s of their 10 s, which makes that default deadline marginal on the development Mac (PR #617)
 - Docs: review points of the last merge rounds: the guide says an AcCancelMerge lapses after 3 s without the console's own packet, that the live document is only rebuilt while a client is connected and that "audio output opened" names the device; the decision notes in the backlog start a sentence; one line of AGENTS.md is wrapped (PR #618)
 - Docs: row B391 records the bench PR #537 still owed, against the commit before it: no difference seen in three runs of each build; one run of each drew stale frames at one step (PR #619)
