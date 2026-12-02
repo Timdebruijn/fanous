@@ -1302,6 +1302,72 @@ import Testing
         #expect(got == (1...8).map { MediaKey(folder: 1, file: $0) })
     }
 
+    /// B365 with B514: four opens stuck on one named root (given up); layer 1 goes back to the clip it plays and selects
+    /// its stuck file again. No fresh open can start on that root (it holds its 4), so the stuck open is taken back: no
+    /// fifth thread there, "not answering" again rather than "is waiting", and a file on the boot disk still opens. When
+    /// the root answers, the taken-back open plays.
+    @Test func aGivenUpOpenOnARootAtItsCapIsTakenBack() async throws {
+        let opens = Opens()
+        let media = (1...4).map { MediaEntry(folder: 1, file: $0, path: "/Volumes/Gone/\($0).png") }
+            + [MediaEntry(folder: 1, file: 8, path: "/nonexistent/8.png"), MediaEntry(folder: 1, file: 9, path: "/nonexistent/9.png")]
+        let (loader, layers) = try Self.loader(layers: 5, opens: opens, deadline: .zero, media: media)
+        defer { opens.held.withLock { $0 = [] } }
+        Self.want(layers[0], 9)
+        loader.pass()
+        await Self.passAfterAnswers(loader)
+        #expect(Self.take(layers[0]) == MediaKey(folder: 1, file: 9))
+        opens.held.withLock { $0 = Set((1...4).map { "\($0).png" }) }
+        for layer in layers.prefix(4) { Self.want(layer, layer.index + 1) }
+        loader.pass()  // four start on the root
+        loader.pass()  // and are given up
+        #expect(loader.openThreads == 4)
+        Self.want(layers[0], 9)
+        loader.pass()
+        Self.want(layers[0], 1)
+        loader.pass()
+        #expect(loader.openThreads == 4, "a fifth thread on the root")
+        #expect(layers[0].mediaStatus.withLock { $0.file == 9 && $0.error == "1/1 1.png is not answering: the volume is slow or gone" })
+        Self.want(layers[4], 8)
+        loader.pass()
+        await Self.passAfterAnswers(loader)
+        #expect(Self.take(layers[4]) == MediaKey(folder: 1, file: 8), "the boot disk waited for the root")
+        opens.held.withLock { $0 = [] }
+        await Self.passAfterAnswers(loader, 4)
+        #expect(Self.take(layers[0]) == MediaKey(folder: 1, file: 1))
+    }
+
+    /// Review of B514 (the residual): a given-up open taken back because no fresh open could start gives way to a fresh
+    /// one as soon as a thread frees, also while the old thread stays stuck: before, the layer kept waiting for an open
+    /// that might never return. On main the selection waited for that free thread the same way.
+    @Test func aTakenBackOpenGivesWayToAFreshOneWhenAThreadFrees() async throws {
+        let opens = Opens()
+        let (loader, layers) = try Self.loader(layers: 2, opens: opens, deadline: .zero)
+        loader.maxOpenThreads = 2
+        defer { opens.held.withLock { $0 = [] } }
+        Self.want(layers[0], 3)
+        loader.pass()
+        await Self.passAfterAnswers(loader)
+        #expect(Self.take(layers[0]) == MediaKey(folder: 1, file: 3))
+        opens.held.withLock { $0 = ["1.png", "9.png"] }
+        Self.want(layers[1], 9)
+        Self.want(layers[0], 1)
+        loader.pass()  // 9 and 1 start: both threads taken
+        loader.pass()  // both are given up
+        Self.want(layers[0], 3)
+        loader.pass()
+        Self.want(layers[0], 1)
+        loader.pass()  // no thread free: 1's stuck open is taken back
+        #expect(loader.openThreads == 2)
+        #expect(layers[0].mediaStatus.withLock { $0.error } == "1/1 1.png is not answering: the volume is slow or gone")
+        opens.held.withLock { _ = $0.remove("9.png") }
+        await Self.passAfterAnswers(loader)  // 9 answers: a thread frees, and 1 opens afresh in the same pass
+        #expect(loader.openThreads == 2, "no fresh open of 1 started")
+        #expect(await waitUntil { opens.started.withLock { $0.filter { $0 == "1.png" }.count } == 2 })
+        opens.held.withLock { $0 = [] }
+        await Self.passAfterAnswers(loader, 2)
+        #expect(Self.take(layers[0]) == MediaKey(folder: 1, file: 1))
+    }
+
     /// Review of B365: the boot disk has no cap of its own; files there are held by the total alone, as before (a
     /// first version capped it at 4 too, so 4 stuck cloud placeholders there locked out the local library).
     @Test func theBootDiskIsHeldOnlyByTheTotal() async throws {
