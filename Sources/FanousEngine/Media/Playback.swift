@@ -595,6 +595,10 @@ public final class MediaLoader: @unchecked Sendable {
     /// more, and with that many on volumes that do not answer, further file opens wait until one does.
     var maxOpens = 4
     var maxOpenThreads = 8
+    /// B365: open threads alive on one volume at most (`volume(of:)`), given-up ones included, so the threads stuck on a
+    /// share that went away leave the rest of `maxOpenThreads` to the other volumes: an operator who steps through clips on
+    /// it does not stop every layer's file opens, a healthy local disk's included.
+    var maxOpenThreadsPerVolume = 4
     /// B440: the open's marker stays until the decoder has decoded this many frames: its first ring fill, the frames a
     /// selection decodes back to back (a frozen or paused clip decodes exactly these and then sleeps); the ring's capacity.
     var markedFrames: Int
@@ -617,6 +621,8 @@ public final class MediaLoader: @unchecked Sendable {
     private var lastID = 0
     /// Loader thread: open threads started whose answer has not been taken.
     private var openThreads = 0
+    /// Loader thread (B365): `openThreads` by `volume(of:)`; a volume with none has no entry.
+    private var volumeThreads: [String: Int] = [:]
     /// Loader thread: the packed key of the playback last handed to each layer (what it shows), which the live-input
     /// checks follow while a file selection is still opening, was given up or failed late.
     private var shown: [UInt32]
@@ -875,7 +881,9 @@ public final class MediaLoader: @unchecked Sendable {
                     // B277: the layer's open in flight answers or is given up first, and with all open slots taken the
                     // layer keeps its picture and asks again on the next pass; one that has waited a whole deadline says so
                     // (B366: all open threads stuck on volumes that do not answer)
-                    guard opening[i] == nil, opening.count(where: { $0 != nil }) < maxOpens, openThreads < maxOpenThreads else {
+                    guard opening[i] == nil, opening.count(where: { $0 != nil }) < maxOpens, openThreads < maxOpenThreads,
+                        volumeThreads[Self.volume(of: file), default: 0] < maxOpenThreadsPerVolume
+                    else {
                         var wait = waiting[i] ?? Waiting(since: .now)
                         if wait.since.duration(to: .now) >= openDeadline {
                             if !wait.written { (wait.written, wait.before) = (true, layer.mediaStatus.withLock { $0.notCome }) }
@@ -933,6 +941,17 @@ public final class MediaLoader: @unchecked Sendable {
         }
     }
 
+    /// B365: the volume a file is on for the open budget, by its path alone: a `stat` or a volume lookup on a share that
+    /// went away blocks the loader thread like the open does. `/Volumes/<name>`, or "" for the boot disk.
+    /// ponytail: a mount outside /Volumes (autofs /net, a mount point in a home folder) or a library root that is a symlink
+    /// to another disk counts as the boot disk and shares its 4 threads; resolve the root once at the library's scan
+    /// (where it already calls `realpath`) if that bites.
+    static func volume(of url: URL) -> String {
+        let path = url.path
+        guard path.hasPrefix("/Volumes/") else { return "" }
+        return "/Volumes/" + path.dropFirst("/Volumes/".count).prefix { $0 != "/" }
+    }
+
     /// Loader thread (B277): opens `url` for `layer` on a thread of its own; `takeAnswers` finishes it.
     private func startOpen(_ key: MediaKey, url: URL, layer: Int) {
         lastID += 1
@@ -940,6 +959,7 @@ public final class MediaLoader: @unchecked Sendable {
         newest[layer] = id
         opening[layer] = (id, key, url, .now + openDeadline, fileStamp?(key))
         openThreads += 1
+        volumeThreads[Self.volume(of: url), default: 0] += 1
         let audio = mixer.map { layer * 2 + 1 < $0.channels.count } ?? false
         let openFile = openFile, answers = answers, wake = wake, marking = marking
         let thread = Thread {
@@ -980,6 +1000,8 @@ public final class MediaLoader: @unchecked Sendable {
         for answer in taken {
             let i = answer.layer
             openThreads -= 1
+            let volume = Self.volume(of: answer.url)
+            volumeThreads[volume] = volumeThreads[volume].flatMap { $0 > 1 ? $0 - 1 : nil }
             let givenUp = opening[i]?.id != answer.id
             let stamp = givenUp ? nil : opening[i]?.stamp
             if !givenUp { opening[i] = nil }
