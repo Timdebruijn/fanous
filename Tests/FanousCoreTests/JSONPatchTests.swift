@@ -444,4 +444,18 @@ struct RFCExample: Sendable, CustomTestStringConvertible {
         var patched: JSONValue = [:]
         #expect(throws: JSONPatch.PatchError.tooDeep(path(1))) { try JSONPatch(operations: [.add(path(1), nested(limit))]).apply(to: &patched) }
     }
+
+    /// B332 (#665's fix, asked by its review): the bound holds over several writes, because a write under a deep leaf
+    /// spells every level as a token. An object 60 deep at `/ui/a` (62 levels with the root and `ui`); under its deepest
+    /// object (61 tokens) a write at 62 tokens leaves room for a value 2 deep (64 levels) and refuses one 3 deep.
+    @Test func theDepthBoundHoldsOverSeveralWrites() throws {
+        func nested(_ n: Int) -> JSONValue { (0..<n).reduce(JSONValue.number(1)) { v, _ in ["a": v] } }
+        var document: JSONValue = ["ui": [:]]
+        try document.set(nested(60), at: JSONPointer(tokens: ["ui", "a"]))
+        let under = JSONPointer(tokens: ["ui", "a"] + Array(repeating: "a", count: 59) + ["b"])
+        #expect(under.tokens.count == 62)
+        #expect(throws: JSONPatch.PatchError.tooDeep(under)) { try document.set(nested(3), at: under) }
+        try document.set(nested(2), at: under)
+        #expect(document.nests(deeperThan: JSONValue.depthLimit - 1) && !document.nests(deeperThan: JSONValue.depthLimit))
+    }
 }
