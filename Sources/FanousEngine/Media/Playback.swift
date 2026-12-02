@@ -950,9 +950,11 @@ public final class MediaLoader: @unchecked Sendable {
     /// the boot disk.
     /// ponytail: two named roots that both stop answering still take all 8 threads, as one did before; a mount elsewhere
     /// (a mount point in a home folder), iCloud Drive and Desktop & Documents placeholders, or a library root that is a
-    /// symlink to another disk count as the boot disk (no cap of their own); `.` and `..` are not folded
-    /// (`/Volumes/A/../B` counts as A). Resolve the root once at the library's scan (it already calls `realpath` there) if
-    /// that bites.
+    /// symlink to another disk count as the boot disk (no cap of their own); `/Volumes/Macintosh HD` is the boot disk but
+    /// counts as a named root; a live but slow named root that is the show's primary storage (an external SSD) has at most 4
+    /// open threads alive where it had 8 (opens within their deadline were 4 at a time already); `.` and `..` are not
+    /// folded (`/Volumes/A/../B` counts as A). Resolve the root once at the library's scan (it already calls `realpath`
+    /// there) if that bites.
     static func volume(of url: URL) -> String? {
         let parts = url.path.lowercased().split(separator: "/")
         let named =
