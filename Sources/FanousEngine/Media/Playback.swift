@@ -629,9 +629,9 @@ public final class MediaLoader: @unchecked Sendable {
     private var notAnswering = Set<Int>()
     /// Loader thread: the packed key of the playback last handed to each layer (what it shows), which the live-input
     /// checks follow while a file selection is still opening, was given up or failed late; `.max` (never a packed key)
-    /// after a root switch for a library clip until the next hand-over, so it is not kept as it is. `loaded` is the packed key of the
-    /// selection last taken (what the layer asked for; `.max`: open it again) and `newest` the id of that selection's
-    /// open (or of a selection that needs none): they differ from `shown` while a file has not come.
+    /// after a root switch for a library clip until the next hand-over, so it is not kept as it is. `loaded` is the
+    /// packed key of the selection last taken (what the layer asked for; `.max`: open it again) and `newest` the id of
+    /// that selection's open (or of a selection that needs none): they differ from `shown` while a file has not come.
     private var shown: [UInt32]
     /// Loader thread (B366): a layer's file selection waiting for a free open: since when, whether it wrote "is waiting"
     /// yet, and the not-come text that this overwrote (a selection given up before, which the layer may go back to).
@@ -822,7 +822,8 @@ public final class MediaLoader: @unchecked Sendable {
                 if all {
                     // what the layer shows decides, as for a dropped answer: a shown library clip (`.max` above) or nothing
                     // is opened again below, a scene entry or a live input the layer shows is kept when selected again
-                    if loaded[i] != shown[i] { layers[i].mediaStatus.withLock { $0.notCome = nil } }  // about a selection left here: taken again below if still wanted
+                    // the not-come text is about a selection left here: taken again below if the layer still wants it
+                    if loaded[i] != shown[i] { layers[i].mediaStatus.withLock { $0.notCome = nil } }
                     loaded[i] = blank[i] ? .max : shown[i]
                     continue
                 }
