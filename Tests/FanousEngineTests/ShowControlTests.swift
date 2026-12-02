@@ -831,6 +831,23 @@ struct ShowControlTests {
         #expect(engine.mtc == nil, "an input was started after the stop")
     }
 
+    /// A client CoreMIDI refuses once `stop()` has run (stopped while the client was being made) wrote its error on the
+    /// stopped input and logged it after the stop; `noTimecodeInputStartsAfterTheEngineStopped` failed on that twice in
+    /// four full runs. A refusal while the input runs is still its status. Started on the main thread, so the listener's
+    /// open, and the refusal, have run when `start` returns.
+    @Test(arguments: [false, true])
+    func aClientRefusedAfterTheStopLeavesTheStatusCleared(stopWhileCreating: Bool) async {
+        let input = MTCInput(clock: TimecodeClock(), logger: testLogger)
+        input.listener.createClient = { [unowned input] _, _, _ in
+            if stopWhileCreating { input.stop() }
+            return -2
+        }
+        await MainActor.run { input.start(source: nil) }
+        let error = input.status.withLock { $0.error }
+        #expect(error == (stopWhileCreating ? nil : "cannot create the MIDI client (-2)"))
+        input.stop()
+    }
+
     /// B262 review: a key an older build stored ("01") is kept, and the other settings stay editable, also from the
     /// Inputs screen, which sends the stored object back at path ""; only a key the command adds is refused.
     @Test func timecodeSetKeepsAStoredNonCanonicalKey() throws {

@@ -428,6 +428,8 @@ final class MIDISourceListener: @unchecked Sendable {
     private var client = MIDIClientRef()
     private var port = MIDIPortRef()
     private var stopped = false
+    /// Makes the client: CoreMIDI's call; a test makes it refuse.
+    var createClient: (CFString, UnsafeMutablePointer<MIDIClientRef>, MIDINotifyBlock?) -> OSStatus = MIDIClientCreateWithBlock
     /// On `queue`: words from the source with this unique id.
     private let receive: (Words, MIDIUniqueID) -> Void
     /// On `queue`: the sources now connected, and the ids of those that went away.
@@ -466,7 +468,7 @@ final class MIDISourceListener: @unchecked Sendable {
         let secondsPerTick = 1 / PacedThread.ticksPerSecond
         var client = MIDIClientRef()
         var port = MIDIPortRef()
-        let created = MIDIClientCreateWithBlock("Fanous \(label)" as CFString, &client) { [weak self] notification in
+        let created = createClient("Fanous \(label)" as CFString, &client) { [weak self] notification in
             guard notification.pointee.messageID == .msgSetupChanged, let self else { return }
             self.queue.async { self.connect() }
         }
@@ -503,8 +505,14 @@ final class MIDISourceListener: @unchecked Sendable {
         }
     }
 
+    /// On the main thread. A refusal that comes once `stop()` has run (stopped while CoreMIDI was making the client) reports
+    /// and logs nothing. Checked on `queue`, so `stop()` comes wholly before or after.
     private func fail(_ error: String) {
-        failed(error)
+        guard queue.sync(execute: { () -> Bool in
+            if stopped { return false }
+            failed(error)
+            return true
+        }) else { return }
         logger.error("\(label) input: \(error)")
         Self.failedLabels.withLock { _ = $0.insert(label) }
     }
