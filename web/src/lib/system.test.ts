@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ReadinessItemDoc } from './docs';
 import {
-  ageText, blockingNote, droppedTone, filterLines, formatClock, headerCaption, memoryText, metricTiles, outputTone, parseMetrics, parseOpenRoles, permissionRow, staleCaption,
+  ageText, blockingNote, citpIdleText, listenerLines, droppedTone, filterLines, formatClock, headerCaption, memoryText, metricTiles, outputTone, parseMetrics, parseOpenRoles, permissionRow, staleCaption,
   plural, readinessBadge, readinessSummary, resumedDetail, resumedText, sparkline, stampText, thermalTone, typedNumber,
 } from './system';
 
@@ -51,6 +51,26 @@ describe('clocks and captions', () => {
     expect(ageText(12.34)).toBe('12.3 s');
     expect(memoryText(0.623, 64)).toBe('62 % free · 64 GB');
     expect(memoryText(2, 0)).toBe('100 % free');
+  });
+});
+
+describe('listeners (B183)', () => {
+  it('names a listener that is down, in yellow, and one that listens', () => {
+    expect(listenerLines([{ name: 'HTTPS', error: null }, { name: 'Art-Net', error: 'Address already in use, trying again' }])).toEqual([
+      { text: 'HTTPS listening', tone: '' },
+      { text: 'Art-Net not listening: Address already in use, trying again', tone: 'yellow' },
+    ]);
+  });
+
+  it('shows a dash when an older engine sends no list', () => {
+    expect(listenerLines(undefined)).toEqual([{ text: '—', tone: '' }]);
+  });
+
+  it('says not listening for a CITP whose listener is down, not running for one that never started', () => {
+    expect(citpIdleText([{ name: 'HTTPS', error: null }, { name: 'CITP', error: 'Network is down, trying again' }])).toBe('not listening');
+    expect(citpIdleText([{ name: 'HTTPS', error: null }, { name: 'CITP', error: null }])).toBe('not running');
+    expect(citpIdleText([{ name: 'HTTPS', error: null }])).toBe('not running');
+    expect(citpIdleText(undefined)).toBe('not running');
   });
 });
 

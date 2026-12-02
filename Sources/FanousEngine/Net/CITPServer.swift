@@ -95,6 +95,8 @@ public final class CITPServer: @unchecked Sendable {
     public let wantsFrames = Atomic<Bool>(false)
     /// Set while any client streams a layer, so the live thumbnails (B29) are drawn.
     public let wantsLayerFrames = Atomic<Bool>(false)
+    /// Why the listener is down ("…, trying again"), for System › Network (B183); nil while it listens.
+    public var failure: String? { listener?.failure }
 
     /// Stream source ids (as `VSrc` lists them): n in 1…`layerCount` is layer n (the 0-based index is returned); 0 and
     /// anything else is the canvas, also for a console that streams without asking for the sources.
@@ -132,7 +134,7 @@ public final class CITPServer: @unchecked Sendable {
                 status.withLock { $0.port = port }
                 logger.log(level: level, "CITP listening", metadata: ["tcp": "\(port)"])
                 if multicastSocket < 0 { startMulticast() }
-            case .failed: status.withLock { $0.port = 0 }  // no beacon for a dead port; System › Network reads "not running"
+            case .failed: status.withLock { $0.port = 0 }  // no beacon for a dead port; System › Network shows `failure`
             default: break
             }
         }
