@@ -29,6 +29,31 @@ public enum JSONValue: Equatable, Sendable, Codable {
         }
     }
 
+    /// A document from the network (a WebSocket message, a REST body) or a project file, refused when its arrays and
+    /// objects nest deeper than `depthLimit`. Decoding recurses once per level, and on a connection's queue (a 512 KB GCD thread) about
+    /// 300 levels overflowed the stack in a debug build, before authentication (B332). `JSONDecoder` itself refused 600 levels
+    /// but not 300.
+    public static func network(_ data: Data) throws -> JSONValue {
+        var depth = 0, inString = false, escaped = false
+        for byte in data {
+            if inString {
+                if escaped { escaped = false } else if byte == UInt8(ascii: "\\") { escaped = true } else if byte == UInt8(ascii: "\"") { inString = false }
+                continue
+            }
+            switch byte {
+            case UInt8(ascii: "\""): inString = true
+            case UInt8(ascii: "["), UInt8(ascii: "{"):
+                depth += 1
+                guard depth <= depthLimit else {
+                    throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "nested deeper than \(depthLimit)"))
+                }
+            case UInt8(ascii: "]"), UInt8(ascii: "}"): depth -= 1
+            default: break
+            }
+        }
+        return try JSONDecoder().decode(JSONValue.self, from: data)
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.singleValueContainer()
         if let v = try? c.decode(Bool.self) {
@@ -177,8 +202,33 @@ extension JSONValue {
         case remove  // target must exist
     }
 
+    /// How deep a document may nest, the root counting as 1: far over the engine's own (a mask point of a slice in a
+    /// mapping preset is 11 deep in the project). Every write checks it (`perform`), so a client cannot build a deeper
+    /// document through a path (`project.set` under `/ui`, `output.set`, `timecode.set`) or a value: past about 170
+    /// levels encoding the document (autosave, a version, the patch broadcast) overflowed a 512 KB GCD thread's stack
+    /// and took the engine down, in a release build (B332). `network(_:)` refuses deeper input before decoding it, a
+    /// project file too (`ProjectDocument.load`).
+    public static let depthLimit = 64
+
+    /// Whether `self` nests deeper than `limit` levels (a scalar is 0, `[]` and `{}` are 1). Stops at the limit, so it
+    /// recurses at most `limit + 1` deep whatever the document.
+    public func nests(deeperThan limit: Int) -> Bool {
+        switch self {
+        case .array(let a): limit < 1 || a.contains { $0.nests(deeperThan: limit - 1) }
+        case .object(let o): limit < 1 || o.values.contains { $0.nests(deeperThan: limit - 1) }
+        default: false
+        }
+    }
+
     // ponytail: rebuilds (copies) each container on the path; fine for small documents, in-place mutation if not.
     mutating func perform(_ edit: Edit, at path: JSONPointer) throws {
+        switch edit {
+        case .add(let v), .replace(let v), .set(let v):
+            // the value lands at depth `tokens.count` (the root is level 1 and holds depth-1 values)
+            let room = Self.depthLimit - path.tokens.count
+            guard room >= 0, !v.nests(deeperThan: room) else { throw PatchError.tooDeep(path) }
+        case .remove: break
+        }
         guard let last = path.tokens.last else {
             switch edit {
             case .add(let v), .replace(let v), .set(let v): self = v
