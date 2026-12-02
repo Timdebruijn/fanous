@@ -10,6 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- Engine: a command whose JSON Pointer path and value would nest the project deeper than 64 levels (`project.set` under `/ui`, `output.set`, `timecode.set`) fails with `invalidArgs`; a path of about 170 tokens, sent by anyone with the programmer role (anyone on an install without a programmer password), overflowed a thread's stack and crashed the engine; a `project.json` nested deeper than 64, which crashed the engine at every start from about 180 levels, is kept aside at start as an unreadable one is (B332) (PR #N)
 - Engine: JSON nested more than 64 deep is refused before it is decoded on `/api/login`, `/api/library/folder` and the WebSocket: about 450 levels sent before authentication overflowed the connection queue's stack and crashed the engine (B332) (PR #655)
 - Docs: retake the Outputs screen pictures for the fourth tab (Audio): getting-started output, canvases, outputs, wall wizard, wall panel, corner pin, masks, screens-warp, README outputs-warp and the tour.gif warp frame; also the readiness list (30 items), the System screen and Machine panel pictures (with the Watchdog row) and the tour.gif System frame, and the Universes settings picture (Two Art-Net senders) (PR #640)
 - Docs: DESIGN §12 says the Outputs screen has four tabs and that the audio device sits on its Audio tab, not on System: the tab (output device and offset) is built, the output pair per layer is not (B76) (PR #648)
