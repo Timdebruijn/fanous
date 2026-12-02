@@ -47,6 +47,33 @@ struct PreviewStreamerTests {
         #expect(streamer.framesIn.load(ordering: .relaxed) == 1 + 4)
     }
 
+    /// B332: a session the system invalidates (its encoder service went away) refuses every frame; the streamer drops it
+    /// and makes a new one, whose first frame is a key frame with its description. Before, H.264 stayed dead while any
+    /// H.264 viewer was left.
+    @Test func anInvalidatedEncoderIsMadeAgain() async throws {
+        let context = try MetalContext()
+        let (compositor, parameters) = try makeCompositor(context, size: (320, 180))
+        let streamer = try PreviewStreamer(context: context, width: 320, height: 180, fps: 30, canvasFPS: 60, parameters: parameters, logger: testLogger)
+        let frames = Mutex<[(key: Bool, avcC: Bool)]>([])
+        streamer.onFrame = { payload, avcC in frames.withLock { $0.append((payload[0] == 1, !avcC.isEmpty)) } }
+        streamer.alwaysEncode = true
+        compositor.previewTap = { canvas, buffer, target, _ in streamer.tap(canvas: canvas, commandBuffer: buffer, target: target) }
+        var ticks = 0
+        func run(until done: () -> Bool) async -> Bool {
+            await waitUntil(.seconds(60)) {
+                compositor.tick(target: 1 + Double(ticks) / 60, drawable: nil)
+                ticks += 1
+                return done()
+            }
+        }
+        #expect(await run { streamer.hasEncoder && frames.withLock { $0.count } >= 2 }, "no frames from the first session")
+        streamer.invalidateSessionAsTheSystemWould()
+        let before = frames.withLock { $0.count }
+        #expect(await run { frames.withLock { $0.count } > before }, "no frame after the session was invalidated")
+        let next = try #require(frames.withLock { $0.dropFirst(before).first })
+        #expect(next.key && next.avcC, "the new session starts at a key frame with its description")
+    }
+
     /// B42: a subscriber that joins a running stream (a viewer moved at a show-mode entry or leave, a rebalance) gets no
     /// delta frame before its `stream` description: frames wait for a key frame, forced at once, which goes after the
     /// description. Time is the tick count.

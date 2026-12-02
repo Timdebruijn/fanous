@@ -463,16 +463,31 @@ public final class PreviewStreamer: @unchecked Sendable {
             lastForcedKey = target
         }
         let properties = force ? [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary : nil
+        nonisolated(unsafe) let encoding = session
         let status = VTCompressionSessionEncodeFrame(session, imageBuffer: pixelBuffer, presentationTimeStamp: pts, duration: .invalid, frameProperties: properties, infoFlagsOut: nil) {
             [self] status, _, sampleBuffer in
             guard status == noErr, let sampleBuffer else {
                 skipped.wrappingAdd(1, ordering: .relaxed)
+                if status == kVTInvalidSessionErr { queue.async { [self] in dropLost(encoding) } }
                 return
             }
             deliver(sampleBuffer, target: target)
         }
         if status != noErr { skipped.wrappingAdd(1, ordering: .relaxed) }
     }
+
+    /// Preview queue: the system ended `lost` (its encoder service went away) and it refuses every frame, also while
+    /// H.264 viewers stay; it goes, so the next frame starts a new session (B332). The frames in flight report it too.
+    private func dropLost(_ lost: VTCompressionSession) {
+        guard let session, session === lost else { return }
+        VTCompressionSessionInvalidate(session)
+        self.session = nil
+        avcC = []  // the new session's first frame sends its description
+        logger.warning("preview encoder lost; making a new one", metadata: ["size": "\(width)x\(height)"])
+    }
+
+    /// Tests: ends the session as the system would, on the preview queue.
+    func invalidateSessionAsTheSystemWould() { queue.sync { if let session { VTCompressionSessionInvalidate(session) } } }
 
     /// Output callback (VideoToolbox's own thread): avcC on change, then the access unit as a binary frame.
     private func deliver(_ sampleBuffer: CMSampleBuffer, target: Double) {
