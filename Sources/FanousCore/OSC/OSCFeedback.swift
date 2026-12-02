@@ -320,6 +320,10 @@ public struct OSCSubscriptions: Sendable {
         }
     }
 
+    /// Everything the key was sent goes out again at the next tick: the path it went over is gone, and what went over
+    /// it last may never have arrived (B555).
+    public mutating func resend(_ key: Key) { subscribers[key]?.sent = [:] }
+
     /// One tick: per subscriber, the addresses whose value differs from what it was last sent.
     /// ponytail: diffs the whole state per subscriber per tick (≈ 1 300 addresses at 32 layers); keep a change list
     /// if it shows in a profile.

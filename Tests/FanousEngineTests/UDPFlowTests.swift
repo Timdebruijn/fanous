@@ -274,7 +274,8 @@ import Testing
         }
         #expect(client.messages(for: 0.3) == [OSCMessage("/fanous/show/mode", [.int32(0)])])
         client.send(OSCMessage("/fanous/show/mode/get"), to: port)  // from now on its own flow carries its feedback
-        #expect(client.messages(for: 0.3) == [OSCMessage("/fanous/show/mode", [.int32(0)])])
+        // the answer, and the values once more: its flow replaced the connection of our own (B555)
+        #expect(client.messages(count: 2) == [OSCMessage("/fanous/show/mode", [.int32(0)]), OSCMessage("/fanous/show/mode", [.int32(0)])])
         // the probe's flows go; the target's stays
         #expect(await waitUntil {
             Self.idleTimePasses(receiver.flows, on: store.queue)
