@@ -294,10 +294,12 @@ They apply at once and are part of the project and of undo.
 >   zero and 2.5 s therefore drops out between repeats when another console
 >   sends (give it 5 s, as above).
 > - AcCancelMerge from one of the two consoles makes it the only source at
->   its next packet; every other console is left out until that one has been
->   silent for 10 s or this setting is changed. Only the source text shows it
->   ("10.0.0.1 (10.0.0.2 discarded)"): a console left out, a third one
->   included, is not counted as an ignored sender.
+>   its next packet, when that comes within 3 s of the cancel (a cancel that
+>   no ArtDmx of its sender follows in that time lapses); every other
+>   console is left out until that one has been silent for 10 s or this
+>   setting is changed. Only the source text shows it ("10.0.0.1 (10.0.0.2
+>   discarded)"): a console left out, a third one included, is not counted
+>   as an ignored sender.
 > - Changing this setting keeps what is shown: the two consoles carry over,
 >   HTP shows the higher of the two at once, and back to standby the console
 >   that came first is in control.
