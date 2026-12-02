@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- A disk or share that does not answer holds at most 4 of the 8 threads that open files, so files on other volumes, the Mac's own disk included, go on opening while an operator steps through clips on it (B365) (PR #N)
+- A disk or share that does not answer holds at most 4 of the 8 threads that open files, so files on other volumes, the Mac's own disk included, go on opening while an operator steps through clips on it (B365) (PR #624)
 - Docs: backlog row B556: in the four full local suite runs read, many waits end after 5 to 9 s of their 10 s, which makes that default deadline marginal on the development Mac (PR #617)
 - Docs: review points of the last merge rounds: the guide says an AcCancelMerge lapses after 3 s without the console's own packet, that the live document is only rebuilt while a client is connected and that "audio output opened" names the device; the decision notes in the backlog start a sentence; one line of AGENTS.md is wrapped (PR #618)
 - Docs: row B391 records the bench PR #537 still owed, against the commit before it: no difference seen in three runs of each build; one run of each drew stale frames at one step (PR #619)
