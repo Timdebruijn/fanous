@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- Docs: more of the owner's decisions of 2026-12-02 are recorded: row B38 closed (the probe pinning is the recurring checkbox in RELEASE §6), B74 and B407 moved to After 1.0, and B10, B30, B196, B252, B298, B392 and B518 moved to the Watch table, which now also holds rows that wait for a defect or a need to show itself in use (PR #NNN)
+- Docs: more of the owner's decisions of 2026-12-02 are recorded: row B38 closed (the probe pinning is the recurring checkbox in RELEASE §6), B74 and B407 moved to After 1.0, and B10, B30, B196, B252, B298, B392 and B518 moved to the Watch table, which now also holds rows that wait for a defect or a need to show itself in use (PR #651)
 - Docs: retake the Outputs screen pictures for the fourth tab (Audio): getting-started output, canvases, outputs, wall wizard, wall panel, corner pin, masks, screens-warp, README outputs-warp and the tour.gif warp frame; also the readiness list (30 items), the System screen and Machine panel pictures (with the Watchdog row) and the tour.gif System frame, and the Universes settings picture (Two Art-Net senders) (PR #640)
 - Docs: DESIGN §12 says the Outputs screen has four tabs and that the audio device sits on its Audio tab, not on System: the tab (output device and offset) is built, the output pair per layer is not (B76) (PR #648)
 - Numbering a Syphon server on the Inputs screen (`syphon.number`) works in show mode, so a server that first appears during the show is usable without leaving it; the show lock still refuses it (PR #643)
