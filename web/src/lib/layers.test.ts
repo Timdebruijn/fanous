@@ -411,28 +411,26 @@ describe('playSteps', () => {
 describe('syphonNumbering (B343)', () => {
   const server = (file: number, app: string, name = '') => ({ file, app, server: name, running: true });
   it('offers Number for a server without one, and says why a console needs it', () => {
-    const n = syphonNumbering([server(150, 'Resolume', 'Out')], ['Other'], undefined, false);
+    const n = syphonNumbering([server(150, 'Resolume', 'Out')], ['Other'], undefined);
     expect(n.note).toMatch(/^Not numbered: a console selects a Syphon server by its number/);
     expect(n.rows).toEqual([{ server: 'Other', blocked: undefined }]);
     expect(n.empty).toBe(false);
   });
   it('says a full range in the note, not only in the button title', () => {
     const full = Array.from({ length: 20 }, (_, i) => server(150 + i, 'App', `S${i}`));
-    const n = syphonNumbering(full, ['Other'], undefined, false);
+    const n = syphonNumbering(full, ['Other'], undefined);
     expect(n.note).toContain(SYPHON_FULL);
     expect(n.rows[0].blocked).toBe(SYPHON_FULL);
   });
-  it('refuses in show mode and under the lock, the lock first', () => {
-    const show = syphonNumbering([], ['Other'], undefined, true);
-    expect(show.note).toMatch(/before the show/);
-    expect(show.rows[0].blocked).toBe('Leave show mode first');
-    expect(syphonNumbering([], ['Other'], 'Locked: the show is locked (press L to unlock)', true).rows[0].blocked).toBe('Locked: the show is locked (press L to unlock)');
+  it('refuses under the lock only, not in show mode (owner, 2026-12-02)', () => {
+    expect(syphonNumbering([], ['Other'], 'Locked: the show is locked (press L to unlock)').rows[0].blocked).toBe('Locked: the show is locked (press L to unlock)');
+    expect(syphonNumbering(Array.from({ length: 20 }, (_, i) => server(150 + i, 'App', `S${i}`)), ['Other'], 'Locked: programmer only').rows[0].blocked).toBe('Locked: programmer only');
   });
   it('blocks a second server with a numbered one\'s app and name', () => {
-    expect(syphonNumbering([server(151, 'fanousd', 'Canvas')], ['fanousd/Canvas'], undefined, false).rows[0].blocked).toMatch(/^Number 151 has this app and name/);
+    expect(syphonNumbering([server(151, 'fanousd', 'Canvas')], ['fanousd/Canvas'], undefined).rows[0].blocked).toMatch(/^Number 151 has this app and name/);
   });
   it('shows the empty text only with no server at all', () => {
-    expect(syphonNumbering([], [], undefined, false).empty).toBe(true);
-    expect(syphonNumbering([], ['Other'], undefined, false).empty).toBe(false);
+    expect(syphonNumbering([], [], undefined).empty).toBe(true);
+    expect(syphonNumbering([], ['Other'], undefined).empty).toBe(false);
   });
 });

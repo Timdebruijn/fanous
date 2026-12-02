@@ -43,7 +43,7 @@
   const editLock = $derived(programmerLock());
   const authorizeLock = $derived(editLock ?? (app.live.show.mode ? 'Leave show mode first' : undefined));
   // B343: a Syphon server gets a number only when it is picked here; a console selects by number
-  const numbering = $derived(syphonNumbering(app.live.syphon?.servers ?? [], unnumbered, editLock, app.live.show.mode));
+  const numbering = $derived(syphonNumbering(app.live.syphon?.servers ?? [], unnumbered, editLock));
   /** gives the server the lowest free number and selects it */
   async function numberServer(server: string) {
     const file = await cmd('syphon.number', { server });

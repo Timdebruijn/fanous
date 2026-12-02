@@ -474,8 +474,9 @@ extension LiveCatalogTests {
 
     /// `syphon.number` (B343): the operator's pick gives a running server without a number the lowest free one, in the
     /// project, which the engine hands to the catalog; existing numbers stay. Refused for a name nobody announced, one
-    /// numbered already (also a second server with that app and name), a full range, under show lock and below
-    /// programmer; not undoable (the catalog keeps a running server's number whatever an undo writes).
+    /// numbered already (also a second server with that app and name), a full range, under show lock (also in show mode)
+    /// and below programmer; not undoable (the catalog keeps a running server's number whatever an undo writes). Allowed in
+    /// show mode (owner, 2026-12-02): a server that first appears during the show is usable without leaving it.
     @Test func syphonNumberPicksTheLowestFreeNumber() throws {
         let catalog = LiveCatalog(.syphon, numbers: [syphonServer(151, "Kept", name: "")])
         let (resolume, other) = (SyphonTests.info("Resolume", "Out", "a"), SyphonTests.info("Other", "", "b"))
@@ -494,12 +495,13 @@ extension LiveCatalogTests {
         }
         #expect(catalog.unnumbered == ["Resolume/Out", "Other"])
         #expect(number("Resolume/Out", role: .operator).failureCode == "forbidden")
-        // in show mode, as a renumber: a layer or a console cue parked on 150 would go live at the press
+        // in show mode: written into the project's /syphon at once (the autosave writes it like any change), no history
         showMode.withLock { $0 = true }
-        #expect(number("Resolume/Out").failureCode == "showMode" && catalog.entry(file: 150) == nil)
-        showMode.withLock { $0 = false }
         #expect(try number("Resolume/Out").get().value == 150)
+        #expect(store.project["syphon"]?["150"] == ["app": "Resolume", "server": "Out"])
         #expect(catalog.entry(file: 150)?.runtimeID == "a" && catalog.entry(file: 151)?.label == "Kept")
+        #expect(store.execute("undo", role: .programmer).failureCode == "nothingToUndo", "an undo during the show leaves it")
+        showMode.withLock { $0 = false }
         #expect(try number("Other").get().value == 152, "151 is taken")
         #expect(syphonFiles(store) == [150, 151, 152] && catalog.unnumbered.isEmpty)
         #expect(store.historyDepth.undo == 0)
@@ -526,5 +528,7 @@ extension LiveCatalogTests {
         catalog.adopt([])
         _ = try store.execute("show.lock", role: .programmer).get()
         #expect(number("New").failureCode == "showLocked")
+        showMode.withLock { $0 = true }
+        #expect(number("New").failureCode == "showLocked", "the lock stays stricter than show mode")
     }
 }

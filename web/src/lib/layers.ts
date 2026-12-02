@@ -38,24 +38,21 @@ export const SYPHON_FULL = 'All 20 numbers are taken: forget a server that is no
 /**
  * The Inputs screen's Syphon servers without a number (B343): the note above them, each one with why Number cannot be
  * pressed (undefined when it can), and whether the group shows its empty text. `lock` is the programmer/show-lock title;
- * Number is refused in show mode, as Apply is; a server whose app and name a numbered one has cannot be told apart from
- * it, so it cannot be numbered.
+ * Number works in show mode too (owner, 2026-12-02: a server that first appears during the show is usable without
+ * leaving it); a server whose app and name a numbered one has cannot be told apart from it, so it cannot be numbered.
  */
 export function syphonNumbering(
   servers: readonly SyphonServerDoc[],
   unnumbered: readonly string[],
   lock: string | undefined,
-  showMode: boolean,
 ): { note: string; rows: { server: string; blocked: string | undefined }[]; empty: boolean } {
   const full = servers.length >= 20;
   const note = full
     ? `Not numbered. ${SYPHON_FULL}, then press Number.`
-    : showMode
-      ? 'Not numbered: number a server before the show; Number is refused in show mode.'
-      : 'Not numbered: a console selects a Syphon server by its number, so press Number once before a console can select it.';
+    : 'Not numbered: a console selects a Syphon server by its number, so press Number once before a console can select it.';
   const rows = unnumbered.map((server) => {
     const twin = servers.find((s) => syphonName(s) === server);
-    const blocked = lock ?? (showMode ? 'Leave show mode first' : full ? SYPHON_FULL : twin ? `Number ${twin.file} has this app and name; Fanous cannot tell the two apart` : undefined);
+    const blocked = lock ?? (full ? SYPHON_FULL : twin ? `Number ${twin.file} has this app and name; Fanous cannot tell the two apart` : undefined);
     return { server, blocked };
   });
   return { note, rows, empty: servers.length === 0 && unnumbered.length === 0 };
