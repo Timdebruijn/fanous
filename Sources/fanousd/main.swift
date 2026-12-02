@@ -27,7 +27,9 @@ func usage() -> String {
       --version        print the version and exit
     environment:
       FANOUS_HOME=DIR  use DIR (absolute) instead of the home directory for Application Support, logs, cache, TLS
-                       (keychain tag included) and the default library (DIR/Library/..., DIR/Movies/Fanous Library)
+                       (keychain tag included) and the default library (DIR/Library/..., DIR/Movies/Fanous Library);
+                       set but empty or relative, the engine and reset-tls exit (64) before touching a file
+                       (channel-map, protocol-dts, gdtf and ingest touch nothing there and still run)
       FANOUS_LOG=debug debug logging
     """
 }
@@ -46,7 +48,7 @@ case "protocol-dts":
     print(ProtocolTypes.typescript(commands: Engine.commandSpecs()), terminator: "")
     exit(0)
 case "reset-tls":
-    // an ignored FANOUS_HOME would make this reset the real install's identity
+    // an unusable FANOUS_HOME (empty, relative) would make this reset the real install's identity
     if let problem = AppPaths.homeOverrideProblem { die("\(problem); nothing reset") }
     TLSIdentity.reset(directory: AppPaths.tls)
     print("TLS identity removed; a new one is generated at the next start")
@@ -110,6 +112,15 @@ while let argument = arguments.next() {
     }
 }
 
+// Before anything under the home is opened (directories, engine.lock, the log, TLS, settings, project): a FANOUS_HOME
+// that cannot be used would otherwise run this engine on the user's real home. Also to the unified log, as the lock
+// refusal below does (B183): launchd sends stderr nowhere, and the unified log writes no file under the home
+if let problem = AppPaths.homeOverrideProblem {
+    let refusal = "\(problem); fanousd not started"
+    os.Logger(subsystem: "org.fanous", category: "fanousd").notice("\(refusal, privacy: .public)")
+    die(refusal)
+}
+
 // B268: launchd starts agents with a soft open-file limit of 256, a shell with a far higher one. Every start gets the
 // same, so a test instance sees what the installed engine sees: OPEN_MAX (10240), or the hard limit if that is lower.
 // NSFileHandle's +initialize raises the soft limit by a rule of its own (measured: 256 to 2560, 10240 to 12544), so
@@ -146,7 +157,6 @@ let logger = Logging.Logger(label: "fanousd")
 getrlimit(RLIMIT_NOFILE, &files)
 logger.info("open files limit", metadata: ["limit": "\(files.rlim_cur)", "at launch": "\(launchFiles)"])
 if let filesError { logger.warning("open files limit not raised", metadata: ["error": "\(filesError)"]) }
-if let problem = AppPaths.homeOverrideProblem { logger.warning("\(problem)") }
 if let home = AppPaths.homeOverride { logger.notice("FANOUS_HOME: data, logs, TLS and the default library under \(home.path)") }
 var scene: SceneConfig?
 if let sceneFile {

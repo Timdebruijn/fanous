@@ -34,6 +34,11 @@ arguments.removeFirst()
 }
 @MainActor func flag(_ name: String) -> Bool { arguments.contains(name) }
 
+// a FANOUS_HOME that cannot be used would put this log in the user's real home
+if let problem = AppPaths.homeOverrideProblem {
+    FileHandle.standardError.write(Data("\(problem); fanous-bench not started\n".utf8))
+    exit(64)
+}
 EngineLogging.bootstrap(fileURL: AppPaths.logs.appending(path: "fanous-bench.log"))
 let logger = Logger(label: "bench")
 

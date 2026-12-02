@@ -10,10 +10,12 @@ import Testing
 @Suite struct AppPathsTests {
     @Test func fanousHomeMustBeAnAbsolutePath() {
         #expect(AppPaths.parseHome(nil) == (nil, nil))
-        #expect(AppPaths.parseHome("") == (nil, nil))
+        // set but empty (`FANOUS_HOME="$DIR"` with DIR unset) is refused like a relative path; only absent is no override
+        #expect(AppPaths.parseHome("") == (nil, "FANOUS_HOME is set but empty"))
         let relative = AppPaths.parseHome("tmp/fanous")
         #expect(relative.url == nil)
-        #expect(relative.problem?.contains("not an absolute path") == true)
+        // fanousd and fanous-bench stop on it with this text: it is refused, not ignored
+        #expect(relative.problem == "FANOUS_HOME tmp/fanous is not an absolute path")
         #expect(AppPaths.parseHome("/tmp/x/../fanous/").url?.path == "/tmp/fanous")
     }
 

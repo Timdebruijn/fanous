@@ -45,7 +45,12 @@ if (( ${@[(I)--no-parallel]} == 0 )) && [[ -z "${SWT_EXPERIMENTAL_MAXIMUM_PARALL
   export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="$width"
 fi
 # Test engines get a throwaway FANOUS_HOME, so an AppPaths write lands there and not in the real install (B240); a
-# FANOUS_HOME already set is kept.
+# FANOUS_HOME already set is kept. One that is not an absolute path is no home to AppPaths, which would then hand the
+# test engines the real one: refused, as fanousd refuses it.
+if [[ -n "${FANOUS_HOME:-}" && "$FANOUS_HOME" != /* ]]; then
+  echo "FANOUS_HOME $FANOUS_HOME is not an absolute path; no tests run" >&2
+  exit 64
+fi
 if [[ -z "${FANOUS_HOME:-}" ]]; then
   FANOUS_HOME="$(mktemp -d -t fanous-test-home)"  # its own line: `export X="$(…)"` hides a failed mktemp from set -e
   export FANOUS_HOME
