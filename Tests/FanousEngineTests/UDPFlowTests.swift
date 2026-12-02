@@ -12,14 +12,17 @@ import Testing
 
 /// B268: the UDP receivers keep one `NWConnection`, and one descriptor, per source address and port. Silent flows are
 /// cancelled and their number is capped, so senders that come and go cannot use up the process's open-file limit.
-/// Descriptors are counted from the kernel: the sockets of this process bound to the receiver's port (its listener's
-/// and one per live flow), which other tests running at the same time do not touch. The idle time passes without
-/// waiting for it (B378): a test sets the flows' last datagram back and runs the sweep, as the timer would after that
-/// time; `theSweepTimerRunsOnItsOwn` covers the timer itself.
+/// Descriptors are counted from the kernel: the UDP sockets of this process bound to the receiver's port (its listener's
+/// and one per live flow), which other tests running at the same time do not hold (a TCP socket of theirs can have the
+/// same number: it is not counted, B560). The idle time passes without waiting for it (B378): a test sets the flows'
+/// last datagram back and runs the sweep, as the timer would after that time; `theSweepTimerRunsOnItsOwn` covers the
+/// timer itself.
 @Suite(.serialized) struct UDPFlowTests {
     final class Seen: Sendable { let list = Mutex<[Double]>([]) }
 
-    /// Sockets of this process whose local port is `port`.
+    /// UDP sockets of this process whose local port is `port`. TCP has a port space of its own: another test's TCP
+    /// socket can hold the number the kernel gave the receiver's UDP listener; counted, it ends a test with "-1 flow
+    /// sockets left" once it closes (B560: once in a full run).
     static func sockets(on port: UInt16) -> Int {
         let pid = getpid()
         let stride = MemoryLayout<proc_fdinfo>.stride
@@ -29,8 +32,29 @@ import Testing
             guard fd.proc_fdtype == PROX_FDTYPE_SOCKET else { return false }
             var info = socket_fdinfo()
             guard proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDSOCKETINFO, &info, Int32(MemoryLayout<socket_fdinfo>.size)) > 0 else { return false }
-            return UInt16(bigEndian: UInt16(truncatingIfNeeded: info.psi.soi_proto.pri_in.insi_lport)) == port
+            return info.psi.soi_type == SOCK_DGRAM && UInt16(bigEndian: UInt16(truncatingIfNeeded: info.psi.soi_proto.pri_in.insi_lport)) == port
         }.count
+    }
+
+    /// A TCP socket with the number of a UDP one is not counted (B560): the kernel picks TCP and UDP ports apart, so in
+    /// a full run they meet (on the development Mac 500 sockets of each, bound to port 0 in one process, had 19 numbers
+    /// in common).
+    @Test func aTCPSocketWithTheSameNumberIsNotCounted() {
+        // a number free for UDP is free for TCP too, unless another socket on this Mac holds it there by chance
+        for _ in 0..<20 {
+            let udp = socket(AF_INET, SOCK_DGRAM, 0)
+            let tcp = socket(AF_INET, SOCK_STREAM, 0)
+            defer {
+                close(udp)
+                close(tcp)
+            }
+            guard withSockaddr(host: "127.0.0.1", { bind(udp, $0, $1) }) == 0, let port = UDPSend.localPort(udp),
+                withSockaddr(port: port, host: "127.0.0.1", { bind(tcp, $0, $1) }) == 0
+            else { continue }
+            #expect(Self.sockets(on: port) == 1)
+            return
+        }
+        Issue.record("no number free for both UDP and TCP in 20 tries")
     }
 
     /// An OSC receiver on a kernel-picked port that records every `cue/goto` in arrival order, with the flow rules
