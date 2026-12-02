@@ -344,7 +344,10 @@ import Testing
         _ = try await listeningPort { osc.boundUDPPort }
         #expect(try await offPool { target.messages(for: 0.3, first: Self.first) } == [OSCMessage("/fanous/show/mode", [.int32(0)])])
         target.send(OSCMessage("/fanous/ping"), to: port)  // its flow is now its reply path (and resyncs it, B555)
-        #expect(try await offPool { target.messages(for: 0.3, first: Self.first).map(\.address) }.contains("/fanous/pong"))
+        // the pong, and the values once more as its flow replaced the connection of our own (B555), in either order
+        let mode0 = OSCMessage("/fanous/show/mode", [.int32(0)])
+        let answered = try await offPool { target.messages(count: 2, timeout: Self.first) }
+        #expect(answered.sorted { $0.address < $1.address } == [OSCMessage("/fanous/pong"), mode0])
         #expect(await waitUntil { store.queue.sync { !osc.flows.flows.isEmpty } })
 
         let old = try #require(osc.udp.listener)
@@ -360,7 +363,7 @@ import Testing
             }
             return seen
         }
-        #expect(seen.contains(mode1))
+        #expect(seen == [mode1] || seen == [mode0, mode1], "\(seen)")
     }
 
     /// The fixed target named "localhost" (matched to its 127.0.0.1 flow by name), which also sends from its feedback

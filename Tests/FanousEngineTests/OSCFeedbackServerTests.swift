@@ -60,6 +60,14 @@ import Testing
             return out
         }
 
+        /// The messages of the next datagrams, read until `count` have come or a wait of `timeout` passed: no window,
+        /// so a message that comes late is still counted here and not read by the next check.
+        func messages(count: Int, timeout: Double = Client.wait) -> [OSCMessage] {
+            var out: [OSCMessage] = []
+            while out.count < count, let packet = receive(timeout: timeout) { out += Self.flatten(packet) }
+            return out
+        }
+
         static func flatten(_ packet: OSCPacket) -> [OSCMessage] {
             switch packet {
             case .message(let m): [m]
@@ -258,8 +266,7 @@ import Testing
         #expect(client.messages(for: 0.3) == [OSCMessage("/fanous/show/mode", [.int32(0)])])
         client.send(OSCMessage("/fanous/show/mode/get"), to: port)
         // the answer, and the values once more: its flow replaced the connection of our own (B555)
-        let answered = client.messages(for: 0.3)
-        #expect(!answered.isEmpty && answered.allSatisfy { $0 == OSCMessage("/fanous/show/mode", [.int32(0)]) })
+        #expect(client.messages(count: 2) == [OSCMessage("/fanous/show/mode", [.int32(0)]), OSCMessage("/fanous/show/mode", [.int32(0)])])
         box.state.withLock { $0["/fanous/show/mode"] = [.int32(1)] }
         #expect(client.messages(for: 0.3) == [OSCMessage("/fanous/show/mode", [.int32(1)])])
     }
