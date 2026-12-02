@@ -633,7 +633,8 @@ lines in show mode. A sync path or CITP beacon that keeps failing and
 recovering logs "sync packet not sent" or "CITP PLoc beacon failed" at most
 once a minute, each with its end line: the line carries the first error of
 that spell (a different error within it is not logged), and a failure that
-comes back within the minute is logged when the minute ends. Also warnings: "CITP client" (a console connects) and
+comes back within the minute is logged when the minute ends, if the path
+still fails then. Also warnings: "CITP client" (a console connects) and
 "WebSocket closed: client silent" or "… no hello", each at most once a minute
 per address, "CITP client closed: stalled", the Art-Net hand-overs ("Art-Net
 control of a universe passed to the standby …", "… taken (AcCancelMerge)"),
