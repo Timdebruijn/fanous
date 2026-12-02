@@ -66,6 +66,11 @@ import Testing
             case .bundle(let b): b.elements.flatMap(flatten)
             }
         }
+
+        /// Whether one of the datagrams holds `message`, bundled or not.
+        static func carries(_ datagrams: [[UInt8]], _ message: OSCMessage) -> Bool {
+            datagrams.contains { bytes in (try? OSCPacket.parse(bytes)).map(flatten)?.contains(message) ?? false }
+        }
     }
 
     static func start(
@@ -252,7 +257,9 @@ import Testing
         }
         #expect(client.messages(for: 0.3) == [OSCMessage("/fanous/show/mode", [.int32(0)])])
         client.send(OSCMessage("/fanous/show/mode/get"), to: port)
-        #expect(client.messages(for: 0.3) == [OSCMessage("/fanous/show/mode", [.int32(0)])])
+        // the answer, and the values once more: its flow replaced the connection of our own (B555)
+        let answered = client.messages(for: 0.3)
+        #expect(!answered.isEmpty && answered.allSatisfy { $0 == OSCMessage("/fanous/show/mode", [.int32(0)]) })
         box.state.withLock { $0["/fanous/show/mode"] = [.int32(1)] }
         #expect(client.messages(for: 0.3) == [OSCMessage("/fanous/show/mode", [.int32(1)])])
     }
@@ -260,7 +267,7 @@ import Testing
     /// B555: a change sent through the fixed target's flow after that flow was cancelled (a failed listener) and before
     /// its release reached the feedback queue was lost, and marked sent: the target kept the old value until the next
     /// change. Driven by hand here: the dead flow takes the change (its reply drops it, as a cancelled connection does),
-    /// then the release comes. The value now arrives over the connection of our own; before, nothing came (60 s).
+    /// then the release comes. The value now arrives over the connection of our own; before, nothing came.
     @Test(.offPool) func aChangeLostOnAReleasedFlowIsSentAgain() async throws {
         let box = StateBox()
         box.state.withLock { $0 = ["/fanous/show/mode": [.int32(0)]] }
@@ -278,12 +285,69 @@ import Testing
         #expect(feedback.adopt(dead), "the fixed target's flow")
         // the pong comes after the adoption on the feedback queue: from here on the flow is the way to the target
         feedback.handle(.ping, from: dead)
-        #expect(await waitUntil { !dropped.withLock(\.isEmpty) }, "the pong")
-        dropped.withLock { $0 = [] }
+        let pong = OSCMessage("/fanous/pong").encoded()
+        #expect(await waitUntil { dropped.withLock { $0.contains(pong) } }, "the pong")
         box.state.withLock { $0["/fanous/show/mode"] = [.int32(1)] }
-        #expect(await waitUntil { !dropped.withLock(\.isEmpty) }, "the change went into the dead flow")
+        let mode = OSCMessage("/fanous/show/mode", [.int32(1)])
+        #expect(await waitUntil { dropped.withLock { Client.carries($0, mode) } }, "the change went into the dead flow")
         feedback.release(dead)
-        #expect(client.messages(for: 0.3) == [OSCMessage("/fanous/show/mode", [.int32(1)])])
+        #expect(client.messages(for: 0.3) == [mode])
+    }
+
+    /// B555 (review): adopting a flow cancels the connection of our own, and a datagram still queued on it ends with
+    /// ECANCELED, unsent, while the table marked it sent. Here the connection cannot leave (an `.invalid` name, RFC 6761:
+    /// measured `waiting(NoSuchRecord)`, then ECANCELED at the adoption); the value now goes out again over the flow.
+    /// Before, the flow got nothing.
+    @Test(.offPool) func aSendQueuedOnTheOwnConnectionGoesOutOverTheAdoptedFlow() async throws {
+        let reads = Mutex(0)
+        let feedback = OSCFeedbackServer(
+            fixed: OSCFeedbackTarget(host: "fanous-b555.invalid", port: 9), logger: testLogger, fixtures: { [:] },
+            engine: {
+                reads.withLock { $0 += 1 }
+                return ["/fanous/show/mode": [.int32(0)]]
+            })
+        feedback.start()
+        defer { feedback.stop() }
+        // the first tick read the state, and its send went to the connection of our own in the same block on the queue
+        #expect(await waitUntil { reads.withLock { $0 } > 0 })
+        let got = Mutex<[[UInt8]]>([])
+        let flow = OSCSource(host: "fanous-b555.invalid", port: 9) { bytes in got.withLock { $0.append(bytes) } }
+        #expect(feedback.adopt(flow), "the fixed target's flow")
+        #expect(await waitUntil { !got.withLock(\.isEmpty) }, "the value over the flow")
+        let packet = try #require(got.withLock { $0.first }.flatMap { try? OSCPacket.parse($0) })
+        #expect(Client.flatten(packet) == [OSCMessage("/fanous/show/mode", [.int32(0)])])
+    }
+
+    /// B555 (review): a bundle held for its timetag (a ping from the target's flow) that runs after the listener failed
+    /// and that flow was released put the dead reply back as the way to the target, and cancelled the connection of our
+    /// own: every value went into the dead flow until the target sent again. A released source is no longer taken; the
+    /// change now reaches the target. Before, nothing came.
+    @Test(.offPool) func aLateRequestFromAReleasedFlowDoesNotTakeTheTarget() async throws {
+        let box = StateBox()
+        box.state.withLock { $0 = ["/fanous/show/mode": [.int32(0)]] }
+        let client = try Client()
+        defer { client.close() }
+        let feedback = OSCFeedbackServer(
+            fixed: OSCFeedbackTarget(host: "127.0.0.1", port: client.port), logger: testLogger, fixtures: { [:] },
+            engine: { box.state.withLock { $0 } })
+        feedback.start()
+        defer { feedback.stop() }
+        #expect(client.messages(for: 0.3) == [OSCMessage("/fanous/show/mode", [.int32(0)])])
+
+        let dropped = Mutex<[[UInt8]]>([])
+        let dead = OSCSource(host: "127.0.0.1", port: client.port) { bytes in dropped.withLock { $0.append(bytes) } }
+        #expect(feedback.adopt(dead), "the fixed target's flow")
+        feedback.release(dead)
+        // the held ping runs now; its pong (into the dead reply, as a held bundle's answer goes) marks it handled
+        feedback.handle(.ping, from: dead)
+        let pong = OSCMessage("/fanous/pong").encoded()
+        #expect(await waitUntil { dropped.withLock { $0.contains(pong) } }, "the late ping")
+        box.state.withLock { $0["/fanous/show/mode"] = [.int32(1)] }
+        let mode = OSCMessage("/fanous/show/mode", [.int32(1)])
+        var seen: [OSCMessage] = []
+        while !seen.contains(mode), let packet = client.receive(timeout: Client.wait) { seen += Client.flatten(packet) }
+        #expect(seen.contains(mode), "the change at the target")
+        #expect(!dropped.withLock { Client.carries($0, mode) }, "nothing into the dead flow")
     }
 
     /// B352: a controller that sent from its feedback port before it subscribed from another one. Network.framework

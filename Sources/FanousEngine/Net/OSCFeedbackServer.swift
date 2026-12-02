@@ -7,6 +7,7 @@ import Foundation
 import Logging
 import Network
 import QuartzCore
+import Synchronization
 
 /// Where an OSC packet came from and how to answer on the same flow (UDP datagram back to host:port, or SLIP on TCP).
 /// `host` keeps an IPv6 scope (`fe80::1%en0`), so a connection to it leaves on the right interface.
@@ -14,6 +15,11 @@ struct OSCSource: Sendable {
     var host: String
     var port: UInt16
     var reply: @Sendable ([UInt8]) -> Void
+    /// Set by `OSCFeedbackServer.release` (DMX queue) once the flow behind `reply` is cancelled: a bundle held for its
+    /// timetag that runs after that must not make the dead reply the way to its host again (B555).
+    let released = Released()
+
+    final class Released: Sendable { let flag = Atomic<Bool>(false) }
 }
 
 /// OSC feedback (B36): answers `get` queries and notifies confirmed subscribers of changed values every 50 ms.
@@ -154,6 +160,7 @@ public final class OSCFeedbackServer: @unchecked Sendable {
     /// probe: the change sent through the flow after the listener failed, the release after it). Whatever went over a
     /// released flow is sent again at the next tick, over the connection of our own.
     func release(_ source: OSCSource) {
+        source.released.flag.store(true, ordering: .relaxed)
         let isFixed = fixed.map { $0.port == source.port && Self.sameHost($0.host, source.host) } ?? false
         queue.async { [self] in
             let key = OSCSubscriptions.Key(host: source.host, port: source.port)
@@ -229,10 +236,17 @@ public final class OSCFeedbackServer: @unchecked Sendable {
         }
     }
 
+    /// The source's flow becomes the way to the key, and the connection of our own goes: what was still queued on it
+    /// is cancelled unsent, so the key's values go out again over the flow (B555). A source whose flow was released
+    /// (a held bundle from it running late) is not taken: its reply is dead.
     private func useFlow(_ source: OSCSource, as key: OSCSubscriptions.Key? = nil) {
+        guard !source.released.flag.load(ordering: .relaxed) else { return }
         let key = key ?? OSCSubscriptions.Key(host: source.host, port: source.port)
         flows[key] = source.reply
-        connections.removeValue(forKey: key)?.cancel()
+        if let connection = connections.removeValue(forKey: key) {
+            connection.cancel()
+            table.resend(key)
+        }
     }
 
     private func send(_ bytes: [UInt8], to key: OSCSubscriptions.Key) {
