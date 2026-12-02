@@ -159,7 +159,8 @@ fanousd ingest DIR OUT.mov [--fps N] [--codec prores4444|prores422hq|prores422|h
 
 Exit codes: 0 after SIGTERM or SIGINT, 64 for a wrong argument, 75 when
 another engine of this user already runs ("fanousd is already running
-(pid n): one engine per user"), 1 when the engine cannot start or an export or ingest fails.
+(pid n): one engine per user", on stderr and in the unified log under
+`org.fanous`, not in the running engine's log file), 1 when the engine cannot start or an export or ingest fails.
 
 ## Service and process names
 

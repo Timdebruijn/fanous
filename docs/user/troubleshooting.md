@@ -601,7 +601,10 @@ opens the folder); it rotates once at 10 MB to `fanousd.log.1`, which
 Download does not serve, and the rotation drops the older copy, so copy the
 log before restarting anything in a crash loop. A crash leaves no trace in
 it: look in `~/Library/Logs/DiagnosticReports` for a report of `fanousd`.
-The same lines are in the unified log under the subsystem `org.fanous`:
+The same lines are in the unified log under the subsystem `org.fanous`,
+which also holds the one line of an engine that did not start because
+another one runs ("fanousd is already running (pid n): one engine per
+user"):
 
 ```bash
 log show --predicate 'subsystem == "org.fanous"' --last 1h
