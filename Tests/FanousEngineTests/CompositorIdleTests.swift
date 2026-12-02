@@ -167,6 +167,19 @@ struct CompositorIdleTests {
         #expect(rig.compositor.gpuErrors.load(ordering: .relaxed) == 0)
     }
 
+    /// B275: a display driver whose `nextDrawable()` returns nil still ticks the compositor and counts the miss; before, it
+    /// returned without ticking. A layer with no device hands out nil at once (0.1 ms measured), so the test waits out no
+    /// 1 s timeout; nothing is on screen and no output is bound. The stop joins the driver's thread.
+    @Test func aDisplayDriverWithoutDrawablesStillTicksAndCountsTheMisses() async throws {
+        let rig = try Rig(idleWork: false, offscreen: false)
+        let driver = DrawableLoopDriver(layer: CAMetalLayer(), fps: 60, compositor: rig.compositor)
+        let ticks = { rig.compositor.ticks.load(ordering: .relaxed) }, missed = { rig.compositor.missedDrawables.load(ordering: .relaxed) }
+        let ran = await waitUntil { ticks() >= 2 && missed() >= 2 }
+        let stopped = driver.stop(timeout: 10)
+        #expect(ran, "ticks \(ticks()), missed \(missed())")
+        #expect(stopped, "the driver's thread exited")
+    }
+
     @Test func handOffStillRunsWhileUnwatched() throws {
         let rig = try Rig(idleWork: true, offscreen: false)
         let next = try Rig.stillPlayback(rig.context)
@@ -259,7 +272,7 @@ struct CompositorIdleTests {
         rig.tick(3)
         let (reusedBefore, drawsBefore) = (rig.compositor.reusedCanvases.load(ordering: .relaxed), generator.encodeCount)
         generator.drawnSecond -= 1
-        rig.tick(1)
+        rig.tick(1, from: 3)  // targets move forward: a target behind the last tick's is a stopped driver's, skipped (B276)
         #expect(rig.compositor.reusedCanvases.load(ordering: .relaxed) == reusedBefore && generator.encodeCount == drawsBefore + 1)
     }
 
@@ -320,6 +333,52 @@ struct CompositorIdleTests {
         #expect(stuck.stop(timeout: 2), "the stray exits")
         try coordinator.setCanvases(.init(fps: 60, canvases: [.init(id: 1, width: Self.width, height: Self.height)]))
         #expect(coordinator.drawnSetForgets > before, "the stray joined: the reconfigure forgets")
+    }
+
+    /// B276: a driver whose stop did not join is a stray, and the coordinator starts the next one anyway (here the headless
+    /// driver, in the rebind after a refused canvas change). While the stray is inside a tick, the new driver's ticks return
+    /// at once and are counted; once it has left, the new driver ticks. Before, both threads ran the tick's state (in-flight
+    /// ring, uniform sets, layers) at the same time: the new driver's tick ran while the stray's was blocked in it.
+    @MainActor @Test func aNewDriverDoesNotTickWhileAStrayIsInsideATick() async throws {
+        final class Probe: Sendable {
+            /// `stuck`: the thread held inside its tick (0 = none yet); `overlapped`: another thread's tick reached here meanwhile.
+            let state = Mutex((armed: false, stuck: UInt(0), inside: false, overlapped: false))
+            let hang = DispatchSemaphore(value: 0)
+        }
+        let rig = try Rig(idleWork: false, offscreen: true)  // every tick encodes, so every tick reaches `canvasPublished`
+        let compositor = rig.compositor
+        let probe = Probe()
+        compositor.canvasPublished = { @Sendable _, _ in  // render thread; the first tick after arming hangs inside the tick, as on a GPU wait
+            let me = UInt(bitPattern: pthread_self())
+            let hold = probe.state.withLock { s in
+                if s.inside, s.stuck != me { s.overlapped = true }
+                guard s.armed, s.stuck == 0 else { return false }
+                s.stuck = me
+                s.inside = true
+                return true
+            }
+            guard hold else { return }
+            _ = probe.hang.wait(timeout: .now() + 30)
+            probe.state.withLock { $0.inside = false }
+        }
+        let coordinator = OutputCoordinator(compositor: compositor, context: rig.context, fps: 60, displays: [], logger: testLogger)
+        coordinator.apply(outputs: [], clockMaster: nil)  // the headless driver ticks
+        defer { coordinator.stop() }
+        probe.state.withLock { $0.armed = true }
+        #expect(await waitUntil { probe.state.withLock { $0.inside } }, "the headless driver's tick hangs")
+        let ticksAtStuck = compositor.ticks.load(ordering: .relaxed)
+        #expect(throws: RenderError.self, "its stop does not join: a stray, and the canvas change is refused") {
+            try coordinator.setCanvases(.init(fps: 60, canvases: [.init(id: 1, width: Self.width, height: Self.height)]))
+        }
+        // the rebind after the refusal started a new headless driver: its ticks are turned away while the stray is inside one
+        #expect(
+            await waitUntil { compositor.overlappingTicks.load(ordering: .relaxed) >= 3 || probe.state.withLock { $0.overlapped } },
+            "the new driver tried to tick")
+        #expect(!probe.state.withLock { $0.overlapped }, "a second thread ran the tick while the stray was inside it")
+        #expect(compositor.ticks.load(ordering: .relaxed) == ticksAtStuck, "no tick began while the stray was inside one")
+        probe.hang.signal()
+        #expect(await waitUntil { compositor.ticks.load(ordering: .relaxed) >= ticksAtStuck + 3 }, "the stray left: the new driver ticks")
+        #expect(!probe.state.withLock { $0.overlapped })
     }
 
     /// An output bound to a display that has no `NSScreen` yet (a hot-plug window: the display is listed, its screen not)

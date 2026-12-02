@@ -48,6 +48,7 @@ export interface UniverseSettingsDoc {
   holdOnLoss: 'hold' | 'zero' | 'internal';
   lossTimeout: number; // seconds
   sacnPriorityMode: 'highest' | 'htp';
+  artnetMerge?: 'standby' | 'htp' | 'ltp'; // two Art-Net senders (B502); absent = standby
   pair: string; // the other protocol's universe
 }
 
@@ -115,7 +116,7 @@ export interface UniverseInfo {
   packets: number;
   source: string;
   ageSeconds: number; // -1 = never seen
-  conflict?: boolean; // two Art-Net senders: the first in control, the other standby (B306); always sent by the engine
+  conflict?: boolean; // two Art-Net senders, the first in control and the other standby (B306); false while they merge (B502); always sent
   /** B347: what the engine's caps did on this universe since it started; absent when nothing */
   limits?: UniverseLimits;
 }
@@ -184,6 +185,8 @@ export interface SyncLiveDoc {
   /** Packets dropped on a full send buffer (B123); absent from engines before it. */
   packetsDropped?: number;
   decodeErrors: number;
+  /** Packets with this machine's id that its own sender did not send: another Mac with a copied install-uuid (B179); absent from engines before it. */
+  sameIdPackets?: number;
   masters: Record<string, SyncMasterDoc>;
   conflicts: number[];
 }
@@ -326,6 +329,9 @@ export interface LiveDoc {
     port: number;
     tlsFingerprint: string;
     bonjour: string;
+    /** B183: every listener the engine started (HTTPS, Art-Net, sACN, OSC, CITP; HTTPS alone with --no-network); error:
+     * why it does not listen ("…, trying again"), null while it does. Absent from an older engine. */
+    listeners?: ListenerDoc[];
   };
   /** refused (B210): the last OSC or MIDI command the engine refused, as its OSC message, replaced by a newer one; null
    * once that command is accepted from OSC/MIDI, 60 s after its last logged refusal, or (show.mode) once show mode is on. */
@@ -348,11 +354,16 @@ export interface LiveDoc {
   /** Project versions (B23): when the last automatic version was saved (epoch s, null = none) and a counter bumped on every save or delete. */
   versions?: { lastAutomatic: number | null; serial: number } | null;
   /** Other apps' Syphon servers, numbered in folder 0 (B61). Absent from engines before B61. */
-  syphon?: { servers: SyphonServerDoc[]; /** running servers past the 20 numbers, "App/Server" (B69) */ unnumbered?: string[] };
+  syphon?: { servers: SyphonServerDoc[]; /** running servers without a number, "App/Server": not picked yet (B343) or past the 20 numbers (B69); `syphon.number` takes one */ unnumbered?: string[] };
   /** Cameras, capture cards and displays in folder 0 with the permissions (B73). Absent from engines before B73 step 2. */
   capture?: CaptureLiveDoc;
   /** Multi-server sync (B60); null without rendering, absent from engines before B60. */
   sync?: SyncLiveDoc | null;
+}
+
+export interface ListenerDoc {
+  name: string;
+  error: string | null;
 }
 
 export interface ReadinessItemDoc {

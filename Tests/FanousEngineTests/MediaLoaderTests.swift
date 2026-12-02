@@ -4,6 +4,7 @@
 
 import FanousCore
 import Foundation
+import Logging
 import Metal
 import Synchronization
 import Testing
@@ -44,11 +45,13 @@ import Testing
     }
 
     /// `count` layers on a loader whose files 1/1 … 1/9 are `<n>.png` (never read: `opens` stands in for the opener).
-    static func loader(layers count: Int, opens: Opens?, deadline: Duration = .seconds(60), media: [MediaEntry]? = nil) throws -> (MediaLoader, [RenderLayer]) {
+    static func loader(
+        layers count: Int, opens: Opens?, deadline: Duration = .seconds(60), media: [MediaEntry]? = nil, logger: Logger = testLogger
+    ) throws -> (MediaLoader, [RenderLayer]) {
         let layers = (0..<count).map { RenderLayer(index: $0) }
         let device = try #require(MTLCreateSystemDefaultDevice())
         let entries = media ?? (1...9).map { MediaEntry(folder: 1, file: $0, path: "/nonexistent/\($0).png") }
-        let loader = MediaLoader(layers: layers, media: entries, device: device, ringCapacity: 4, logger: testLogger)
+        let loader = MediaLoader(layers: layers, media: entries, device: device, ringCapacity: 4, logger: logger)
         if let opens { loader.openFile = { url, _ in try opens.open(url) } }
         loader.openDeadline = deadline
         return (loader, layers)
@@ -348,11 +351,14 @@ import Testing
         #expect(await waitUntil { layers[1].mediaStatus.withLock { $0.error } == "no file 2 in folder 1" })
     }
 
-    /// A given-up open that answers while it is still the layer's last selection plays (a disk that spun up late).
+    /// A given-up open that answers while it is still the layer's last selection plays (a disk that spun up late); its
+    /// line ends "not answering" at warning (B42).
     @Test func aGivenUpOpenStillPlaysWhenItAnswers() async throws {
         let opens = Opens()
         opens.held.withLock { $0 = ["1.png"] }
-        let (loader, layers) = try Self.loader(layers: 1, opens: opens, deadline: .milliseconds(50))
+        let lines = HTTPSServerLogTests.Lines()
+        let logger = Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) }
+        let (loader, layers) = try Self.loader(layers: 1, opens: opens, deadline: .milliseconds(50), logger: logger)
         loader.start()
         defer { loader.stop() }
         defer { opens.held.withLock { $0 = [] } }
@@ -361,6 +367,350 @@ import Testing
         opens.held.withLock { $0 = [] }
         #expect(await waitUntil { Self.take(layers[0]) == MediaKey(folder: 1, file: 1) })
         #expect(layers[0].mediaStatus.withLock { $0.kind == "still" && $0.error == nil })
+        #expect(lines.levels.withLock { $0["media open answered after it was given up; the file plays"] } == .warning)
+    }
+
+    /// B514: the layer plays 3; 1 is selected and given up ("is not answering", its open still stuck), then 3 is selected
+    /// again. 3 goes on playing: not opened again (a movie restarted from its first frame), nor "is waiting" when every
+    /// open thread is taken; 1's late answer, opened or failed, is dropped. Before, `loaded` was 1, so 3 counted as a new
+    /// selection, and 1's answer, still the newest, set `loaded` to `.max`, which would have opened 3 again too.
+    @Test(arguments: [(false, false), (true, false), (false, true)])
+    func reSelectingThePlayingFileWhileANewerOneHasNotComeKeepsItPlaying(threadsTaken: Bool, failsLate: Bool) async throws {
+        let opens = Opens()
+        let lines = HTTPSServerLogTests.Lines()
+        let logger = Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) }
+        let (loader, layers) = try Self.loader(layers: 1, opens: opens, deadline: .milliseconds(50), logger: logger)
+        if threadsTaken { loader.maxOpenThreads = 1 }
+        loader.start()
+        defer { loader.stop() }
+        defer { opens.held.withLock { $0 = [] } }
+        Self.select(layers[0], 3, loader)
+        #expect(await waitUntil { Self.take(layers[0]) == MediaKey(folder: 1, file: 3) })
+        opens.held.withLock { $0 = ["1.png"] }
+        if failsLate { opens.failing.withLock { $0 = ["1.png"] } }
+        Self.select(layers[0], 1, loader)
+        #expect(await waitUntil { layers[0].mediaStatus.withLock { $0.error } == "1/1 1.png is not answering: the volume is slow or gone" })
+        Self.select(layers[0], 3, loader)
+        #expect(await waitUntil { layers[0].mediaStatus.withLock { $0.file == 3 && $0.error == nil } }, "the text of 1, or 3 is waiting")
+        opens.held.withLock { $0 = [] }
+        let dropped = "media open answered after a newer selection, dropped"
+        #expect(await waitUntil { lines.levels.withLock { $0[dropped] } != nil }, "1's answer was not taken")
+        #expect(lines.levels.withLock { $0[dropped] } == .warning, "it ends a logged \"not answering\"")
+        #expect(opens.started.withLock { $0 } == ["3.png", "1.png"], "3 was opened again")
+        #expect(Self.take(layers[0]) == nil, "3 was handed over again, or 1 replaced it")
+        #expect(layers[0].mediaStatus.withLock { $0.file == 3 && $0.error == nil })
+    }
+
+    /// Drives a loader that was not started: `pass()` once all `count` open threads have handed their answer back.
+    static func passAfterAnswers(_ loader: MediaLoader, _ count: Int = 1) async {
+        #expect(await waitUntil { loader.answersQueued == count }, "the open did not answer")
+        loader.pass()
+    }
+
+    /// Review of B514: B's answer is taken while the layer wants C (waiting for the one open thread), and before the
+    /// layers' loop reads the selection again it is B once more (the seam stands in for a console that moves on while
+    /// the loader works). B is opened again: the layer wants it and nothing is in flight. The other direction, back to
+    /// the clip it plays (3), keeps 3 playing. A first version left `loaded` at B: the layer showed 3 while B was wanted,
+    /// silently.
+    @Test(arguments: [1, 3])
+    func aSelectionThatChangesWhileAnAnswerIsTakenIsServed(backTo: Int) async throws {
+        let opens = Opens()
+        let (loader, layers) = try Self.loader(layers: 1, opens: opens, deadline: .zero)
+        loader.maxOpenThreads = 1
+        defer { opens.held.withLock { $0 = [] } }
+        Self.select(layers[0], 3, loader)
+        loader.pass()
+        await Self.passAfterAnswers(loader)
+        #expect(Self.take(layers[0]) == MediaKey(folder: 1, file: 3))
+        opens.held.withLock { $0 = ["1.png"] }
+        Self.select(layers[0], 1, loader)
+        loader.pass()  // 1 starts
+        #expect(await waitUntil { opens.started.withLock { $0 } == ["3.png", "1.png"] })
+        Self.select(layers[0], 2, loader)
+        loader.pass()  // 1 is given up (deadline zero); 2 waits for the one thread
+        #expect(layers[0].mediaStatus.withLock { $0.error } == "1/2 2.png is waiting: earlier files are not answering")
+        opens.held.withLock { $0 = [] }
+        loader.afterAnswers = { Self.select(layers[0], backTo, loader) }
+        await Self.passAfterAnswers(loader)
+        loader.afterAnswers = nil
+        if backTo == 1 {
+            #expect(await waitUntil { opens.started.withLock { $0 } == ["3.png", "1.png", "1.png"] }, "1 was not opened again")
+            await Self.passAfterAnswers(loader)
+            #expect(Self.take(layers[0]) == MediaKey(folder: 1, file: 1))
+        } else {
+            #expect(loader.openThreads == 0, "3 was opened again")
+            #expect(Self.take(layers[0]) == nil, "3 was handed over again")
+            #expect(layers[0].mediaStatus.withLock { $0.file == 3 && $0.error == nil })
+        }
+    }
+
+    /// Review of B514: the clip the layer plays is selected again while the newer file is still in flight (not given up):
+    /// the layer stops waiting for it, so its open slot is free for another layer at once, no "not answering" is logged,
+    /// and its late answer is dropped at info.
+    @Test func reSelectingThePlayingFileWhileTheNewerOneIsInFlightFreesItsSlot() async throws {
+        let opens = Opens()
+        let lines = HTTPSServerLogTests.Lines()
+        let logger = Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) }
+        let (loader, layers) = try Self.loader(layers: 2, opens: opens, logger: logger)
+        loader.maxOpens = 1
+        defer { opens.held.withLock { $0 = [] } }
+        Self.select(layers[0], 3, loader)
+        loader.pass()
+        await Self.passAfterAnswers(loader)
+        #expect(Self.take(layers[0]) == MediaKey(folder: 1, file: 3))
+        opens.held.withLock { $0 = ["1.png", "4.png"] }
+        Self.select(layers[0], 1, loader)
+        loader.pass()  // 1 starts and takes the one slot
+        Self.select(layers[0], 3, loader)
+        loader.pass()
+        Self.select(layers[1], 4, loader)
+        loader.pass()
+        #expect(loader.openThreads == 2, "layer 2 waited for the slot of an open layer 1 left")
+        #expect(await waitUntil { opens.started.withLock { $0.sorted() } == ["1.png", "3.png", "4.png"] })  // 1 and 4 start in any order
+        opens.held.withLock { _ = $0.remove("1.png") }
+        await Self.passAfterAnswers(loader)
+        #expect(Self.take(layers[0]) == nil, "3 was handed over again, or 1 replaced it")
+        #expect(layers[0].mediaStatus.withLock { $0.file == 3 && $0.error == nil })
+        #expect(lines.levels.withLock { $0["media open answered after a newer selection, dropped"] } == .info)
+        #expect(lines.all.withLock { $0 }.allSatisfy { !$0.hasPrefix("media open not answering") })
+    }
+
+    /// `file` on `layer`, 0 = a clear.
+    static func want(_ layer: RenderLayer, _ file: Int) {
+        layer.wanted.store(file == 0 ? 0 : MediaKey(folder: 1, file: file).packed, ordering: .relaxed)
+    }
+
+    /// Second review of B514: a selection rolled back and forth between the clip the layer plays (or a clear) and a file
+    /// on a slow volume whose open is still running starts one thread on that file, not one at every return; when it
+    /// answers it is handed over if the layer wants it then and dropped if not. Before, each return emptied `opening`
+    /// and the next selection of 1 started a fresh thread: one layer took all 8 in a few rolls.
+    @Test(arguments: [(3, true), (3, false), (0, true), (0, false)])
+    func rollingBetweenThePlayingClipAndASlowFileStartsOneOpen(back: Int, endsOnSlow: Bool) async throws {
+        let opens = Opens()
+        let (loader, layers) = try Self.loader(layers: 1, opens: opens)
+        defer { opens.held.withLock { $0 = [] } }
+        Self.want(layers[0], 3)
+        loader.pass()
+        await Self.passAfterAnswers(loader)
+        #expect(Self.take(layers[0]) == MediaKey(folder: 1, file: 3))
+        opens.held.withLock { $0 = ["1.png"] }
+        for roll in 0..<3 {
+            Self.want(layers[0], 1)
+            loader.pass()
+            #expect(loader.openThreads == 1, "roll \(roll): a second thread on 1")
+            Self.want(layers[0], back)
+            loader.pass()
+            #expect(loader.openThreads == 1, "roll \(roll)")
+            _ = Self.take(layers[0])  // a clear is handed over each time
+        }
+        if endsOnSlow {
+            Self.want(layers[0], 1)
+            loader.pass()
+            #expect(loader.openThreads == 1)
+        }
+        opens.held.withLock { $0 = [] }
+        await Self.passAfterAnswers(loader)
+        #expect(Self.take(layers[0]) == (endsOnSlow ? MediaKey(folder: 1, file: 1) : nil))
+        #expect(opens.started.withLock { $0 } == ["3.png", "1.png"])
+    }
+
+    /// Second review of B514: the open is taken back also when every other open thread is taken (here the second of two
+    /// is held by layer 2's file): the layer does not wait for a thread it already has.
+    @Test func aSlowFileIsTakenBackWithEveryOtherThreadTaken() async throws {
+        let opens = Opens()
+        let (loader, layers) = try Self.loader(layers: 2, opens: opens)
+        loader.maxOpenThreads = 2
+        defer { opens.held.withLock { $0 = [] } }
+        Self.want(layers[0], 3)
+        loader.pass()
+        await Self.passAfterAnswers(loader)
+        #expect(Self.take(layers[0]) == MediaKey(folder: 1, file: 3))
+        opens.held.withLock { $0 = ["1.png", "9.png"] }
+        Self.want(layers[1], 9)
+        Self.want(layers[0], 1)
+        loader.pass()
+        #expect(loader.openThreads == 2)
+        Self.want(layers[0], 3)
+        loader.pass()
+        Self.want(layers[0], 1)
+        loader.pass()
+        #expect(loader.openThreads == 2)
+        opens.held.withLock { _ = $0.remove("1.png") }
+        await Self.passAfterAnswers(loader)
+        #expect(Self.take(layers[0]) == MediaKey(folder: 1, file: 1), "1's own open was not taken back")
+    }
+
+    /// Second review of B514: a given-up open (its thread still stuck) is taken back when its file is selected again after
+    /// the clip the layer plays while no fresh open can start (here the one open thread is that open's): the layer says
+    /// again that it is not answering instead of "is waiting", and the file plays when it answers.
+    @Test func aGivenUpOpenIsTakenBackWhenNoFreshOpenCanStart() async throws {
+        let opens = Opens()
+        let lines = HTTPSServerLogTests.Lines()
+        let logger = Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) }
+        let (loader, layers) = try Self.loader(layers: 1, opens: opens, deadline: .zero, logger: logger)
+        loader.maxOpenThreads = 1
+        defer { opens.held.withLock { $0 = [] } }
+        Self.want(layers[0], 3)
+        loader.pass()
+        await Self.passAfterAnswers(loader)
+        #expect(Self.take(layers[0]) == MediaKey(folder: 1, file: 3))
+        opens.held.withLock { $0 = ["1.png"] }
+        let given = "1/1 1.png is not answering: the volume is slow or gone"
+        Self.want(layers[0], 1)
+        loader.pass()  // 1 starts
+        loader.pass()  // and is given up (deadline zero)
+        #expect(layers[0].mediaStatus.withLock { $0.error } == given)
+        Self.want(layers[0], 3)
+        loader.pass()
+        #expect(layers[0].mediaStatus.withLock { $0.error } == nil)
+        Self.want(layers[0], 1)
+        loader.pass()
+        #expect(loader.openThreads == 1, "a second thread on 1")
+        #expect(layers[0].mediaStatus.withLock { $0.file == 3 && $0.error == given })
+        opens.held.withLock { $0 = [] }
+        await Self.passAfterAnswers(loader)
+        #expect(Self.take(layers[0]) == MediaKey(folder: 1, file: 1))
+        #expect(lines.levels.withLock { $0["media open answered after it was given up; the file plays"] } == .warning)
+    }
+
+    /// Third review of B514: a given-up open is not taken back while a fresh open can start: once its volume is back
+    /// (here the stand-in lets both opens of 1 go at once), selecting the file again after the clip the layer plays opens
+    /// it afresh and plays it; the stuck open's late answer is dropped. A version that always took a given-up open back
+    /// kept the layer on "not answering" until the old thread returned, perhaps never.
+    @Test func aGivenUpFileIsOpenedAfreshWhenAFreshOpenCanStart() async throws {
+        let opens = Opens()
+        let (loader, layers) = try Self.loader(layers: 1, opens: opens, deadline: .zero)
+        defer { opens.held.withLock { $0 = [] } }
+        Self.want(layers[0], 3)
+        loader.pass()
+        await Self.passAfterAnswers(loader)
+        #expect(Self.take(layers[0]) == MediaKey(folder: 1, file: 3))
+        opens.held.withLock { $0 = ["1.png"] }
+        Self.want(layers[0], 1)
+        loader.pass()  // 1 starts
+        loader.pass()  // and is given up (deadline zero)
+        Self.want(layers[0], 3)
+        loader.pass()
+        Self.want(layers[0], 1)
+        loader.pass()
+        #expect(loader.openThreads == 2, "the stuck open was taken back")
+        #expect(layers[0].mediaStatus.withLock { $0.file == 3 && $0.error == nil })
+        #expect(await waitUntil { opens.started.withLock { $0 } == ["3.png", "1.png", "1.png"] })
+        opens.held.withLock { $0 = [] }
+        await Self.passAfterAnswers(loader, 2)
+        #expect(Self.take(layers[0]) == MediaKey(folder: 1, file: 1))
+        #expect(loader.openThreads == 0)
+    }
+
+    /// Second review of B514: a root switch while the layer plays a scene entry and a library number has not come keeps
+    /// the scene entry when it is selected again (in the same pass): scene files do not depend on the library root.
+    /// Before, the switch set `loaded` to `.max` and the scene entry was opened again (a restart).
+    @Test func aRootSwitchKeepsAPlayingSceneEntrySelectedAgain() async throws {
+        let opens = Opens()
+        let (loader, layers) = try Self.loader(layers: 1, opens: opens, deadline: .zero, media: [MediaEntry(folder: 5, file: 1, path: "/nonexistent/scene.png")])
+        loader.resolver = { key in key.folder == 1 ? URL(fileURLWithPath: "/nonexistent/\(key.file).png") : nil }
+        defer { opens.held.withLock { $0 = [] } }
+        let scene = MediaKey(folder: 5, file: 1)
+        layers[0].wanted.store(scene.packed, ordering: .relaxed)
+        loader.pass()
+        await Self.passAfterAnswers(loader)
+        #expect(Self.take(layers[0]) == scene)
+        opens.held.withLock { $0 = ["1.png"] }
+        Self.want(layers[0], 1)
+        loader.pass()  // 1 starts
+        loader.pass()  // and is given up
+        layers[0].wanted.store(scene.packed, ordering: .relaxed)
+        loader.changed(.library)
+        loader.pass()
+        #expect(loader.openThreads == 1, "the scene entry was opened again")
+        #expect(Self.take(layers[0]) == nil)
+        #expect(layers[0].mediaStatus.withLock { $0.file == 1 && $0.folder == 5 && $0.error == nil })
+    }
+
+    /// Second review of B514: the root switch's marker on a shown library clip (`.max`, which unpacks to 255/255) is no
+    /// capture: a permission change does not open a scene entry numbered 255/255 on that layer.
+    @Test func theRootSwitchMarkerIsNoCameraOnAPermissionChange() async throws {
+        let opens = Opens()
+        let (loader, layers) = try Self.loader(layers: 1, opens: opens, media: [MediaEntry(folder: 255, file: 255, capture: "cam")])
+        loader.resolver = { key in key.folder == 1 ? URL(fileURLWithPath: "/nonexistent/\(key.file).png") : nil }
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let cameras = Atomic<Int>(0)
+        loader.captureFactory = { _ in
+            cameras.wrappingAdd(1, ordering: .relaxed)
+            return ScreenInputTests.input(device)
+        }
+        defer { opens.held.withLock { $0 = [] } }
+        Self.want(layers[0], 3)
+        loader.pass()
+        await Self.passAfterAnswers(loader)
+        #expect(Self.take(layers[0]) == MediaKey(folder: 1, file: 3))
+        opens.held.withLock { $0 = ["3.png"] }
+        loader.changed(.library)
+        loader.pass()  // 3 opens again from the new root, held: the layer carries the marker
+        loader.changed(.capturePermission)
+        loader.pass()
+        #expect(cameras.load(ordering: .relaxed) == 0, "the marker was opened as camera 255/255")
+        #expect(Self.take(layers[0]) == nil)
+    }
+
+    /// Review of B514: after a library root switch the clip a layer plays is of the old root. Selecting it again, after a
+    /// newer selection that is a library number given up (`.library` set `loaded` to `.max`, its reopen was given up too)
+    /// or a scene entry the switch leaves alone, opens it from the new root; the first version kept the old one.
+    @Test(arguments: [false, true])
+    func aRootSwitchOpensThePlayingClipAgainWhenItIsSelectedAgain(sceneEntry: Bool) async throws {
+        let opens = Opens()
+        let (loader, layers) = try Self.loader(layers: 1, opens: opens, deadline: .zero, media: [MediaEntry(folder: 5, file: 1, path: "/nonexistent/scene.png")])
+        loader.resolver = { key in key.folder == 1 ? URL(fileURLWithPath: "/nonexistent/\(key.file).png") : nil }
+        defer { opens.held.withLock { $0 = [] } }
+        Self.select(layers[0], 3, loader)
+        loader.pass()
+        await Self.passAfterAnswers(loader)
+        #expect(Self.take(layers[0]) == MediaKey(folder: 1, file: 3))
+        opens.held.withLock { $0 = ["1.png", "3.png", "scene.png"] }
+        if sceneEntry {
+            layers[0].wanted.store(MediaKey(folder: 5, file: 1).packed, ordering: .relaxed)
+            loader.pass()  // the scene file starts
+            loader.changed(.library)
+            loader.pass()  // it is given up; the switch leaves a scene entry alone
+        } else {
+            loader.changed(.library)
+            loader.pass()  // 3 opens again from the new root
+            Self.select(layers[0], 1, loader)
+            loader.pass()  // that reopen is given up, 1 starts
+            loader.pass()  // 1 is given up
+        }
+        let before = loader.openThreads
+        Self.select(layers[0], 3, loader)
+        loader.pass()
+        #expect(loader.openThreads == before + 1, "the old root's clip was kept")
+        // the threads start in any order: counted, not ordered
+        #expect(await waitUntil { opens.started.withLock { $0.filter { $0 == "3.png" }.count } == (sceneEntry ? 2 : 3) }, "\(opens.started.withLock { $0 })")
+    }
+
+    /// PR #607 review: "media open answered after a newer selection, dropped" ends "media open not answering" at warning
+    /// only where that was logged. A clear while the open is in flight (a console's file channel passing through 0 in a
+    /// fade) logs nothing first: its line is info, which show mode does not write.
+    @Test(arguments: [true, false])
+    func aDroppedAnswerIsAWarningOnlyAfterNotAnswering(givenUp: Bool) async throws {
+        let opens = Opens()
+        opens.held.withLock { $0 = ["1.png"] }
+        let lines = HTTPSServerLogTests.Lines()
+        let logger = Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) }
+        let (loader, layers) = try Self.loader(layers: 1, opens: opens, deadline: givenUp ? .milliseconds(50) : .seconds(60), logger: logger)
+        loader.start()
+        defer { loader.stop() }
+        defer { opens.held.withLock { $0 = [] } }
+        Self.select(layers[0], 1, loader)
+        #expect(await waitUntil { opens.started.withLock { $0 } == ["1.png"] })
+        if givenUp { #expect(await waitUntil { layers[0].mediaStatus.withLock { $0.error } != nil }) }
+        layers[0].wanted.store(0, ordering: .relaxed)
+        loader.wake.signal()
+        #expect(await waitUntil { Self.take(layers[0]) == MediaKey(packed: 0) })
+        opens.held.withLock { $0 = [] }
+        let dropped = "media open answered after a newer selection, dropped"
+        #expect(await waitUntil { lines.levels.withLock { $0[dropped] } != nil })
+        #expect(lines.levels.withLock { $0[dropped] } == (givenUp ? .warning : .info))
+        #expect(lines.levels.withLock { $0["media open not answering: the layer keeps its picture; the file plays if it answers before another is selected"] } == (givenUp ? .warning : nil))
     }
 
     /// The last selection wins also when the newer one has not started: an open that answers after the layer moved on
@@ -923,6 +1273,125 @@ import Testing
         })
         #expect(got == (1...6).map { MediaKey(folder: 1, file: $0) })
         #expect(opens.most.load(ordering: .relaxed) == bound)
+    }
+
+    /// B365: an operator steps through 8 clips on a share (or a cloud folder) that went away: its opens stay stuck, but at
+    /// most 4 open threads are on that root, so a file on the boot disk still opens. Before, the 8 threads were global:
+    /// the local file waited ("is waiting") with the other layers' files.
+    @Test(arguments: ["/Volumes/Gone Share/show", "/Users/op/Library/CloudStorage/OneDrive-Personal/show", "/net/nas/show"])
+    func filesOnARootThatDoesNotAnswerLeaveOpensForOthers(root: String) async throws {
+        let opens = Opens()
+        opens.held.withLock { $0 = Set((1...8).map { "\($0).png" }) }
+        let media = (1...8).map { MediaEntry(folder: 1, file: $0, path: "\(root)/\($0).png") } + [MediaEntry(folder: 1, file: 9, path: "/nonexistent/9.png")]
+        let (loader, layers) = try Self.loader(layers: 9, opens: opens, deadline: .milliseconds(50), media: media)
+        loader.start()
+        defer { loader.stop() }
+        defer { opens.held.withLock { $0 = [] } }
+        for layer in layers.prefix(8) { Self.select(layer, layer.index + 1, loader) }
+        // four open on the root and are given up, four wait for the root's threads
+        #expect(await waitUntil { layers.prefix(8).filter { layer in layer.mediaStatus.withLock { $0.error?.contains("is waiting") == true } }.count == 4 })
+        #expect(opens.started.withLock { $0.count } == 4, "more than 4 threads on one root")
+        Self.select(layers[8], 9, loader)
+        #expect(await waitUntil { Self.take(layers[8]) == MediaKey(folder: 1, file: 9) }, "the local file waited for the root")
+        opens.held.withLock { $0 = [] }
+        var got: [MediaKey?] = Array(repeating: nil, count: 8)
+        #expect(await waitUntil {
+            for layer in layers.prefix(8) where got[layer.index] == nil { got[layer.index] = Self.take(layer) }
+            return !got.contains(nil)
+        })
+        #expect(got == (1...8).map { MediaKey(folder: 1, file: $0) })
+    }
+
+    /// B365 with B514: four opens stuck on one named root (given up); layer 1 goes back to the clip it plays and selects
+    /// its stuck file again. No fresh open can start on that root (it holds its 4), so the stuck open is taken back: no
+    /// fifth thread there, "not answering" again rather than "is waiting", and a file on the boot disk still opens. When
+    /// the root answers, the taken-back open plays.
+    @Test func aGivenUpOpenOnARootAtItsCapIsTakenBack() async throws {
+        let opens = Opens()
+        let media = (1...4).map { MediaEntry(folder: 1, file: $0, path: "/Volumes/Gone/\($0).png") }
+            + [MediaEntry(folder: 1, file: 8, path: "/nonexistent/8.png"), MediaEntry(folder: 1, file: 9, path: "/nonexistent/9.png")]
+        let (loader, layers) = try Self.loader(layers: 5, opens: opens, deadline: .zero, media: media)
+        defer { opens.held.withLock { $0 = [] } }
+        Self.want(layers[0], 9)
+        loader.pass()
+        await Self.passAfterAnswers(loader)
+        #expect(Self.take(layers[0]) == MediaKey(folder: 1, file: 9))
+        opens.held.withLock { $0 = Set((1...4).map { "\($0).png" }) }
+        for layer in layers.prefix(4) { Self.want(layer, layer.index + 1) }
+        loader.pass()  // four start on the root
+        loader.pass()  // and are given up
+        #expect(loader.openThreads == 4)
+        Self.want(layers[0], 9)
+        loader.pass()
+        Self.want(layers[0], 1)
+        loader.pass()
+        #expect(loader.openThreads == 4, "a fifth thread on the root")
+        #expect(layers[0].mediaStatus.withLock { $0.file == 9 && $0.error == "1/1 1.png is not answering: the volume is slow or gone" })
+        Self.want(layers[4], 8)
+        loader.pass()
+        await Self.passAfterAnswers(loader)
+        #expect(Self.take(layers[4]) == MediaKey(folder: 1, file: 8), "the boot disk waited for the root")
+        opens.held.withLock { $0 = [] }
+        await Self.passAfterAnswers(loader, 4)
+        #expect(Self.take(layers[0]) == MediaKey(folder: 1, file: 1))
+    }
+
+    /// Review of B514 (the residual): a given-up open taken back because no fresh open could start gives way to a fresh
+    /// one as soon as a thread frees, also while the old thread stays stuck: before, the layer kept waiting for an open
+    /// that might never return. On main the selection waited for that free thread the same way.
+    @Test func aTakenBackOpenGivesWayToAFreshOneWhenAThreadFrees() async throws {
+        let opens = Opens()
+        let (loader, layers) = try Self.loader(layers: 2, opens: opens, deadline: .zero)
+        loader.maxOpenThreads = 2
+        defer { opens.held.withLock { $0 = [] } }
+        Self.want(layers[0], 3)
+        loader.pass()
+        await Self.passAfterAnswers(loader)
+        #expect(Self.take(layers[0]) == MediaKey(folder: 1, file: 3))
+        opens.held.withLock { $0 = ["1.png", "9.png"] }
+        Self.want(layers[1], 9)
+        Self.want(layers[0], 1)
+        loader.pass()  // 9 and 1 start: both threads taken
+        loader.pass()  // both are given up
+        Self.want(layers[0], 3)
+        loader.pass()
+        Self.want(layers[0], 1)
+        loader.pass()  // no thread free: 1's stuck open is taken back
+        #expect(loader.openThreads == 2)
+        #expect(layers[0].mediaStatus.withLock { $0.error } == "1/1 1.png is not answering: the volume is slow or gone")
+        opens.held.withLock { _ = $0.remove("9.png") }
+        await Self.passAfterAnswers(loader)  // 9 answers: a thread frees, and 1 opens afresh in the same pass
+        #expect(loader.openThreads == 2, "no fresh open of 1 started")
+        #expect(await waitUntil { opens.started.withLock { $0.filter { $0 == "1.png" }.count } == 2 })
+        opens.held.withLock { $0 = [] }
+        await Self.passAfterAnswers(loader, 2)
+        #expect(Self.take(layers[0]) == MediaKey(folder: 1, file: 1))
+    }
+
+    /// Review of B365: the boot disk has no cap of its own; files there are held by the total alone, as before (a
+    /// first version capped it at 4 too, so 4 stuck cloud placeholders there locked out the local library).
+    @Test func theBootDiskIsHeldOnlyByTheTotal() async throws {
+        let opens = Opens()
+        opens.held.withLock { $0 = Set((1...9).map { "\($0).png" }) }
+        let (loader, layers) = try Self.loader(layers: 9, opens: opens, deadline: .milliseconds(50))
+        loader.start()
+        defer { loader.stop() }
+        defer { opens.held.withLock { $0 = [] } }
+        for layer in layers { Self.select(layer, layer.index + 1, loader) }
+        #expect(await waitUntil { opens.started.withLock { $0.count } == 8 }, "the boot disk was capped below the total")
+        #expect(await waitUntil { layers.contains { layer in layer.mediaStatus.withLock { $0.error?.contains("is waiting") == true } } })
+        #expect(opens.started.withLock { $0.count } == 8)
+    }
+
+    /// B365: the named root of a file, by its path alone; nil for the boot disk.
+    @Test(arguments: [
+        ("/Volumes/Show Share/clips/a.mov", "/volumes/show share"), ("/Volumes/Show Share", "/volumes/show share"), ("/volumes/SHOW share/a.mov", "/volumes/show share"),
+        ("/Users/op/Library/CloudStorage/OneDrive-Personal/show/a.mov", "/users/op/library/cloudstorage/onedrive-personal"),
+        ("/net/nas/show/a.mov", "/net/nas"), ("/Volumes/A/../B/a.mov", "/volumes/a"),
+        ("/Users/op/Movies/a.mov", nil), ("/Users/op/Library/CloudStorage", nil), ("/private/tmp/lib/a.mov", nil), ("/Volumes", nil), ("/network/a.mov", nil),
+    ] as [(String, String?)])
+    func aFilesRootIsItsPathUnderANamedRoot(path: String, volume: String?) {
+        #expect(MediaLoader.volume(of: URL(fileURLWithPath: path)) == volume)
     }
 
     /// B2: the loader answers a layer's scratch request with a scratch set in `pendingScratch`, and the compositor's next

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IngestJobDoc } from './docs';
 import {
   activeSources,
+  uploadFiles,
   audioLabel,
   basename,
   displayPath,
@@ -115,6 +116,7 @@ describe('codecLabel', () => {
     expect(codecLabel('Hap5')).toBe('HAP Alpha');
     expect(codecLabel('HapY')).toBe('HAP Q');
     expect(codecLabel('HapM')).toBe('HAP Q Alpha');
+    expect(codecLabel('Hap7')).toBe('HAP R');
     expect(codecLabel('avc1')).toBe('H.264');
     expect(codecLabel('hvc1')).toBe('HEVC');
     expect(codecLabel('hev1')).toBe('HEVC');
@@ -232,5 +234,24 @@ describe('send', () => {
       throw new TypeError('Failed to fetch');
     });
     expect(await send('/x', {})).toBe('Failed to fetch');
+  });
+});
+
+describe('uploadFiles', () => {
+  it('sends the files one at a time and reports each', async () => {
+    const sent: string[] = [];
+    const states: string[] = [];
+    await uploadFiles([{ name: 'a.mov' }, { name: 'b.mov' }], async (f) => (sent.push(f.name), f.name === 'b.mov' ? '409 folder 1 is full' : null), () => false, (i, u) => states.push(`${i} ${u.status}${u.error ? ` ${u.error}` : ''}`));
+    expect(sent).toEqual(['a.mov', 'b.mov']);
+    expect(states).toEqual(['0 uploading', '0 queued', '1 uploading', '1 failed 409 folder 1 is full']);
+  });
+
+  it('fails the files still waiting once the show is locked, without sending them (B171)', async () => {
+    let locked = false;
+    const sent: string[] = [];
+    const states: string[] = [];
+    await uploadFiles([{ name: 'a.mov' }, { name: 'b.mov' }, { name: 'c.mov' }], async (f) => (sent.push(f.name), (locked = true), null), () => locked, (i, u) => states.push(`${i} ${u.status}${u.error ? ` ${u.error}` : ''}`));
+    expect(sent).toEqual(['a.mov']);
+    expect(states).toEqual(['0 uploading', '0 queued', '1 failed the show is locked; unlock it first (programmer)', '2 failed the show is locked; unlock it first (programmer)']);
   });
 });

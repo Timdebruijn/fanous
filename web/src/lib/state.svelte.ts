@@ -2,10 +2,11 @@
 // Copyright (c) 2026 Tim de Bruijn
 // Additional terms under GPLv3 §7 apply: see LICENSE-ADDITIONAL-TERMS.md
 import { FanousClient, type ConnectionState, type Doc, type PreviewInfo, type StreamDescription } from './client';
-import { errorHint, TOAST_MS, type UIMessage } from './errors';
+import { errorHint, isQuietRefusal, TOAST_MS, type UIMessage } from './errors';
 import { playSteps } from './layers';
 import { send } from './media';
 import { applyPatch } from './patch';
+import { lostRole, roleRank, roleToAsk, storedRole } from './role';
 import { lockTitle } from './show';
 import { emptyLive, emptyProject, restoreKeys, type LiveDoc, type ProjectDoc } from './docs';
 import type { CommandArgs, CommandName, JSONValue, Role } from './protocol';
@@ -15,6 +16,8 @@ export const app = $state({
   connection: 'connecting' as ConnectionState,
   detail: '' as string,
   role: 'monitor' as Role,
+  /** the role this device logged in as and the engine no longer grants (it restarted, or the session ran out): a banner asks to log in again (B184) */
+  lostRole: null as Role | null,
   rev: 0,
   project: structuredClone(emptyProject) as ProjectDoc,
   live: structuredClone(emptyLive) as LiveDoc,
@@ -49,7 +52,6 @@ export function dismissToast(): void {
   shell.toast = null;
 }
 
-const roleRank: Record<Role, number> = { monitor: 0, operator: 1, programmer: 2 };
 export function can(role: Role): boolean {
   return roleRank[app.role] >= roleRank[role];
 }
@@ -76,6 +78,14 @@ export const prefs = {
     }
   },
 };
+
+const roleKey = 'fanous.role';
+
+/** Login and Log out: the role this device asks for from now on ("" after Log out: the highest it may have). */
+export function rememberRole(role: Role | ''): void {
+  prefs.set(roleKey, role);
+  app.lostRole = null;
+}
 
 function clientId(): string {
   const existing = prefs.get('fanous.clientId');
@@ -116,12 +126,18 @@ export const client = new FanousClient(
   {
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
     clientId: clientId(),
-    role: 'programmer',
+    // read at every hello (B184)
+    get role() {
+      return roleToAsk(token, prefs.get(roleKey));
+    },
     token,
   },
   {
     onDocs(welcome) {
-      if (welcome.role) app.role = welcome.role;
+      if (welcome.role) {
+        app.role = welcome.role;
+        app.lostRole = token ? null : lostRole(welcome.role, storedRole(prefs.get(roleKey)));
+      }
       app.rev = welcome.rev;
       if (welcome.caps) app.caps = welcome.caps;
       app.project = { ...structuredClone(emptyProject), ...(welcome.project as unknown as ProjectDoc) };
@@ -149,7 +165,7 @@ export const client = new FanousClient(
   },
 );
 
-/** Runs a command and records a refusal for the UI. */
+/** Runs a command and records a refusal for the UI, unless it is a quiet one (`isQuietRefusal`). */
 export async function cmd<N extends CommandName>(name: N, args?: CommandArgs[N]): Promise<JSONValue | undefined> {
   try {
     const result = await client.cmd(name, args);
@@ -157,6 +173,7 @@ export async function cmd<N extends CommandName>(name: N, args?: CommandArgs[N])
     return result;
   } catch (error) {
     const refusal = error as { code: string; message: string };
+    if (isQuietRefusal(name, refusal.code)) return undefined;
     app.lastError = refusal;
     const { code, message } = refusal;
     // newest first, at most 20

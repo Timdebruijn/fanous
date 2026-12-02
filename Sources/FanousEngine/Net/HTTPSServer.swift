@@ -64,8 +64,12 @@ public final class HTTPSServer: @unchecked Sendable {
     private let open = Mutex<[String: Int]>([:])
     /// Refusals since start, and those since the last log line.
     private let refusals = Mutex((total: 0, log: RefusalLog()))
+    /// "WebSocket closed: …", once a minute per address.
+    let closedLines = Mutex(PeerLines())
     /// Connections refused at the cap since start (`/metrics`).
     public var refusedConnections: Int { refusals.withLock { $0.total } }
+    /// Why the listener is down ("…, trying again"), for System › Network (B183); nil while it listens.
+    public var failure: String? { listener.failure }
     /// Connections open now (tests).
     var openConnections: Int { open.withLock { $0.values.reduce(0, +) } }
 
@@ -116,12 +120,12 @@ public final class HTTPSServer: @unchecked Sendable {
             return listener
         }
         _ = try make()  // invalid parameters throw here, as before, not at the first attempt
-        listener = RecoveringListener(name: "HTTPS listener", queue: queue, logger: logger, make: make) { [weak self, logger, port] state, listener in
+        listener = RecoveringListener(name: "HTTPS listener", queue: queue, logger: logger, make: make) { [weak self, logger, port] state, listener, level in
             switch state {
             case .ready:
                 let bound = listener.port?.rawValue ?? port
                 self?.bound.store(bound, ordering: .releasing)
-                logger.info("HTTPS listening", metadata: ["port": "\(bound)"])
+                logger.log(level: level, "HTTPS listening", metadata: ["port": "\(bound)"])
                 self?.registerHTTPS()
             case .failed, .waiting: self?.deregisterHTTPS()
             case .cancelled: logger.info("HTTPS listener stopped")
@@ -349,7 +353,10 @@ private final class ClientConnection: @unchecked Sendable {
                 }
                 return
             }
-            server.logger.info("WebSocket closed: \(reason)", metadata: ["peer": "\(remoteAddress)", "seconds": "\(Int(now - max(lastReceived, upgraded)))"])
+            // a warning, the end of a client the operator sees go "Connection lost" (B42); once a minute per address
+            if server.closedLines.withLock({ $0.due(remoteAddress) }) {
+                server.logger.warning("WebSocket closed: \(reason)", metadata: ["peer": "\(remoteAddress)", "seconds": "\(Int(now - max(lastReceived, upgraded)))"])
+            }
         } else {
             guard now - max(lastReceived, lastSent) > (handshakeDone ? limits.request : limits.handshake) else { return }
             if upload != nil {
@@ -528,6 +535,26 @@ extension WebSocketHandshake {
                 HTTPHeader("Connection", "Upgrade"),
                 HTTPHeader("Sec-WebSocket-Accept", acceptKey(for: key)),
             ])
+    }
+}
+
+/// One line a minute per peer address (B42): warnings about clients that come and go, such as a console in a reconnect
+/// loop or iPads going to sleep, stay readable. HTTPS and CITP each keep one. At most `cap` addresses: past it the ones
+/// older than a minute go, and when that is not enough (a source cycling addresses) all of them, so an address may get
+/// a second line within the minute rather than the table growing.
+struct PeerLines {
+    static let cap = 256
+    private var last: [String: Double] = [:]
+    var count: Int { last.count }
+
+    mutating func due(_ peer: String, now: Double = ProcessInfo.processInfo.systemUptime) -> Bool {
+        if last.count >= Self.cap {
+            last = last.filter { now - $0.value < 60 }
+            if last.count >= Self.cap { last = [:] }
+        }
+        guard now - (last[peer] ?? -.infinity) >= 60 else { return false }
+        last[peer] = now
+        return true
     }
 }
 

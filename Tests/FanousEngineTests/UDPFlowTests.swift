@@ -274,7 +274,8 @@ import Testing
         }
         #expect(client.messages(for: 0.3) == [OSCMessage("/fanous/show/mode", [.int32(0)])])
         client.send(OSCMessage("/fanous/show/mode/get"), to: port)  // from now on its own flow carries its feedback
-        #expect(client.messages(for: 0.3) == [OSCMessage("/fanous/show/mode", [.int32(0)])])
+        // the answer, and the values once more: its flow replaced the connection of our own (B555)
+        #expect(client.messages(count: 2) == [OSCMessage("/fanous/show/mode", [.int32(0)]), OSCMessage("/fanous/show/mode", [.int32(0)])])
         // the probe's flows go; the target's stays
         #expect(await waitUntil {
             Self.idleTimePasses(receiver.flows, on: store.queue)
@@ -353,7 +354,8 @@ import Testing
 
     /// The rebind in `adopt`: a subscriber confirmed for port P from another port Q (P has never sent) is reached on a
     /// connection of the server's own; once P sends anything, its new inbound flow becomes the reply path, so feedback
-    /// then comes from the OSC port itself.
+    /// then comes from the OSC port itself. The switch sends its values once more (B555): the value current at that tick
+    /// may come before the change.
     @Test func aConfirmedSubscribersNewFlowBecomesItsReplyPath() async throws {
         let box = OSCFeedbackServerTests.StateBox()
         box.state.withLock { $0 = ["/fanous/cue/current": [.float32(1)]] }
@@ -392,8 +394,13 @@ import Testing
         })
         // the bind was queued on the feedback queue before the flow was in the table: every tick after this sees it
         box.state.withLock { $0["/fanous/cue/current"] = [.float32(2)] }
-        let change = try #require(next())
-        #expect(OSCFeedbackServerTests.Client.flatten(change.0) == [OSCMessage("/fanous/cue/current", [.float32(2)])])
-        #expect(change.1 == port, "feedback came from \(change.1), not from the OSC port \(port)")
+        let one = OSCMessage("/fanous/cue/current", [.float32(1)])
+        let two = OSCMessage("/fanous/cue/current", [.float32(2)])
+        var change: [(OSCMessage, UInt16)] = []
+        while !change.contains(where: { entry in entry.0 == two }), let datagram = next() {
+            change += OSCFeedbackServerTests.Client.flatten(datagram.0).map { message in (message, datagram.1) }
+        }
+        #expect(change.map(\.0) == [two] || change.map(\.0) == [one, two], "\(change.map(\.0))")
+        #expect(change.allSatisfy { entry in entry.1 == port }, "feedback came from \(change.map(\.1)), not from the OSC port \(port)")
     }
 }

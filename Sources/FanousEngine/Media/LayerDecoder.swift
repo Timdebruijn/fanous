@@ -235,7 +235,7 @@ public final class LayerDecoder: @unchecked Sendable {
             failing?(nil)
             let held = failingLogged ? 0 : stateLines.take(every: reportEvery)
             if let held {
-                logger.info("decode recovered", metadata: ["file": "\(source.url.lastPathComponent)", "frame": "\(frame)", "skipped": "\(run)", "linesHeldBack": "\(held)"])
+                logger.warning("decode recovered", metadata: ["file": "\(source.url.lastPathComponent)", "frame": "\(frame)", "skipped": "\(run)", "linesHeldBack": "\(held)"])
             }
         }
         run = 0

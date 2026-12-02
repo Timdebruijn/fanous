@@ -15,20 +15,15 @@
     invalidCount,
     loadLibrary,
     send,
+    uploadFiles,
     type LibraryItem,
     type LibrarySnapshot,
+    type Upload,
   } from '../lib/media';
   import { folderZeroItems, layerNumbers, layersShowing, zeroCaption, zeroDot, zeroGroups } from '../lib/layers';
   import { lowestFree } from '../lib/outputs';
-  import { LOCKED_TITLE } from '../lib/patch-screen';
   import { lockTitle } from '../lib/show';
   import { plural } from '../lib/system';
-
-  interface Upload {
-    name: string;
-    status: 'waiting' | 'uploading' | 'queued' | 'failed';
-    error?: string;
-  }
 
   let library = $state.raw<LibrarySnapshot | null>(null);
   let loads = $state(0);
@@ -61,7 +56,8 @@
   const invalid = $derived(invalidCount(items));
   const probing = $derived(folders.some((f) => f.items.some((i) => i.status === 'probing')));
   const inFlight = $derived(activeSources(app.live.ingest));
-  const locked = $derived(!can('programmer'));
+  /** New folder and Import…: programmer, and refused while the show is locked (B171) */
+  const writeLock = $derived(programmerLock());
   const rescanLock = $derived(lockTitle('operator', can('operator'), false));
   const picked = $derived(shown.find((i) => i.path === selectedItem));
   const playable = $derived(picked !== undefined && picked.file !== null && current?.number != null && picked.status === 'playable');
@@ -147,11 +143,12 @@
     if (files.length === 0 || folder == null) return;
     uploading = true;
     uploads = files.map((file) => ({ name: file.name, status: 'waiting' }));
-    for (const [index, file] of files.entries()) {
-      uploads[index].status = 'uploading';
-      const error = await send(`/api/upload/${folder}/${encodeURIComponent(file.name)}`, { method: 'PUT', body: file, headers: authHeaders() });
-      uploads[index] = error ? { name: file.name, status: 'failed', error } : { name: file.name, status: 'queued' };
-    }
+    await uploadFiles(
+      files,
+      (file) => send(`/api/upload/${folder}/${encodeURIComponent(file.name)}`, { method: 'PUT', body: file, headers: authHeaders() }),
+      () => app.project.showLock,
+      (index, state) => (uploads[index] = state),
+    );
     uploading = false;
   }
 </script>
@@ -200,7 +197,7 @@
           <label class="field grow"><span>Name</span><input class="input" type="text" bind:value={newName} placeholder="Intro" required /></label>
           <div class="create-actions">
             <button type="button" class="btn btn-ghost" onclick={() => (creating = false)}>Cancel</button>
-            <button type="submit" class="btn btn-primary">Create</button>
+            <button type="submit" class="btn btn-primary" disabled={writeLock !== undefined} title={writeLock}>Create</button>
           </div>
         </form>
       {/if}
@@ -231,7 +228,7 @@
         </ul>
       {/if}
       <div class="pad">
-        <button class="btn" disabled={locked || creating || nextFolderNumber === 0} title={locked ? LOCKED_TITLE : undefined} onclick={startCreate}>New folder</button>
+        <button class="btn" disabled={writeLock !== undefined || creating || nextFolderNumber === 0} title={writeLock} onclick={startCreate}>New folder</button>
       </div>
       <p class="caption pad">Folders 1–255 are addressable from the console. Names without a number prefix are listed but never resolved.</p>
     </aside>
@@ -255,10 +252,13 @@
       {/if}
       {#each zeroGroups(zeroItems, capture) as group (group.kind)}
         <h2 class="zero-title">{group.title}</h2>
+        {#if group.kind === 'syphon' && (app.live.syphon?.unnumbered?.length ?? 0) > 0}
+          <p class="caption">Running without a number: {app.live.syphon?.unnumbered?.join(', ')}. Number them on the <a href="#/inputs">Inputs screen</a> to put them on a layer.</p>
+        {/if}
         {#if group.list.length === 0}
           <p class="caption">{group.kind === 'capture'
             ? 'No cameras or capture cards found. One connected to this Mac appears here with the lowest free number from 1.'
-            : 'No Syphon servers running. When another app on this Mac starts one, it appears here with the lowest free number from 150.'}</p>
+            : 'No numbered Syphon servers. A server another app on this Mac starts gets its number on the Inputs screen (Number), from 150.'}</p>
         {:else}
           <ul class="panel zero" aria-label={group.title}>
             {#each group.list as item (item.file)}
@@ -292,8 +292,8 @@
         </label>
         <button
           class="btn btn-primary"
-          disabled={locked || uploading || !canImport}
-          title={locked ? LOCKED_TITLE : !canImport ? 'Select a numbered folder to import into' : undefined}
+          disabled={writeLock !== undefined || uploading || !canImport}
+          title={writeLock ?? (!canImport ? 'Select a numbered folder to import into' : undefined)}
           onclick={() => picker?.click()}>{uploading ? 'Uploading…' : 'Import…'}</button
         >
         <input type="file" multiple hidden bind:this={picker} onchange={upload} />

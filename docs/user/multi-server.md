@@ -154,7 +154,8 @@ characters of its id; the lower id wins a group with two masters),
 a damaged packet or one with a clock no real master sends; a repeated or
 late packet never replaces a newer one; out counts at the
 frame rate while a master plays, one a second otherwise; in stays 0 on a
-Mac that hears no other), **Masters here**, **Conflicts**, and the settings
+Mac that hears no other; a red "*n* with this machine id" counts packets
+from another Mac with this Mac's id, which are ignored), **Masters here**, **Conflicts**, and the settings
 below ([System screen](screens/system.md#sync)). While nothing renders
 on this Mac the panel says so and shows no settings.
 
@@ -185,7 +186,7 @@ flowchart TD
   badge -- "grey · no master" --> master{"On the master Mac: badge M in green?"}
   master -- "grey" --> mstill["The master plays no movie"]
   master -- "green" --> packets{"System › Sync on the slave Mac: Packets in counting?"}
-  packets -- "0" --> net["Same Port on both? Target broadcast? Same network segment?<br>A firewall or network filter? A cloned install (same machine id)?"]
+  packets -- "0" --> net["Same Port on both? Target broadcast? Same network segment?<br>A firewall or network filter? Red 'with this machine id': a cloned install"]
   packets -- "counting" --> group["The master is in another group: check both Sync values"]
   badge -- "yellow · freewheel" --> late["Packets arrive late: wait, or check the network load"]
   badge -- "red · lost" --> lost["No packets for 2 s: the master Mac, the cable, the port, the interface"]
@@ -205,6 +206,14 @@ flowchart TD
   Snitch and the like) can hold a newly installed engine's packets without
   a dialog: Packets out counts, nothing arrives, and the log says "sync
   packets dropped". Allow `fanousd` in the filter.
+- Two Macs with one machine id (a cloned disk, or a copied
+  `Application Support/Fanous` folder) ignore each other's packets:
+  Packets in stays 0 and a red "*n* with this machine id" counts up next
+  to it; the log says "sync packets with this machine's id from another
+  sender". Delete `install-uuid` on one Mac (engine stopped,
+  [Files and ports](reference/files-and-ports.md)) and start its engine:
+  it makes a new id, which is also its CITP server id, so a console that
+  found it over CITP sees a new server.
 - Two Sync masters in one group on different Macs: the lower machine id
   wins and the other's slaves follow it. On one Mac the later layer holds
   the group and the other's badge reads grey.

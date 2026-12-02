@@ -15,7 +15,7 @@ import Testing
 
 extension ShowCommands.Hooks {
     /// Hooks that do nothing: the commands alone.
-    static let noop = Self(go: {}, back: {}, goto: { _ in }, showMode: { _ in [] }, acknowledge: { _, _ in }, runReadiness: {})
+    static let noop = Self(go: { true }, back: { true }, goto: { _ in true }, showMode: { _ in [] }, acknowledge: { _, _ in }, runReadiness: {})
 }
 
 /// A show mode that persists to `url` from the start, as `Engine.start` sets it.
@@ -83,7 +83,7 @@ struct ShowControlTests {
         let (store, _) = testStore(project: fixed)
         ShowCommands.register(
             on: store,
-            hooks: ShowCommands.Hooks(go: {}, back: {}, goto: { _ in }, showMode: { _ in nil }, acknowledge: { _, _ in }, runReadiness: {}))
+            hooks: ShowCommands.Hooks(go: { true }, back: { true }, goto: { _ in true }, showMode: { _ in nil }, acknowledge: { _, _ in }, runReadiness: {}))
         _ = try store.execute("cue.set", args: ["id": .string(ids[0]), "cue": ["number": 1, "name": "A2"]], role: .programmer).get()
         _ = try store.execute("cue.remove", args: ["id": .string(ids[1])], role: .programmer).get()
         #expect(ShowCommands.cueList(from: store.project).cues.map(\.name) == ["A2", "C", "D"])
@@ -557,6 +557,27 @@ struct ShowControlTests {
         #expect(clock.current(at: 10.07 + 0.4).frameCount == locate.frameCount + 2 + 10, "runs on from the quarter-frame time")
     }
 
+    /// B409: a clock held by a locate had no update to age from, so it read Locked at that position after its source
+    /// was unplugged. Unplugging another source keeps it; unplugging the feeding one ages it from the unplug, to
+    /// Freewheel and Lost, and it keeps the position, also after the Lost time.
+    @Test func anMTCLocateWhoseSourceIsUnpluggedGoesLost() {
+        let clock = TimecodeClock()
+        clock.freewheelSeconds = 2
+        let input = MTCInput(clock: clock, logger: testLogger)
+        input.now = { 100 }
+        input.queue.sync { input.listener.setSources([1: "Pad", 2: "Console"]) }
+        let locate = Timecode(hours: 1, minutes: 0, seconds: 10, frames: 0, rate: .fps25)
+        Self.feed(input, Self.fullFrame(locate), at: 0)
+        input.queue.sync { input.listener.setSources([1: "Pad"]) }  // not the feeding source
+        #expect(clock.current(at: 99).state == .locked)
+        input.queue.sync { input.listener.setSources([:]) }  // the pad is unplugged at 100
+        for (t, state) in [(100.0, TimecodeClock.State.locked), (100.5, .freewheel), (102.5, .lost), (500, .lost)] {
+            let sample = clock.current(at: t)
+            #expect(sample.state == state && sample.frameCount == locate.frameCount, "at \(t): \(sample.state) \(sample.timecode)")
+        }
+        #expect(clock.frames(at: 100.5) == Double(locate.frameCount), "the chase stands at the locate")
+    }
+
     /// B292: SysEx longer than a full frame is dropped as it grows, so a long message never grows the buffer, and the next
     /// full frame still decodes.
     @Test func mtcOversizedSysExIsDropped() {
@@ -696,7 +717,8 @@ struct ShowControlTests {
         ShowCommands.register(
             on: store,
             hooks: ShowCommands.Hooks(
-                go: { fired.withLock { $0.append("go") } }, back: { fired.withLock { $0.append("back") } }, goto: { number in fired.withLock { $0.append("goto \(number)") } },
+                go: { fired.withLock { $0.append("go") }; return true }, back: { fired.withLock { $0.append("back") }; return true },
+                goto: { number in fired.withLock { $0.append("goto \(number)") }; return true },
                 showMode: { _ in ["power"] }, acknowledge: { id, on in fired.withLock { $0.append("\(on ? "ack" : "unack") \(id)") } }, runReadiness: { fired.withLock { $0.append("run") } }))
         let id = try store.execute(
             "cue.add",
@@ -783,6 +805,30 @@ struct ShowControlTests {
         #expect(engine.timecodeClock.current(at: 100).state == .off)
         try set("/source", "off")  // no MTC input left open
         #expect(engine.mtc == nil)
+    }
+
+    /// B360: `stop()` stopped the timecode input it read at that moment, but a settings change applied on Control during
+    /// or after that read (a command still running, a WebSocket connection still open, an LTC reopen) installed and
+    /// started a new one that nothing stopped. Never started, so `stop()` writes no file; MTC on a device no source has.
+    @Test func noTimecodeInputStartsAfterTheEngineStopped() throws {
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        let (store, _) = testStore(outputs: 0)
+        ShowCommands.register(on: store, hooks: .noop)
+        engine.store = store
+        store.onProjectChanged = { [engine] in engine.projectChanged($0) }
+        let set = { (path: String, value: JSONValue) in _ = try store.execute("timecode.set", args: ["path": .string(path), "value": value], role: .programmer).get() }
+        try set("/device", "B360 none")
+        try set("/source", "mtc")
+        let running = try #require(engine.mtc)
+        #expect(running.status.withLock { $0.error } != nil, "the input runs, waiting for its source")
+        engine.stop()
+        #expect(running.status.withLock { $0.error } == nil, "stop() stopped the running input")
+        // what opens the input changed after the stop: a command is refused there (B244), so the change reaches the apply
+        // as one committed just before the store closed would
+        var changed = store.project
+        try changed.set("B360 other", at: "/timecode/device")
+        engine.projectChanged(changed)
+        #expect(engine.mtc == nil, "an input was started after the stop")
     }
 
     /// B262 review: a key an older build stored ("01") is kept, and the other settings stay editable, also from the
@@ -1000,30 +1046,30 @@ struct ShowControlTests {
             ReadinessItem(id: id, title: id, state: state, detail: "", fix: "", acknowledged: acknowledged)
         }
         func change(_ old: [ReadinessItem], _ new: [ReadinessItem]) -> [[String]]? {
-            ReadinessChange(from: old, to: new).map { [$0.failing, $0.acknowledged, $0.passing, $0.blocking, $0.blockingGained ? ["gained"] : []] }
+            ReadinessChange(from: old, to: new).map { [$0.failing, $0.acknowledged, $0.passing, $0.blocking] }
         }
         let ok = [item("dmx", .ok), item("outputs", .ok)]
         // nothing changes, nothing reported: also the same failure on the next run
         #expect(change(ok, ok) == nil)
         #expect(change([item("dmx", .fail)], [item("dmx", .fail)]) == nil)
         // starts blocking
-        #expect(change(ok, [item("dmx", .fail), item("outputs", .ok)]) == [["dmx"], [], [], ["dmx"], ["gained"]])
+        #expect(change(ok, [item("dmx", .fail), item("outputs", .ok)]) == [["dmx"], [], [], ["dmx"]])
         // more start blocking: only the new one fails anew, the blocking set has both
-        #expect(change([item("dmx", .fail), item("outputs", .ok)], [item("dmx", .fail), item("outputs", .hard)]) == [["outputs"], [], [], ["dmx", "outputs"], ["gained"]])
+        #expect(change([item("dmx", .fail), item("outputs", .ok)], [item("dmx", .fail), item("outputs", .hard)]) == [["outputs"], [], [], ["dmx", "outputs"]])
         // one clears while another stays, then the last clears
-        #expect(change([item("dmx", .fail), item("outputs", .fail)], [item("dmx", .ok), item("outputs", .fail)]) == [[], [], ["dmx"], ["outputs"], []])
-        #expect(change([item("dmx", .ok), item("outputs", .fail)], ok) == [[], [], ["outputs"], [], []])
+        #expect(change([item("dmx", .fail), item("outputs", .fail)], [item("dmx", .ok), item("outputs", .fail)]) == [[], [], ["dmx"], ["outputs"]])
+        #expect(change([item("dmx", .ok), item("outputs", .fail)], ok) == [[], [], ["outputs"], []])
         // one clears and another starts in the same run: both are in it
-        #expect(change([item("dmx", .fail), item("outputs", .ok)], [item("dmx", .ok), item("outputs", .fail)]) == [["outputs"], [], ["dmx"], ["outputs"], ["gained"]])
+        #expect(change([item("dmx", .fail), item("outputs", .ok)], [item("dmx", .ok), item("outputs", .fail)]) == [["outputs"], [], ["dmx"], ["outputs"]])
         // an acknowledged item that passes, then fails again: reported as failing and acknowledged, not blocking
         let acknowledgedFail = [item("dmx", .fail, acknowledged: true), item("outputs", .ok)]
         let acknowledgedPass = [item("dmx", .ok, acknowledged: true), item("outputs", .ok)]
-        #expect(change(acknowledgedFail, acknowledgedPass) == [[], [], ["dmx"], [], []])
-        #expect(change(acknowledgedPass, acknowledgedFail) == [["dmx"], ["dmx"], [], [], []])
+        #expect(change(acknowledgedFail, acknowledgedPass) == [[], [], ["dmx"], []])
+        #expect(change(acknowledgedPass, acknowledgedFail) == [["dmx"], ["dmx"], [], []])
         // an acknowledged failing item that turns hard blocks: no state starts failing, the blocking set gains it
-        #expect(change(acknowledgedFail, [item("dmx", .hard, acknowledged: true), item("outputs", .ok)]) == [[], [], [], ["dmx"], ["gained"]])
+        #expect(change(acknowledgedFail, [item("dmx", .hard, acknowledged: true), item("outputs", .ok)]) == [[], [], [], ["dmx"]])
         // after a resume the ledger is empty: every failing item is new
-        #expect(change([], [item("dmx", .fail), item("outputs", .ok)]) == [["dmx"], [], [], ["dmx"], ["gained"]])
+        #expect(change([], [item("dmx", .fail), item("outputs", .ok)]) == [["dmx"], [], [], ["dmx"]])
 
         // a discarded older run leaves the stored items, so it reports nothing
         var ledger = ReadinessLedger()
@@ -1046,6 +1092,22 @@ struct ShowControlTests {
         try engine.acknowledgeReadiness("outputs", false)
         #expect(try await offPool { engine.setShowMode(true) } == ["outputs"])
         #expect(!lines.all.withLock { $0 }.contains { $0.hasPrefix("readiness") })
+    }
+
+    /// B357: show mode on or off swaps the readiness timer on Control while the stopping thread clears it. Unguarded,
+    /// the thread sanitizer reported the two as a data race (and the unsynchronised releases can free a timer twice).
+    @Test func theReadinessTimerIsSwappedFromTwoThreadsSafely() async throws {
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        let control = DispatchQueue(label: "test.b357.control")
+        try await offPool {
+            let group = DispatchGroup()
+            for _ in 0..<200 {
+                control.async(group: group) { engine.startReadinessTimer() }
+                engine.stopReadinessTimer()
+            }
+            group.wait()
+        }
+        engine.stopReadinessTimer()
     }
 
     /// PR #341: a console repeating `/fanous/show/mode 1` in a show runs no entry checks, which would drop the
@@ -1153,6 +1215,62 @@ struct ShowControlTests {
         gate.signal()
         context.volumeTimeout = 5  // the deadline was proven above; this proves the recovery, also on a slow CI VM
         #expect(Readiness.check(context, acknowledged: []).first { $0.id == "disk" }?.detail != "library volume not answering")
+    }
+
+    /// B231: a library volume that answers, but later than the deadline at every read (an SMB mount whose statfs takes
+    /// 4 s), fails the first check only: a later check whose own read is late takes the last answer, saying how old it is
+    /// and how long its read took, also at the check after (no fail/ok flap); the show-mode entry does not take it, and no
+    /// check takes an answer older than `lateAnswerLife` on the volume clock, which runs through sleep (an answer from
+    /// before a night's sleep). The old check threw the late answer away and failed every time. The reads are held by the
+    /// test and the volume clock is the test's; the deadline only has to pass while a read is held, never to be met.
+    @Test(.offPool) func aSlowLibraryVolumeIsReadLate() async throws {
+        let first = Hold(), second = Hold()
+        defer {
+            first.done()
+            second.done()
+        }
+        let reads = Atomic<Int>(0)
+        let clock = Mutex<Double>(1000)
+        var context = ReadinessContext()
+        let path = "/b231-\(UUID().uuidString)"
+        context.libraryRoot = path
+        context.volumeTimeout = 0.2
+        context.volumeClock = { clock.withLock { $0 } }
+        context.readVolume = { _ in
+            if reads.add(1, ordering: .relaxed).newValue == 1 { first.wait() } else { second.wait() }
+            clock.withLock { $0 += 4 }  // the read took 4 s
+            return Readiness.libraryVolume(NSHomeDirectory())
+        }
+        let detail = { (context: ReadinessContext, id: String) in Readiness.check(context, acknowledged: []).first { $0.id == id }?.detail ?? "" }
+        #expect(detail(context, "disk") == "library volume not answering", "the first read was held past the deadline")
+        first.signal()  // the first read answers after its check gave up
+        #expect(await waitUntil { Readiness.volumeReads.withLock { $0[path] == nil } })
+        // the second read is held from here: each check below takes the first read's answer
+        clock.withLock { $0 = 1031 }
+        for _ in 0..<2 {
+            #expect(detail(context, "library") == "local, answered 27 s ago in 4.0 s", "the late answer was not taken")
+        }
+        var entering = context
+        entering.takesLateVolumeAnswer = false
+        #expect(detail(entering, "disk") == "library volume not answering", "the show-mode entry took an earlier answer")
+        #expect(reads.load(ordering: .relaxed) == 2, "a check started a read beside the held one")
+        // a night's sleep (the volume clock runs on, uptime does not): the answer is past its life and not taken
+        clock.withLock { $0 = 1004 + Readiness.lateAnswerLife + 8 * 3600 }
+        #expect(detail(context, "disk") == "library volume not answering", "an answer from before the sleep was taken")
+    }
+
+    /// B231: the engine's show-mode entry runs the checks without the library volume's late answers; a regular run takes
+    /// them (the context's default).
+    @Test func theShowModeEntryTakesNoLateVolumeAnswer() {
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        let seen = Mutex<[Bool]>([])
+        engine.readinessCheck = { context, _ in
+            seen.withLock { $0.append(context.takesLateVolumeAnswer) }
+            return [ReadinessItem(id: "disk", title: "", state: .hard, detail: "", fix: "")]  // refuses: show mode stays off
+        }
+        #expect(engine.setShowMode(true) == ["disk"])
+        #expect(seen.withLock { $0 } == [false])
+        #expect(ReadinessContext().takesLateVolumeAnswer)
     }
 
     /// B197: readiness requests behind a hung run (the 30 s timer, Run checks) coalesce into one waiting run, and a
@@ -1309,7 +1427,7 @@ struct ShowControlTests {
             }
             engine.showMode.onChange = { [weak self] on in self?.changes.withLock { $0.append(on) } }
             ShowCommands.register(on: store, hooks: ShowCommands.Hooks(
-                go: { [weak self] in self?.gos.add(1, ordering: .relaxed) }, back: {}, goto: { _ in },
+                go: { [weak self] in self?.gos.add(1, ordering: .relaxed); return true }, back: { true }, goto: { _ in true },
                 showMode: { [weak self] in self?.engine.setShowMode($0) }, acknowledge: { _, _ in }, runReadiness: {}))
         }
         func done(sourceLocation: SourceLocation = #_sourceLocation) {
@@ -1548,6 +1666,168 @@ struct ShowControlTests {
         #expect(savedName() == "newer", "an older document landed after the flush")
     }
 
+    /// B244: after `stop()` no project change commits, so none can land after its last flush and be lost at the exit
+    /// that follows. The four ways in, each on its own stopped engine and started after the stop here (in the field each
+    /// needs a command in the same few milliseconds as the stop): a command on a WebSocket or REST connection still open
+    /// (`store.execute`), an OSC/MIDI command already past the `commandsStopped` gate (`runCommand`), an OSC project load
+    /// on the versions queue, and the MIDI map id correction `projectChanged` sends to a global queue. Before, each
+    /// committed (the revision rose with the 2 s save still pending).
+    @Test func noProjectChangeCommitsAfterTheStop() async throws {
+        let lines = HTTPSServerLogTests.Lines()
+        func stopped() throws -> (Engine, StateStore) {
+            let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+            let store = StateStore(project: testProject(layers: 2, outputs: 0), logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
+            engine.store = store
+            store.onProjectChanged = { [engine] in engine.projectChanged($0) }
+            engine.projectFile = tempFile("b244-project", ext: "json")
+            let versions = ProjectVersions(directory: try tempDir("b244-versions"), logger: testLogger)
+            versions.registerCommands(on: store)
+            engine.versions = versions
+            var other = store.project
+            try other.set("other", at: "/name")
+            _ = try versions.save(other, name: "other", automatic: false)
+            engine.stop()
+            return (engine, store)
+        }
+
+        let (websocket, store1) = try stopped()
+        defer { websocket.autosave?.cancel() }
+        if case .success = store1.execute("show.lock", role: .programmer) { Issue.record("a WebSocket command ran after the stop") }
+        #expect(store1.rev == 0, "a WebSocket command committed after the stop")
+
+        let (osc, store2) = try stopped()
+        defer { osc.autosave?.cancel() }
+        osc.runCommand(.showLock(true), on: store2)
+        #expect(store2.rev == 0, "an OSC command already running committed after the stop")
+
+        let (load, store3) = try stopped()
+        defer { load.autosave?.cancel() }
+        load.runCommand(.projectLoad("other"), on: store3)
+        load.versionsQueue.sync {}
+        #expect(store3.rev == 0, "an OSC project load committed after the stop")
+
+        let (midi, store4) = try stopped()
+        defer { midi.autosave?.cancel() }
+        var withMap = store4.project
+        try withMap.set(["map": [["kind": "note", "channel": 1, "number": 60]]], at: "/midi")
+        midi.projectChanged(withMap)  // sends the id correction to a global queue
+        let refused = { @Sendable in lines.all.withLock { $0 }.contains { $0.hasPrefix("project change refused: the engine stopped") && $0.contains("/midi/map") } }
+        // in two full suite runs the correction had neither been refused nor committed within the default 10 s (never so
+        // with the suite alone; late or never: not measured). What is tested is the outcome, not how soon, hence 60 s;
+        // `waitUntil` prints its margin line when it held after more than half of that
+        #expect(await waitUntil(.seconds(60)) { refused() || store4.rev != 0 }, "the MIDI id correction never ran")
+        #expect(store4.rev == 0, "the MIDI id correction committed after the stop")
+    }
+
+    /// B244 review: a command after `close()` is refused before its `prepare` runs, so no side effect of it (a version
+    /// file, show-mode checks) happens for a command the client is told was not applied.
+    @Test func aClosedStoreRunsNoPrepare() {
+        let store = StateStore(project: [:], logger: testLogger)
+        let prepared = Atomic<Bool>(false)
+        store.register(CommandSpec(name: "project.snapshot", role: .programmer, mutatesConfig: false, undoable: false, summary: "", prepare: { args in
+            prepared.store(true, ordering: .relaxed)
+            return args
+        }) { _, _ in nil })
+        store.close()
+        guard case .failure(let error) = store.execute("project.snapshot", role: .programmer) else {
+            Issue.record("ran after close")
+            return
+        }
+        #expect(error.code == "stopping")
+        let ran = prepared.load(ordering: .relaxed)
+        #expect(!ran, "prepare ran after close")
+    }
+
+    /// B322: a change a second for 30 s (a held fader) is saved while it lasts, at most `autosaveLimit` (10 s) after the
+    /// first unsaved change; the old debounce restarted at every change and saved nothing until the stream stopped. The
+    /// clock is the engine's `uptime`, set by the test; a save that is due runs on the feed queue at once.
+    @Test func aStreamOfChangesIsSavedWhileItLasts() {
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        let file = tempFile("b322-stream", ext: "json")
+        engine.projectFile = file
+        defer { engine.autosave?.cancel() }
+        let clock = Mutex<TimeInterval>(1000)
+        engine.uptime = { clock.withLock { $0 } }
+        let savedName = { (try? JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: file)))?["name"]?.string }
+        engine.projectChanged(["name": "t0", "showLock": false])  // the first save is at once (B240's test)
+        engine.feedQueue.sync {}
+        var saves: [String] = []
+        for t in 1...30 {
+            clock.withLock { $0 = 1000 + TimeInterval(t) }
+            engine.projectChanged(["name": .string("t\(t)"), "showLock": false])
+            engine.feedQueue.sync {}
+            if let name = savedName(), name != (saves.last ?? "t0") { saves.append(name) }
+        }
+        #expect(saves.count >= 2, "a stream of changes was not saved while it lasted: \(saves)")
+        #expect(saves.last.flatMap { Int($0.dropFirst()) }.map { $0 >= 20 } == true, "the last save is over 10 s old: \(saves)")
+    }
+
+    /// B322: a save that fails (its folder is missing: a full disk or an unwritable folder fails the same way) keeps the
+    /// document, and a flush after the folder is back writes it; a newer change replaces it, and the newest is written.
+    /// The old save dropped the document, so the folder coming back wrote nothing until the next change.
+    @Test func aFailedSaveKeepsTheNewestDocument() throws {
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        let folder = tempFile("b322-failed")
+        let file = folder.appending(path: "project.json")
+        engine.projectFile = file
+        defer { engine.autosave?.cancel() }
+        let savedName = { (try? JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: file)))?["name"] }
+        engine.projectChanged(["name": "first", "showLock": false])  // at once, and it fails
+        engine.feedQueue.sync {}
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        engine.flushProjectSave()
+        #expect(savedName() == "first", "the document of the failed save was dropped")
+        try FileManager.default.removeItem(at: folder)
+        engine.projectChanged(["name": "locked", "showLock": true])  // a lock change: at once, and it fails
+        engine.feedQueue.sync {}
+        engine.projectChanged(["name": "newer", "showLock": true])
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        engine.flushProjectSave()
+        #expect(savedName() == "newer", "the newest document was not written")
+    }
+
+    /// B322: a save that keeps failing logs "autosave failed" at the first failure, then at most once a minute with the
+    /// failed saves since the line before, and "autosave works again" at the first save that works; the clock is the
+    /// test's. Before, every failed save logged (every 10 s with the retry: 8,600 lines a day) and nothing said it ended.
+    @Test func aSaveThatKeepsFailingLogsOnceAMinute() throws {
+        let lines = HTTPSServerLogTests.Lines()
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
+        let clock = Mutex<TimeInterval>(1000)
+        engine.uptime = { clock.withLock { $0 } }
+        let folder = tempFile("b322-log")
+        engine.projectFile = folder.appending(path: "project.json")
+        defer { engine.autosave?.cancel() }
+        engine.projectChanged(["name": "first", "showLock": false])  // at once, and it fails
+        engine.feedQueue.sync {}
+        for t in [10.0, 20, 30, 61] {  // the retries, run here by flushes at the test's times
+            clock.withLock { $0 = 1000 + t }
+            engine.flushProjectSave()
+        }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        engine.flushProjectSave()
+        let autosave = lines.all.withLock { $0 }.filter { $0.hasPrefix("autosave") }.map { line in
+            guard let error = line.range(of: " error="), let count = line.range(of: " failedSince=") else { return line }
+            return String(line[..<error.lowerBound] + line[count.lowerBound...])  // the error text is the OS's
+        }
+        #expect(autosave == ["autosave failed failedSince=1", "autosave failed failedSince=4", "autosave works again"])
+        #expect(lines.levels.withLock { $0["autosave works again"] } == .warning, "the end of a warning: show mode writes it too (B42)")
+    }
+
+    /// B322: a failed save is tried again by itself after `autosaveLimit` (shortened here), without a newer change or a
+    /// flush; the old code never tried it again.
+    @Test func aFailedSaveIsRetried() async throws {
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        engine.autosaveLimit = 0.05
+        let folder = tempFile("b322-retry")
+        let file = folder.appending(path: "project.json")
+        engine.projectFile = file
+        defer { engine.autosave?.cancel() }
+        engine.projectChanged(["name": "first", "showLock": false])  // at once, and it fails
+        engine.feedQueue.sync {}
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        #expect(await waitUntil { FileManager.default.fileExists(atPath: file.path) }, "the failed save was not tried again")
+    }
+
     /// B198: `1, 0, 1` ends on, also when it arrives while an entry runs; a `1` during that entry is dropped (it answers
     /// for it). The store's `show.mode` only records here, so show mode is not really entered.
     @Test func showModeOnOffOnDuringARunningEntryEndsOn() async throws {
@@ -1596,11 +1876,61 @@ struct ShowControlTests {
         }
         let store = StateStore(project: [:], logger: testLogger)
         ShowCommands.register(on: store, hooks: ShowCommands.Hooks(
-            go: {}, back: {}, goto: { _ in }, showMode: { [weak engine] in engine?.setShowMode($0) }, acknowledge: { _, _ in }, runReadiness: {}))
+            go: { true }, back: { true }, goto: { _ in true }, showMode: { [weak engine] in engine?.setShowMode($0) }, acknowledge: { _, _ in }, runReadiness: {}))
         for _ in 0..<40 { engine.runCommand(.showMode(true), on: store) }
         engine.runCommand(.cueGo, on: store)  // accepted: no line
         let refused = lines.all.withLock { $0 }.filter { $0.hasPrefix("OSC/MIDI command refused") }
         #expect(refused == ["OSC/MIDI command refused code=notReady command=/fanous/show/mode 1 reason=readiness: outputs, spotlight"])
+    }
+
+    /// B324: GO past the last cue, BACK before the first and GOTO a number the list lacks fired nothing and answered ok.
+    /// Now they are refused (`notFound`) and queue nothing; one that fires is taken as before.
+    @Test func cueActionsThatWouldFireNothingAreRefused() async throws {
+        let runner = CueRunner(dmx: DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger))
+        defer { runner.stop() }
+        let store = StateStore(project: [:], logger: testLogger)
+        ShowCommands.register(on: store, hooks: ShowCommands.Hooks(
+            go: { runner.go() }, back: { runner.back() }, goto: { runner.goto($0) }, showMode: { _ in nil }, acknowledge: { _, _ in }, runReadiness: {}))
+        func run(_ name: String, _ args: JSONValue = [:]) -> CommandError? {
+            if case .failure(let error) = store.executeUnqueued(name, args: args, role: .operator) { error } else { nil }
+        }
+        // the runner has run everything handed to it: what a GO finds is settled
+        func settled(at current: Double?) async -> Bool {
+            await waitUntil { runner.status.withLock { $0.current == current && $0.count == 2 } && runner.waiting.load(ordering: .relaxed) == 0 }
+        }
+        let cues = [Cue(number: 1, fadeTime: 0), Cue(number: 2.5, fadeTime: 0)]
+        runner.replace(list: CueList(cues: cues))
+        #expect(await settled(at: nil))
+        #expect(run("cue.back") == CommandError("notFound", "no previous cue"), "nothing is current")
+        #expect(run("cue.goto", ["number": 7]) == CommandError("notFound", "no cue 7"))
+        #expect(run("cue.goto", ["number": 2.5]) == nil)
+        #expect(await settled(at: 2.5))
+        #expect(run("cue.go") == CommandError("notFound", "no next cue"), "the last cue is current")
+        #expect(run("cue.back") == nil)
+        #expect(await settled(at: 1))
+        #expect(run("cue.back") == CommandError("notFound", "no previous cue"), "the first cue is current")
+        #expect(run("cue.go") == nil)
+        #expect(await settled(at: 2.5))
+        #expect(run("cue.goto", ["number": 1234567.5]) == CommandError("notFound", "no cue 1234567.5"))
+        // a cue added after the current last one: a GO right behind the list edit is taken, never refused
+        runner.replace(list: CueList(cues: cues + [Cue(number: 3, fadeTime: 0)]))
+        #expect(runner.go())
+        #expect(await waitUntil { runner.status.withLock { $0.current == 3 } })
+    }
+
+    /// B324: a refused OSC `/fanous/project/load` (here: no such version) logged a line per message, outside the
+    /// throttle, and never reached the OSC panel. Now it is throttled and shown like any other refused command.
+    @Test func aRefusedOSCProjectLoadIsThrottledAndShown() {
+        let lines = HTTPSServerLogTests.Lines()
+        let logger = Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) }
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: logger)
+        let store = StateStore(project: [:], logger: testLogger)
+        for _ in 0..<40 { engine.runCommand(.projectLoad("Doors"), on: store) }
+        engine.versionsQueue.sync {}  // every load has been looked up
+        let warnings = lines.all.withLock { $0 }.filter { $0.contains("project") && $0.contains("Doors") }
+        #expect(warnings == ["OSC/MIDI command refused code=notFound command=/fanous/project/load Doors reason=no project version Doors"])
+        #expect(engine.refusedLive()["command"] == "/fanous/project/load Doors" && engine.refusedLive()["code"] == "notFound")
+        #expect(Engine.oscSpelling(.cueGoto(7)) == "/fanous/cue/goto 7" && Engine.oscSpelling(.cueGoto(2.5)) == "/fanous/cue/goto 2.5", "as the guide quotes it")
     }
 
     /// B210: the live document carries the last refused command for the OSC panel. A 40-message burst changes it once
@@ -1685,7 +2015,7 @@ struct ShowControlTests {
         context.libraryRoot = NSHomeDirectory()
         let items = Readiness.check(context, acknowledged: ["dmx"])
         let ids = items.map(\.id)
-        #expect(ids == ["project", "power", "thermal", "disk", "memory", "dmx", "interfaces", "artnetport", "sacnport", "oscport", "outputs", "modes", "syncmaster", "syncpackets", "camera", "screen", "microphone", "audiodevice", "decoders", "maskimages", "library", "spotlight", "updates", "timemachine", "focus", "displaysleep", "hardware"])
+        #expect(ids == ["project", "power", "thermal", "disk", "home", "memory", "dmx", "interfaces", "artnetport", "sacnport", "oscport", "outputs", "modes", "mirroring", "syncmaster", "syncpackets", "camera", "screen", "microphone", "audiodevice", "decoders", "maskimages", "library", "spotlight", "updates", "timemachine", "focus", "displaysleep", "hardware"])
         let dmx = items.first { $0.id == "dmx" }!
         #expect(dmx.state == .fail && dmx.acknowledged && !dmx.blocks)
         let outputs = items.first { $0.id == "outputs" }!
@@ -1703,6 +2033,160 @@ struct ShowControlTests {
         // B182: an exclusion under Spotlight Privacy is not readable without root, so the hint must not offer it
         #expect(items.first { $0.id == "spotlight" }!.fix == "sudo mdutil -i off <volume>")
         #expect(items.allSatisfy { !$0.fix.isEmpty && !$0.detail.isEmpty })
+    }
+
+    /// B188: readiness item `home` fails when the last project save or show-mode state write failed, when the project
+    /// folder cannot be written, when its volume has less than 1 GB free, or when it does not answer; free space that
+    /// cannot be read is unknown (manual), not a red "0.0 GB free". The home read is the test's; it gets the context's
+    /// late-answer rule (false at a show-mode entry, B231).
+    @Test func theProjectFolderItemFailsOnAFailedSaveOrALowVolume() {
+        var context = ReadinessContext()
+        context.saveFolder = "/b188-folder"
+        let home = { (context: ReadinessContext) in Readiness.check(context, acknowledged: []).first { $0.id == "home" }.map { "\($0.state): \($0.detail)" } }
+        let reads = Mutex<[String]>([])
+        let reading = { (answer: Readiness.Home?) -> @Sendable (String, Bool) -> Readiness.Home? in
+            { folder, late in
+                reads.withLock { $0.append("\(folder) \(late)") }
+                return answer
+            }
+        }
+        context.readHome = reading(Readiness.Home(freeGB: 50, writable: true))
+        #expect(home(context) == "ok: writable, 50.0 GB free")
+        context.readHome = reading(Readiness.Home(freeGB: 0.4, writable: true))
+        #expect(home(context) == "fail: 0.4 GB free")
+        context.readHome = reading(Readiness.Home(freeGB: nil, writable: true))
+        #expect(home(context) == "manual: free space unknown")
+        context.readHome = reading(Readiness.Home(freeGB: 50, writable: false))
+        #expect(home(context) == "fail: folder not writable")
+        context.readHome = reading(nil)
+        #expect(home(context) == "fail: home volume not answering")
+        context.readHome = reading(Readiness.Home(freeGB: 50, writable: true))
+        context.saveFailure = "project not saved: no room"
+        #expect(home(context) == "fail: project not saved: no room")
+        context.takesLateVolumeAnswer = false
+        _ = home(context)
+        #expect(reads.withLock { $0 }.allSatisfy { $0.hasPrefix("/b188-folder ") })
+        #expect(reads.withLock { $0.last } == "/b188-folder false", "the home read did not get the entry's rule")
+    }
+
+    /// B188: the real home read, on its volume-read thread: an access check (a `chmod 555` folder is not writable) and
+    /// the free space; keyed apart from the library volume's read, so a library read of the same path that hangs does not
+    /// hold it.
+    @Test(.offPool) func theHomeReadIsTimedAndKeyedApart() throws {
+        let folder = try tempDir("b188-home")
+        #expect(Readiness.readHome(folder.path, takesLate: true).map { $0.writable && ($0.freeGB ?? 0) > 0 } == true)
+        let held = Hold()
+        defer { held.done() }
+        #expect(Readiness.readVolume(folder.path, timeout: 0.05) { _ in
+            held.wait()
+            return Readiness.libraryVolume(NSHomeDirectory())
+        } == nil, "the library read was held")
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+        let home = Readiness.readHome(folder.path, takesLate: true)
+        #expect(home != nil, "the home read joined the held library read of the same path")
+        #expect(home?.writable == false)
+    }
+
+    /// B188: the engine reports a failed project save (its folder is missing: a full or unwritable folder fails the same
+    /// way) and a failed show-mode state write to readiness, and clears each once a write works.
+    @Test func aFailedSaveReachesTheReadinessContext() throws {
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        let folder = tempFile("b188-project")
+        engine.projectFile = folder.appending(path: "project.json")
+        defer { engine.autosave?.cancel() }
+        #expect(engine.readinessContext().saveFailure == nil)
+        engine.projectChanged(["name": "first", "showLock": false])  // the first save is at once (B240's test), and fails
+        engine.feedQueue.sync {}
+        #expect(engine.readinessContext().saveFailure?.hasPrefix("project not saved: ") == true)
+        #expect(engine.readinessContext().saveFolder == folder.path)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        engine.projectChanged(["name": "locked", "showLock": true])  // a lock change: saved at once, and it works
+        engine.feedQueue.sync {}
+        #expect(engine.readinessContext().saveFailure == nil, "a save that worked left the failure")
+        engine.showMode.persist(to: tempFile("b188-missing").appending(path: "show-state.json"))
+        engine.showMode.enter()
+        defer { engine.showMode.leave() }
+        #expect(engine.readinessContext().saveFailure?.hasPrefix("show mode state not saved: ") == true)
+    }
+
+    /// B188 (review): a show-mode state removal that failed at leave (the folder not writable) is tried again by the next
+    /// readiness run, on the readiness queue; once it works the failure clears, so `home` does not keep failing outside
+    /// show mode, where nothing else writes the state.
+    @Test func aFailedStateRemovalIsTriedAgainAtTheNextCheck() async throws {
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        let seen = Mutex<[String?]>([])
+        engine.readinessCheck = { context, _ in
+            seen.withLock { $0.append(context.saveFailure) }
+            return []
+        }
+        let folder = try tempDir("b188-state")
+        let file = folder.appending(path: "show-state.json")
+        engine.showMode.persist(to: file)
+        engine.showMode.enter()
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+        engine.showMode.leave()  // the removal fails
+        #expect(engine.readinessContext().saveFailure?.hasPrefix("show mode state not saved: ") == true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        engine.runReadiness()
+        #expect(await waitUntil { !seen.withLock { $0 }.isEmpty })
+        #expect(seen.withLock { $0 } == [nil], "the run did not try the removal again first")
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
+    /// B188 (second review): once stopping, a failed write is not tried again: after a restart's write failed, the retry
+    /// (show mode now off) would remove the earlier on-state file, which can still resume show mode. A removal that keeps
+    /// failing logs once, not at every readiness run.
+    @Test func aStoppingControllerKeepsItsStateFileAndLogsOnce() throws {
+        let lines = HTTPSServerLogTests.Lines()
+        let controller = ShowModeController(logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
+        let folder = try tempDir("b188-stop")
+        let file = folder.appending(path: "show-state.json")
+        controller.persist(to: file)
+        controller.enter()
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+        controller.leave()  // the removal fails
+        controller.retryFailedWrite()
+        controller.retryFailedWrite()  // and fails again, twice
+        #expect(lines.all.withLock { $0 }.filter { $0.hasPrefix("show mode state not saved") }.count == 1, "a failing removal logged at every retry")
+        controller.enter()  // fails as well: the file of the first entry stays
+        controller.stop(keepingState: true)  // the restart write fails
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        controller.retryFailedWrite()
+        #expect(FileManager.default.fileExists(atPath: file.path), "a retry while stopping removed the state file")
+    }
+
+    /// B188 (second review): a started engine that saves no project (B281: `projectFile` nil) still checks the folder it
+    /// would save to; an engine that never started checks none of its own. Paths only: nothing is read here.
+    @Test func aStartedEngineWithoutAProjectFileChecksItsFolder() {
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        #expect(engine.readinessContext().saveFolder == "")
+        engine.restartPendingFile = tempFile("b188-marker")  // as `start` sets it
+        #expect(engine.readinessContext().saveFolder == AppPaths.projectFile.deletingLastPathComponent().path)
+    }
+
+    /// B42: an output bound to a display in a mirror set warns (never blocks) and names the display; an unbound output, or
+    /// a mirrored display no output uses, does not count. Fake displays: nothing is bound to a real one.
+    @Test func aMirroredOutputDisplayWarnsByName() {
+        func display(_ uuid: String, _ name: String, mirrored: Bool) -> DisplayInfo {
+            DisplayInfo(id: 7, uuid: uuid, name: name, pixelWidth: 1920, pixelHeight: 1080, scale: 1, hz: 60, isMain: false, isBuiltin: false, modes: [], mirrored: mirrored)
+        }
+        var one = OutputConfig(id: 1), two = OutputConfig(id: 2), three = OutputConfig(id: 3)
+        one.display = DisplayIdentity(uuid: "A", name: "Epson")
+        two.display = DisplayIdentity(uuid: "B", name: "LG HDR 4K")
+        three.display = DisplayIdentity(uuid: "gone", name: "Barco")
+        let displays = [display("A", "Epson", mirrored: false), display("B", "LG HDR 4K", mirrored: true), display("C", "Sidecar", mirrored: true)]
+        let mirrored = Engine.mirrored([three, two, one], displays: displays)
+        #expect(mirrored == ["Output 2: LG HDR 4K"])
+        var context = ReadinessContext()
+        context.outputsMirrored = mirrored
+        let item = Readiness.check(context, acknowledged: []).first { $0.id == "mirroring" }
+        #expect(item?.state == .warn && item?.blocks == false && item?.detail == "mirrored: Output 2: LG HDR 4K")
+        #expect(item?.fix == "System Settings › Displays: set the display's Use as to Extended display")
+        #expect(Readiness.check(ReadinessContext(), acknowledged: []).first { $0.id == "mirroring" }?.state == .ok)
     }
 
     /// B180: show mode's PreventUserIdleDisplaySleep assertion keeps the display awake whatever `pmset` displaysleep says,
@@ -1815,6 +2299,207 @@ struct ShowControlTests {
         var stale = kept
         stale.written -= ShowModeState.maxAge + 1
         #expect(ShowModeState.decide(stale, now: kept.written) == .stale, "a stale file resumes nothing, cue included")
+    }
+
+    /// One Art-Net packet on universe 0 at `now`: the given layers' Intensity (Layer n at address (n − 1) × 64 + 1, 16
+    /// bit), every other channel 0.
+    private func console(_ store: DMXStore, intensity: [Int: UInt16], at now: Double) {
+        var data = [UInt8](repeating: 0, count: 512)
+        for (layer, raw) in intensity { (data[(layer - 1) * 64], data[(layer - 1) * 64 + 1]) = (UInt8(raw >> 8), UInt8(raw & 0xFF)) }
+        store.queue.sync { store.receive(artnet: ArtDmx(portAddress: 0, data: data), from: "desk", at: now) }
+    }
+
+    private func intensity(_ store: DMXStore, _ layer: Int, at now: Double = 0) -> (raw: UInt16, source: String)? {
+        (now == 0 ? store.snapshot() : store.snapshot(at: now)).fixtures["Layer \(layer)"]?.first { $0.key == "intensity" }.map { ($0.raw, $0.source) }
+    }
+
+    /// B334: the values the UI, OSC and MIDI set ride in the state file and come back at a resume in the place a live one
+    /// has: under ltp a console value of the new run wins wherever the console moved off the default, whether its packet
+    /// lands before or after the restore, and the restored value holds where it did not; under htp the higher wins; UI
+    /// and MIDI values count their 10 minutes from the restore. The cue's own value and a layer's Control (an action
+    /// that would run again) are not among them. Fails on the old code: no `values` in the file, no `restore`.
+    @Test(arguments: [SourcePolicy.ltp, .htp])
+    func controllerValuesSurviveARestartAndResolveAsBefore(policy: SourcePolicy) throws {
+        let before = DMXStore(patch: .standard(layers: 4, outputs: 1), logger: testLogger)
+        before.setPolicy(policy)
+        before.setCue([CueValue(fixture: .layer(4), parameter: .layer(.intensity), raw: 1000)], changed: [CueValue(fixture: .layer(4), parameter: .layer(.intensity), raw: 1000)])
+        before.queue.sync {
+            before.applyUI(.layer(1), .layer(.intensity), raw: 60000, at: 100)
+            before.apply(.setParameter(.layer(2), .layer(.intensity), raw: 20000))
+            before.applyUI(.layer(3), .layer(.intensity), raw: 40000, at: 100, source: .midi)
+            before.apply(.setParameter(.layer(1), .layer(.control), raw: 8))  // Retrigger
+        }
+        let values = ShowModeState.encode(values: before.internalValues())
+        #expect(values == ["ui": ["Layer 1/intensity": 60000], "osc": ["Layer 2/intensity": 20000, "Layer 1/control": 8], "midi": ["Layer 3/intensity": 40000]])
+
+        // enter, then a kill -9: nothing more runs
+        let url = try tempDir("fanous-b334").appending(path: "show-state.json")
+        let crashed = showMode(persistingTo: url)
+        crashed.setRestore(values: values, positions: [:])
+        crashed.enter()
+        defer { crashed.leave() }  // releases this test's assertions; the file was read before
+        let state = try #require(ShowModeState.atStart(from: url, now: Date().timeIntervalSince1970, logger: testLogger))
+        let restored = state.controllerValues
+        #expect(restored[.osc]?.contains { $0.parameter == .layer(.control) } == false, "a layer's Control is not restored")
+
+        for packetFirst in [false, true] {
+            let after = DMXStore(patch: .standard(layers: 4, outputs: 1), logger: testLogger)
+            after.setPolicy(policy)
+            let stamp = 1000.0  // taken at the start, before any packet
+            let look: [Int: UInt16] = [1: 51400, 2: 51400, 3: 51400]
+            if packetFirst {
+                // the console's first packet of the new run lands before the restore: its look still counts as later
+                console(after, intensity: look, at: 1001)
+                after.queue.sync { after.restore(restored, stamp: stamp, at: 1002) }
+            } else {
+                after.queue.sync { after.restore(restored, stamp: stamp, at: 1002) }
+                // a console at 0 everywhere: Intensity stays at its default (0), so nothing there moved
+                console(after, intensity: [:], at: 1003)
+                for (layer, raw, source) in [(1, 60000 as UInt16, "ui"), (2, 20000, "osc"), (3, 40000, "midi")] {
+                    #expect(intensity(after, layer)! == (raw, source), "\(policy): Layer \(layer)")
+                }
+                #expect(after.snapshot(at: 1002).uiExpiresIn["Layer 1"] == 600, "the UI value's 10 minutes count from the restore")
+                console(after, intensity: look, at: 1004)  // the console brings Intensity up
+            }
+            switch policy {
+            case .ltp:
+                for layer in 1...3 { #expect(intensity(after, layer)! == (51400, "dmx"), "ltp: the console moved after the restart: Layer \(layer), packet first \(packetFirst)") }
+            default:
+                #expect(intensity(after, 1)! == (60000, "ui"), "htp: the restored UI value is higher")
+                #expect(intensity(after, 2)! == (51400, "dmx") && intensity(after, 3)! == (51400, "dmx"), "htp: the console is higher")
+            }
+        }
+    }
+
+    /// B334: values and positions are written only in show mode (set while off: no file; entering writes them, a change
+    /// writes at once, the same again writes nothing), kept for a restart, gone with show mode; a stale file resumes none.
+    @Test func controllerValuesAndPositionsRideOnlyInShowMode() throws {
+        let url = try tempDir("fanous-b334").appending(path: "show-state.json")
+        let show = showMode(persistingTo: url)
+        let values: [String: [String: UInt16]] = ["ui": ["Master/intensity": 30000]]
+        let positions: [String: [String: Int]] = ["2": ["folder": 1, "file": 3, "frames": 250, "frame": 120]]
+        show.setRestore(values: values, positions: positions)
+        #expect(!FileManager.default.fileExists(atPath: url.path), "off: no file")
+        show.enter()
+        let entered = try #require(ShowModeState.load(from: url))
+        #expect(entered.values == values && entered.positions == positions)
+        #expect(entered.resumes == [1: LayerResume(key: MediaKey(folder: 1, file: 3), frames: 250, frame: 120)!])
+        #expect(entered.controllerValues == [.ui: [CueValue(fixture: .master, parameter: .master(.intensity), raw: 30000)]])
+        let moved: [String: [String: Int]] = ["2": ["folder": 1, "file": 3, "frames": 250, "frame": 145]]
+        show.setRestore(values: values, positions: moved)
+        #expect(ShowModeState.load(from: url)?.positions == moved, "a change is written at once")
+        try FileManager.default.removeItem(at: url)
+        show.setRestore(values: values, positions: moved)
+        #expect(!FileManager.default.fileExists(atPath: url.path), "the same again writes nothing")
+        show.setRestore(values: [:], positions: [:])
+        let cleared = try #require(ShowModeState.load(from: url))
+        #expect(cleared.values == nil && cleared.positions == nil, "released values and a stopped layer leave the file")
+        show.setRestore(values: values, positions: moved)
+        show.stop(keepingState: true)
+        let kept = try #require(ShowModeState.load(from: url))
+        #expect(kept.restart == true && kept.values == values && kept.positions == moved)
+        var stale = kept
+        stale.written -= ShowModeState.maxAge + 1
+        #expect(ShowModeState.decide(stale, now: kept.written) == .stale, "a stale file resumes nothing, values and positions included")
+
+        let left = showMode(persistingTo: url)
+        left.setRestore(values: values, positions: moved)
+        left.enter()
+        left.leave()
+        #expect(!FileManager.default.fileExists(atPath: url.path), "leaving show mode removes them with it")
+    }
+
+    /// B334: at start a file cut off by a crash mid-write, or of the first format, is logged and removed and the engine
+    /// starts normally; a stale one is logged and removed too. A file of an older build (no values, no positions)
+    /// resumes show mode with nothing more; one of a newer build (a key this one does not know) resumes too. A bad entry
+    /// loses only itself.
+    @Test func showStateAtStart() throws {
+        let url = try tempDir("fanous-b334").appending(path: "show-state.json")
+        let lines = HTTPSServerLogTests.Lines()
+        let logger = Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) }
+        let now = Date().timeIntervalSince1970
+        let full = #"{"on":true,"since":1,"written":\#(now),"values":{"ui":{"Layer 1/intensity":7}}}"#
+        for (json, line) in [(String(full.prefix(full.count / 2)), "unreadable show state ignored"), (#"{"on":true,"since":0}"#, "unreadable show state ignored"),
+                             (#"{"on":true,"since":1,"written":\#(now - ShowModeState.maxAge - 1)}"#, "stale show state ignored")] {
+            lines.all.withLock { $0 = [] }
+            try Data(json.utf8).write(to: url)
+            #expect(ShowModeState.atStart(from: url, now: now, logger: logger) == nil, "\(json)")
+            #expect(lines.all.withLock { $0 } == [line], "\(json)")
+            #expect(!FileManager.default.fileExists(atPath: url.path), "\(json)")
+        }
+        lines.all.withLock { $0 = [] }
+        #expect(ShowModeState.atStart(from: url, now: now, logger: logger) == nil && lines.all.withLock { $0 }.isEmpty, "no file: a normal start, no line")
+        // a file that cannot be read (here its permissions; a disk error alike) is logged and left, not removed
+        try Data(full.utf8).write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+        #expect(ShowModeState.atStart(from: url, now: now, logger: logger) == nil)
+        #expect(lines.all.withLock { $0 }.first?.hasPrefix("show state not read") == true, "\(lines.all.withLock { $0 })")
+        #expect(FileManager.default.fileExists(atPath: url.path), "an unreadable file is left")
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+        try FileManager.default.removeItem(at: url)
+
+        try Data(#"{"on":true,"since":1,"written":\#(now)}"#.utf8).write(to: url)
+        let older = try #require(ShowModeState.atStart(from: url, now: now, logger: logger))
+        #expect(older.controllerValues.isEmpty && older.resumes.isEmpty)
+        try Data(#"{"on":true,"since":1,"written":\#(now),"future":{"x":1},"values":{"ui":{"Layer 1/intensity":7}}}"#.utf8).write(to: url)
+        let newer = try #require(ShowModeState.atStart(from: url, now: now, logger: logger))
+        #expect(newer.controllerValues == [.ui: [CueValue(fixture: .layer(1), parameter: .layer(.intensity), raw: 7)]])
+
+        let values = #""values":{"ui":{"Layer 1/intensity":7,"Layer 2/intensity":70000,"Layer 1/nope":1,"Layer 1/control":8,"Timecode/control":64},"cue":{"Layer 3/intensity":5},"dmx":{"Layer 3/intensity":5},"osc":"x"}"#
+        let positions = #""positions":{"1":{"folder":1,"file":2,"frames":100,"frame":40},"2":{"folder":1,"file":2,"frames":100},"3":{"folder":1,"file":2,"frames":100,"frame":100},"0":{"folder":1,"file":2,"frames":100,"frame":1},"x":{"folder":1,"file":2,"frames":100,"frame":1},"4":"x"}"#
+        try Data(#"{"on":true,"since":1,"written":\#(now),\#(values),\#(positions)}"#.utf8).write(to: url)
+        let bad = try #require(ShowModeState.atStart(from: url, now: now, logger: logger))
+        #expect(bad.controllerValues == [.ui: [CueValue(fixture: .layer(1), parameter: .layer(.intensity), raw: 7)]])
+        #expect(bad.resumes == [0: LayerResume(key: MediaKey(folder: 1, file: 2), frames: 100, frame: 40)!])
+    }
+
+    /// B334: what the once-a-second sample writes as positions: a position saved before the restart while it still waits
+    /// for its layer's first hand-off, else the movie on air (a still or nothing: no position). Once the wait is over
+    /// (`dropPendingResumes`) it is no longer written back: the file the sample writes has no position for that layer.
+    @Test func theSampleCarriesAPendingPositionOnlyUntilItIsDropped() throws {
+        let (waiting, playing, still) = (RenderLayer(index: 0), RenderLayer(index: 1), RenderLayer(index: 2))
+        let saved = LayerResume(key: MediaKey(folder: 1, file: 3), frames: 250, frame: 120)!
+        waiting.resume.store(saved.packed, ordering: .relaxed)  // the desk chose nothing on Layer 1 yet
+        playing.mediaStatus.withLock { $0.kind = "movie"; $0.folder = 2; $0.file = 4; $0.frames = 500 }
+        playing.shownFrame.store(77, ordering: .relaxed)
+        still.mediaStatus.withLock { $0.kind = "still"; $0.folder = 2; $0.file = 5; $0.frames = 1 }
+        let layers = [waiting, playing, still]
+        let url = try tempDir("fanous-b334").appending(path: "show-state.json")
+        let show = showMode(persistingTo: url)
+        show.enter()
+        defer { show.leave() }
+        show.setRestore(values: [:], positions: Engine.positions(of: layers))
+        #expect(ShowModeState.load(from: url)?.positions == ["1": saved.entry, "2": ["folder": 2, "file": 4, "frames": 500, "frame": 77]])
+        Engine.dropPendingResumes(layers)
+        #expect(waiting.resume.load(ordering: .relaxed) == 0 && playing.resume.load(ordering: .relaxed) == 0)
+        show.setRestore(values: [:], positions: Engine.positions(of: layers))
+        #expect(ShowModeState.load(from: url)?.positions == ["2": ["folder": 2, "file": 4, "frames": 500, "frame": 77]], "the dropped position is not written back")
+    }
+
+    /// B334: a failed write logs once when it starts failing and once when it works again, not at every write.
+    @Test func aFailingStateWriteLogsOnceAndItsRecoveryOnce() throws {
+        let directory = try tempDir("fanous-b334")
+        let lines = HTTPSServerLogTests.Lines()
+        let show = ShowModeController(logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
+        show.persist(to: directory.appending(path: "gone/show-state.json"))  // a folder that does not exist: every write fails
+        show.enter()
+        defer { show.leave() }
+        for frame in 1...5 { show.setRestore(values: [:], positions: ["1": ["folder": 1, "file": 1, "frames": 10, "frame": frame]]) }
+        let failing = lines.all.withLock { $0 }.filter { $0.contains("show mode state") }
+        #expect(failing.count == 1 && failing[0].hasPrefix("show mode state not saved"), "\(failing)")
+        try FileManager.default.createDirectory(at: directory.appending(path: "gone"), withIntermediateDirectories: true)
+        for frame in 6...8 { show.setRestore(values: [:], positions: ["1": ["folder": 1, "file": 1, "frames": 10, "frame": frame]]) }
+        #expect(lines.all.withLock { $0 }.filter { $0.contains("show mode state") }.dropFirst() == ["show mode state saved again"])
+    }
+
+    /// B334: the position travels to the compositor in one word.
+    @Test func layerResumePacksIntoOneWord() {
+        for resume in [LayerResume(key: MediaKey(folder: 255, file: 255), frames: (1 << 24) - 1, frame: (1 << 24) - 2)!, LayerResume(key: MediaKey(folder: 1, file: 1), frames: 2, frame: 0)!] {
+            #expect(LayerResume(packed: resume.packed) == resume)
+        }
+        #expect(LayerResume(packed: 0) == nil)
+        #expect(LayerResume(key: MediaKey(folder: 1, file: 0), frames: 10, frame: 1) == nil && LayerResume(key: MediaKey(folder: 1, file: 1), frames: 1, frame: 0) == nil)
+        #expect(LayerResume(key: MediaKey(folder: 1, file: 1), frames: 1 << 24, frame: 0) == nil && LayerResume(key: MediaKey(folder: 300, file: 1), frames: 10, frame: 0) == nil)
     }
 
     /// B284: a hand edit loses only itself, never the resume: a bad `cue` is no current cue, a bad `held` is no held

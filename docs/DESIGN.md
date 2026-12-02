@@ -57,7 +57,9 @@ so no offline Metal toolchain is needed to build or run.
 - `fanousd` is registered as a **LaunchAgent** via `SMAppService.agent(plistName:)`
   from the shell's first launch. It runs in the logged-in user's session (a
   LaunchDaemon cannot reach the WindowServer, so it cannot drive displays).
-  `KeepAlive` restarts it within ~1 s after a crash; `RunAtLoad` starts it at
+  `KeepAlive` restarts it after a crash: at once, or 10 s after its last start
+  when it ran less than that (launchd's default `ThrottleInterval`; the plist
+  sets none, not measured here); `RunAtLoad` starts it at
   login. Auto-login is a deployment choice for unattended machines, not a
   requirement: the user starts `Fanous.app` like any app, the app starts the
   agent if it is not running. macOS asks once to allow the agent under
@@ -145,12 +147,30 @@ on every display link. Budgets are measured, not assumed (§13).
   mapping/output state) → outputs back within the boot time of the engine
   (target < 3 s on the reference machine; measured in Phase 8 soak tests).
   Playback positions are not restored; DMX re-establishes state immediately.
+- A stuck engine (B283): a watchdog thread looks every 0.5 s at the frame
+  loop (the compositor's tick count: while a driver runs it ticks at least
+  once a second, a display that gives no drawable included, B275) and at the
+  control queue (a block it posts when the last one ran). The frame loop is
+  watched from its first tick, and not while `OutputCoordinator` stops and
+  starts drivers (`driversChanging`); after that the new drawable loop ticks
+  within one period plus `nextDrawable()`'s 1 s. Time the watchdog did not
+  observe (a look later than one period: a debugger, SIGSTOP, a starved
+  thread; it runs at `.userInteractive`) is moved out of every count, so a
+  pause is no stall and a late look keeps what was seen. A loop that stands
+  still is logged at 2 s and every 10 s after, and once when it moves again.
+  Ending the engine (a prepared line written with `write(2)` to stderr and
+  appended to `fanousd.log`, then `abort()`, so launchd starts it again and a
+  crash report holds every thread's stack) is off unless
+  `settings.json` sets `watchdog.exitAfterSeconds` (5 s or more): ending the
+  engine during a show is the owner's call. Armed from the end of `start()`
+  until `stop()` begins.
 
 ### 2.4 Phase 8 as built (2026-10-24)
 
 - One engine per user: `fanousd` holds an `flock` on
   `~/Library/Application Support/Fanous/engine.lock` (pid inside) for its
-  whole run; a second start prints "already running (pid n)" and exits 75.
+  whole run; a second start prints "already running (pid n)" to stderr and
+  the unified log (not the running engine's log file) and exits 75.
   Under launchd that means the KeepAlive retry every 10 s is refused as long
   as a foreground engine owns the ports, which is the intended outcome.
 - Soak test (`scripts/soak.sh HOURS LAYERS`): `fanous-bench dmx` sends
@@ -192,7 +212,19 @@ on every display link. Budgets are measured, not assumed (§13).
 - Shell: the Engine menu shows "Engine <version> running · service installed"
   (or the approval/not-installed state) when opened, and offers Start,
   Restart and Stop Engine (stop = `SMAppService.unregister`, since a KeepAlive
-  agent only stays down when its registration goes).
+  agent only stays down when its registration goes). At launch and on Start
+  Engine the app registers an installed service afresh (which restarts the
+  engine) only when `/healthz` did not answer within 10 s and `launchctl print`
+  shows no engine process (`state = not running`, or exit 78 whatever the
+  state line; B282) and the engine's `flock` on `engine.lock` is free (the
+  app tries it without waiting and lets go at once). A job it cannot read
+  with the lock free is left alone at launch, with the sheet "Fanous cannot
+  tell whether the engine runs" and the menu "Engine state unknown", and
+  registered afresh on an explicit Start Engine. An engine that runs without
+  answering (a process in the job, or the lock held) is left running: the
+  menu reads "Engine running (pid n) but not answering on port 8443"
+  ("Engine running but not answering on port 8443" without a pid) and a
+  sheet "The engine runs but does not answer" (B183).
 - Bundle: `scripts/bundle.sh` signs with the hardened runtime and
   `scripts/entitlements.plist` (microphone for LTC, camera for capture
   devices), writes the microphone, camera and local-network usage strings and
@@ -340,11 +372,24 @@ display link's `targetTimestamp`:
 - File opens (B277): the media loader thread resolves every selection; a
   movie or still file is opened on a thread of its own
   (`org.fanous.media.open`), normally 4 at a time (a layer that leaves its
-  open for a clear or a live input frees its slot while that thread may still
-  run) and never more than 8 threads, so a file on a slow or gone volume holds
-  up only its layer. A selection that is not a file (clear, a generator, a
-  live input) is handed over at once, also while a file opens; a further file
-  selection waits for the layer's open in flight. Until a file's playback is
+  open for a clear, a live input or the clip it plays frees its slot while
+  that thread may still run) and never more than 8 threads, at most 4 of them
+  on one named root (`/Volumes/<name>`, `~/Library/CloudStorage/<name>`,
+  `/net/<host>`, by the path; the boot disk is held by the 8 alone; B365), so
+  a file on a slow or gone volume holds up only its layer, and the threads
+  stuck on one root hold up no other root's files once given up; in the first
+  2 s after 4 opens on a root that has just died, other files still wait for
+  the 4 opens at a time. A selection that is not a file (clear, a generator, a
+  live input) is handed over at once, also while a file opens, and so is a
+  selection of what the layer plays while a newer file has not come: the
+  layer goes back to it without opening it again (B514); a further file
+  selection waits for the layer's open in flight. An open the layer left
+  while it was still running is taken back when its file is selected again,
+  so rolling between that file and what the layer plays keeps one thread on
+  it; a given-up one is taken back only while no fresh open can start (all
+  slots or threads taken, or its root at its 4), and a fresh open starts for
+  it once one can; otherwise a fresh open starts at once, which opens the file
+  on a volume that came back. Until a file's playback is
   handed over, the loader's books (the live input a layer shows, its status)
   stay on what the layer shows, and a library change reopens a missing
   number or a failed open only on a layer whose selection is what it shows
@@ -525,7 +570,10 @@ Dithering to the drawable's 8-bit format uses a 64×64 blue-noise texture
     closure cost 3 per tick. With the ring full (the GPU 8 ticks behind) the
     compositor thread blocks in `waitUntilCompleted` on the oldest buffer,
     counted as `completionWaits` in `/metrics`; only headless or offscreen
-    ticking can get there, the display paths cap at 3 drawables in flight.
+    ticking can get there, the display paths cap at 3 drawables in flight
+    (except a display driver's ticks without a drawable, B275, which commit
+    too: in a GPU hang the master's thread blocks here after 8 of them and its
+    `stop()` join can time out).
     The tick's layer, output and mapped uniforms come in 9 sets, one per
     buffer that may be in flight plus the tick's own, taken in turn with every
     commit (B314): a set is written again only after the buffer that read it
@@ -601,10 +649,10 @@ Development on such a machine still works for the UI.
 
 Tiers group chips by media-engine count and GPU/bandwidth class. Layer counts
 below are **initial expectations** derived from Apple's published ProRes stream
-counts and bandwidth; they are replaced by measured numbers from
-`fanous-bench` (Phase 2) and stored per machine. The UI shows the measured
-numbers for *this* machine when available, otherwise the tier expectation
-labelled "not yet benchmarked".
+counts and bandwidth, and measured numbers from `fanous-bench` (Phase 2) where
+they exist. They are guidance for the operator: nothing reads them. The layer
+limit is the constant 32 on every Mac for 1.0 (owner, 2026-12-01; B145), and the
+UI does not show per-machine numbers or a "not yet benchmarked" label.
 
 | Tier | Chips | Media engines (Apple spec) | Expected max layers, canvas 1080p60 | Expected max layers, canvas 4K60 | Notes |
 |---|---|---|---|---|---|
@@ -814,7 +862,7 @@ three existing modes and their footprints alone.
   switches, merge modes, AcnPriority, every other command: Fanous is not
   programmed over Art-Net) and answered with an ArtPollReply, as the
   specification asks. ArtPollReply's GoodOutput bit 3 ("merging") stays
-  clear: Fanous does not merge. A sender's silence counts from its last
+  clear in this mode, the default; the merge modes of §6.5a set it. A sender's silence counts from its last
   packet that passed the sequence gate. A console that changes its Physical
   value is a new sender (with a standby present, a third); two senders
   behind one address and Physical value are one sender. Before B306 the
@@ -827,8 +875,9 @@ three existing modes and their footprints alone.
   status bar. Hold-vs-release is a project setting (per universe, §6.5a). An
   Art-Net standby's packets keep the universe alive (B306), so it is not lost
   while the standby streams and the owner is silent.
-- The server answers `ArtPoll` with `ArtPollReply` (name, IP, port
-  addresses; unicast back to the poller, one reply per Net/Sub-Net group of
+- The server answers `ArtPoll` with `ArtPollReply` (name; IP, BindIp and MAC
+  of the interface whose subnet holds the poller, the longest mask when
+  several do, else the first non-loopback one, B166; port addresses; unicast back to the poller, one reply per Net/Sub-Net group of
   four ports). It sends no sACN universe discovery in v1 as it only
   receives; E1.31 universe discovery packets it receives are ignored (not
   parsed).
@@ -843,12 +892,95 @@ three existing modes and their footprints alone.
 
 ### 6.5a Per-universe settings as built (2026-10-26, B28)
 
+- **Two Art-Net senders** (`artnetMerge`, B502, an owner request): `standby`
+  (§6.5, the default and the safe one for this fixture), or the
+  specification's merge (Art-Net 4, Document Revision 1.4dp, printed pages
+  64–66): `htp`, per slot the higher of the two senders' values (the
+  specification's default merge mode, AcMergeHtp on page 42), or `ltp`. Two
+  sources at most, a third ignored and counted (spec, p. 66). Each rule is
+  marked: "(spec, p. N)" where the specification says it, "(ours)" where it is
+  silent or we depart from its letter:
+  - LTP (ours: the specification names it, p. 42, and does not define it): a
+    packet writes into the merged frame the slots that differ from its
+    sender's own previous frame, so a sender repeating an unchanged value
+    takes nothing back.
+  - A join (ours): a joining sender's first frame only sets its LTP baseline
+    and writes nothing, so a console that boots with zeros, or comes back
+    after it left the merge (10 s silent), does not black the universe; its
+    changes win from then on. A console back within the hold is still in the
+    merge, and its first frame writes the slots that differ from its last one.
+  - An only source (ours): alone, after the other left, after a cancel's
+    discard ended, or a newcomer after a lone sender gave way, it shows its
+    full frame.
+  - A lone sender (ours): one that was the only sender and has been silent
+    for the takeover time (the loss timeout, at least 4.5 s, as in `standby`)
+    is no longer a sender. A newcomer after a lone sender has been silent
+    past the loss timeout (but not the takeover time): where the loss
+    handling replaced the frame (Hold on signal loss other than Hold last
+    values), the old sender gives way at once, so a frame the universe
+    already dropped never comes back; where the frame is held, the newcomer
+    joins and the old sender leaves after the takeover time from its own last
+    packet, not the 10 s hold, unless it sends again first. A lone sender on
+    a 4 s keep-alive with Hold last values stays a member; with Go to zero
+    and a 2.5 s timeout it already goes black between keep-alives, so a
+    newcomer then makes it give way and it rejoins at its next keep-alive.
+  - A leave (spec, p. 66, for the 10 s hold; ours for the rest): a merge
+    member silent for 10 s (`ArtNetUniverseState.mergeHold`) leaves, at a
+    packet or at the 0.5 s tick, and the other's full frame shows (the
+    visible jump; in LTP, a slot the leaver set falls to the other's value).
+    Both silent past the hold at once: the one seen last stays and the last
+    merge result holds (spec, p. 66). The universe's own loss handling (its
+    last packet against its loss timeout) starts only when neither sender
+    sends, so it can fire while two silent senders are still held. A leave
+    reaches the layers at that tick; a mode change at once, on a universe
+    that is receiving (a lost universe's held values are not restamped, so
+    newer UI values keep their layers under latest change wins). A leave and
+    a join in one packet (a third address's packet drops a member silent past
+    the hold and joins) are both reported, the leave first.
+  - AcCancelMerge (spec, p. 65, for the command; ours for the rule): it counts
+    only from one of the two senders (as in `standby`, §6.5); the asker's
+    next accepted packet makes it the only source with its full frame, and
+    every other address is discarded (counted as received, so the universe
+    is not lost; not applied) while the canceller is live. The discard ends
+    when the canceller has been silent for 10 s, or when the mode is changed;
+    then the next sender is the only source. A discarded third address is not
+    counted as ignored. (The specification keeps the discard for ever and lets
+    the next ArtDmx from anyone end the merge.)
+  - A mode change (ours) flushes nothing (sACN is untouched): the Art-Net
+    senders carry over with their last frames as baselines; the merged frame
+    starts as what was shown (HTP: the maximum at once); back to `standby`,
+    the first of the two is in control.
+  - A pair keyed on sACN (ours): `S n` with pair `A x` merges in `S n`'s
+    entry; the bare wire entry `A x`, when it has no settings of its own,
+    takes `S n`'s mode, so it does not read "A (B standby)" or raise a
+    conflict; GoodOutput for port-address x is "merging" if any universe it
+    feeds merges and "LTP" if any is set to `ltp`.
+  Source text: "A + B (HTP)", "A + B (LTP)", "A (B discarded)" during a
+  discard; `conflict` is false. Notices, logged at most once a minute per
+  universe and kind: a sender joined the merge, a sender left after the hold
+  (naming it), both stopped. ArtPollReply sets GoodOutput bit 3 ("merging")
+  on a port while two senders merge and bit 1 ("merge mode is LTP") on a port
+  set to `ltp` (page 29); it is not sent unasked when a merge starts (the
+  specification asks for that when ArtPoll's flags request it). The mode is
+  set in Fanous only: ArtAddress AcMergeLtp/AcMergeHtp are ignored. An
+  unknown `artnetMerge` value refuses that universe's whole entry (it runs
+  the defaults, logged, as for every field); an engine from before B502 runs
+  `standby` and drops the key when that universe is edited. The merged frame
+  is 512 bytes written in place: no allocation per packet. Not safe for a
+  main and a backup: a 16-bit pair can take its coarse byte from one console
+  and its fine byte from the other, a clip number is the higher of two
+  (HTP), Master Control at Blackout wins (HTP); under LTP the console that
+  last moved a channel has it, per byte of a 16-bit pair. For two consoles
+  that control different layers or parameters of one universe.
+
 - The project's `/universes` list holds one entry per changed universe,
   keyed by the patch's universe id: `protocol` (`artnet | sacn | both`),
   `interface` (`any`, a BSD name or an IPv4 address of the Mac),
   `holdOnLoss` (`hold | zero | internal`), `lossTimeout` (1–60 s; consoles
   that send only on change repeat every 0.8–1 s), `sacnPriorityMode`
-  (`highest | htp`) and `pair`. A universe without an entry runs the
+  (`highest | htp`), `artnetMerge` (`standby | htp | ltp`, B502; written
+  only when not `standby`, so older entries read and write the same) and
+  `pair`. A universe without an entry runs the
   defaults (own protocol, any interface, hold, 2.5 s, highest), which are the
   behaviour before B28; an entry set back to the defaults is removed.
   `universe.set {id, path, value}` (programmer, refused under show lock,
@@ -1523,11 +1655,16 @@ route (`{folder: 0, file, syphon: "App/Server"}`) is gone since 2026-11-06:
 screen) is skipped with a warning.
 `Syphon/SyphonCatalog.swift` follows Syphon's directory (an unconnected
 `SyphonInput` for its announce/update/retire notifications, which need the
-main run loop) and gives each new server the lowest free number; a server that goes keeps
+main run loop). Since B343 (owner decision 2026-12-01) a server gets a number only when it
+is picked: `syphon.number {server}` (programmer, refused under show lock and in show mode, not undoable) gives a running server
+listed in `live.syphon.unnumbered` the lowest free number in the project, which the catalog adopts; until then
+no layer, cue or console can select it, since all of them select by number. Numbers a project already has are
+kept. A server that goes keeps
 its number (`running` false), one that returns with
-the same app and server name takes it again, a rename keeps it, past 20 a new
-server gets none (`live.syphon.unnumbered`). Identity while running is the directory's UUID, so two
-servers with one name (two engines' canvases) get a number each and connect
+the same app and server name takes it again, a rename keeps it, past 20 a pick
+is refused. Identity while running is the directory's UUID, so two
+servers with one name (two engines' canvases) that have a number each (from before B343: a second one
+cannot be picked while the first has a number) connect
 to the right one (`SyphonInput.connect(uuid:)`); the engine's own canvas
 server is left out. Since B340 the canvas is announced in the Syphon
 directory only by an engine with the network on; every other server is private
@@ -1567,7 +1704,8 @@ number the value lacks is dropped (so undo, redo and a loaded version free numbe
 too), a running server always keeps its number, an entry on it is dropped and
 written back, a new entry with a running server's name on another number is
 dropped (it would take that server to the lower number at the next restart), and
-a freed number goes at once to a server waiting past the 20.
+a freed number waits for the next pick (B343: `syphon.number`; before, it went at
+once to a server waiting past the 20).
 
 Since B73 step 1b: `Media/LiveCatalog.swift`, `LiveCatalog(.syphon, …)`; the B61/B69 notes above keep the old names as history.
 
@@ -1625,8 +1763,10 @@ by kind so a console operator can tell them apart:
 | 21–28 | whole displays (the Mac's own, a second Mac's HDMI into a capture card is a capture device) | `screens: {"21": {uuid, name}}` |
 | 29–32 | windows of other apps (slides in a window, a lyrics app): later, see below | `windows: {"29": {app, title}}` |
 
-Numbers are given the way Syphon servers get theirs (B61, B69): the lowest
-free number of the range when the engine first sees the device, kept in the
+Numbers are kept the way Syphon servers keep theirs (B61, B69), but given
+without a pick: cameras and displays get the lowest free number of the range
+when the engine first sees the device (a Syphon server only when it is
+picked, B343), kept in the
 project, back by identity (`AVCaptureDevice.uniqueID`, `CGDisplay` UUID)
 after a restart, freed by `capture.forget {file?}` (programmer, undoable,
 refused for a running device and under show lock), `gone` until seen again.
@@ -2491,8 +2631,12 @@ applied entirely on the GPU in the final output pass" is satisfied.
 - `OutputCoordinator` binds project outputs to displays by UUID, owns one
   window per display, drives the compositor from the clock-master display and
   presents the other displays from the latest completed canvas on their own
-  threads; drivers join on stop so the compositor never ticks twice. Without
-  a bound output the compositor runs headless. `DisplayManager` enumerates
+  threads; drivers join on stop (at most 1 s). A driver that did not join may
+  still be in a tick when the next one starts, so the tick admits one thread
+  at a time with a compare-exchange that never waits: a later driver's ticks
+  are skipped and counted while the stray is in one, and a late tick whose
+  target is a whole interval or more behind the last one is skipped too (B276).
+  Without a bound output the compositor runs headless. `DisplayManager` enumerates
   displays with `CGDisplayCreateUUIDFromDisplayID` and debounces
   reconfiguration callbacks (300 ms).
 - Commands `output.add/remove/set` (JSON-pointer edits validated as a whole),
@@ -4154,7 +4298,12 @@ server → client   binary frames: [u8 kind][u32 streamId][payload]   kind 1 = H
   queue (the streamer is made outside the lock, like `attach`'s), in one
   step under the lock: off the fallback, onto the new streamer, whose
   `stream` description and first key frame come with its first frame (as
-  after a rebuild). Measured: description 53 ms after the close, longest gap
+  after a rebuild). Oldest first is checked at that step (B253): a viewer
+  does not move while an older waiting one could, and the walk repeats after
+  a move, so room that appears in the middle of a walk (another release, its
+  own move) goes to the oldest; an older viewer whose streamer cannot be made
+  holds no one back. A new `sub` can still take a free encoder before the
+  walk runs. Measured: description 53 ms after the close, longest gap
   between frames 63 ms. The browser keeps a refused subscription (no JPEG
   re-subscribe while its frames come) and switches to its H.264 decoder when
   that description comes (B86), or re-subscribes as JPEG after 5 s without
@@ -4333,9 +4482,13 @@ arrows (±1 fine, ±10 coarse with Shift, ±0.1 with Alt).
   configuration travels as a `stream` text message (base64 avcC) whenever the
   parameter sets change.
 - Documents: `project` (schema, name, showLock, layerCount, patch, policy,
-  library.root, ui) autosaved to `project.json` 2 s after the last command,
-  and a change not yet saved is written at the start and again at the end of a
-  clean stop (B243; a crash or a kill still loses up to 2 s);
+  library.root, ui) autosaved to `project.json` 2 s after the last command
+  but at most 10 s after the first unsaved one, a failed save kept and tried
+  again 10 s later (B322), and a change not yet saved is written at the start
+  and again at the end of a clean stop (B243; a crash or a kill still loses up
+  to 10 s); just before the last flush the store closes: every later command
+  is refused (`stopping`) and every engine correction dropped, so no change
+  can commit after it (B244);
   `live` (engine, metrics, dmx, layers, ingest, library, clients, security)
   rebuilt at 10 Hz and diffed, so one patch per 100 ms carries only changes.
   Commands are diffed into forward/inverse patches (`StateStore`), which gives
@@ -4374,7 +4527,9 @@ arrows (±1 fine, ±10 coarse with Shift, ±0.1 with Alt).
   library, ingest, the channel map, metrics, `/healthz`, the session and
   login/logout, and it mutates state itself (`POST /api/ingest`, its
   cancel/remove, `PUT /api/upload/…`, `POST /api/library/folder`,
-  `POST /api/library/rescan`, login/logout); REST has no Origin
+  `POST /api/library/rescan`, login/logout). Since B171 the folder, ingest
+  and upload routes are refused under show lock too (409 with the
+  `showLocked` text); cancel, remove and rescan are not. REST has no Origin
   check, so its CSRF protection is the `SameSite=Strict` cookie. The full
   route table with roles is `docs/user/reference/api.md`.
 - The protocol sketch above omits `role` in `hello` (read; default
@@ -4939,11 +5094,21 @@ with public APIs:
   .userInitiated, .idleDisplaySleepDisabled)` (also disables App Nap for the
   engine); the shell adds the same assertions while visible.
 - Output windows at `CGShieldingWindowLevel`, cursor hidden over outputs,
-  desired display modes applied (§9.6). Not built (B42): the mirroring check.
+  desired display modes applied (§9.6); an output display in a mirror set
+  is a readiness warning (`mirroring`, B42).
 - Ingest paused, and library thumbnails wait until show mode ends (B325;
-  always; no setting). Not built (B42): library rescans
-  reduced to manual, log level `warning`, thumbnails at 1 fps, preview
-  encoders capped.
+  always; no setting). Log level `warning` on every sink (file, unified log,
+  stderr; a level check is one atomic load), back to the configured level on
+  leaving, and on a resume only at the end of start, so the start steps are
+  logged (B66); every warning or error has its end in the log: a line that
+  ends one is a warning (info at a normal start). Live layer thumbnails at
+  1 fps, except while a CITP console streams a layer (part of the show).
+  Preview encoders capped at one per canvas (the canvas's own stream when it
+  encodes, else the busiest, then largest), the other H.264 viewers on the
+  limit's fallback, starting at a key frame after their description, and
+  back on leaving; a viewer with nothing of its target or canvas to share
+  keeps or gets its own (all B42). Not built: library rescans reduced to
+  manual (B552).
 - The status bar's reds follow the show lock, not show mode (§12): dropped
   frames, a lost timecode and a missing output. A patched universe's DMX loss
   is red with or without either.
@@ -4954,13 +5119,14 @@ with public APIs:
 
 **Readiness check** (runs on entering show mode, re-checked every 30 s, each
 item with a one-line fix): on AC power; thermal state nominal; free disk > 10
-%; memory headroom; all patched universes receiving; "Camera permission
+%; the project folder writable (`home`: the last project save and show-state
+write worked and its volume has 1 GB free, B188); memory headroom; all patched universes receiving; "Camera permission
 granted" and "Screen recording granted" (`camera` and `screen`, only for
 inputs a layer shows or a scene entry names, the screen warning while in use and granted; B73 steps 2b and 3,
 B122; §8.2.1) and "Microphone permission granted" (`microphone`, only while
 timecode is on LTC; B137 step 2; "Audio device connected" is designed in
 §12.1, not built); all outputs bound and in the desired mode;
-no decoder errors; library on a local volume; Spotlight indexing of the
+no output display mirrored (a warning); no decoder errors; library on a local volume; Spotlight indexing of the
 library volume (`mdutil -s` state read via `MDQuery`/`mdutil` output) off or
 acknowledged; automatic macOS updates state (read from
 `com.apple.SoftwareUpdate` defaults) acknowledged; Time Machine not currently
@@ -5115,7 +5281,7 @@ diffs the map against what each was last sent on a 50 ms tick: per address at
 most 20 messages/s, latest wins, at most 200 messages per subscriber per tick
 (rotating). The tick runs only while a confirmed subscriber or a fixed target
 with a prefix under `/fanous` exists, and only after `Engine.start` finished.
-Every cue go invalidates `/fanous/cue` so it is re-sent unchanged. Output is OSC
+Every cue go, back or go-to that is taken invalidates `/fanous/cue` so it is re-sent unchanged (a refused one sends nothing, B324). Output is OSC
 bundles with timetag 1 (a real timestamp would be delayed by a receiver whose
 clock runs behind) packed under 1 200 bytes. A subscriber whose port is its
 source port, and the fixed target once it sends from that port, are answered on
@@ -5296,10 +5462,14 @@ grandMA3 onPC, Eos Nomad and MagicQ during Phase 7.
   re-plug; previous modes persisted in `display-modes.json` and restored on
   the next start after a crash outside show mode; unavailable modes are a non-blocking `warn` readiness item).
   **Show mode survives a crash (as built 2026-10-26):** `show-state.json`
-  (`{on, since, written, restart?, cue?, cueNumber?, held?}`; files with the earlier `boot` key still load) is written
+  (`{on, since, written, restart?, cue?, cueNumber?, held?, values?, positions?}`; files with the earlier `boot` key still load) is written
   on entering (inside the controller's state lock, refreshed every 30 s, and on the feed queue when the
   cue list's state changes, only the newest of a burst: `cue` and `cueNumber` the current cue, `held` the values the
-  cues hold by owning cue id, `"Layer 1/intensity"` → raw, a running fade at its target, B284) and
+  cues hold by owning cue id, `"Layer 1/intensity"` → raw, a running fade at its target, B284; and, sampled once a
+  second on the feed queue while show mode is on and once at its enter (the values through
+  `DMXStore.internalValues()`, which copies only resolvers holding one), written only when changed, `values` the UI, OSC and MIDI values by source and
+  `positions` each layer's movie by layer number as `{folder, file, frames, frame}`, B334; both optional: an older build
+  ignores them and this one restores nothing from a file without them) and
   removed on leaving. `Engine.stop` leaves show mode, so SIGTERM (launchd stop,
   Stop Engine, Stop Engine and Quit, logout, bootout) clears it; once the stop
   has begun, entering is refused. Engine › Restart Engine (and the shell's
@@ -5310,7 +5480,8 @@ grandMA3 onPC, Eos Nomad and MagicQ during Phase 7.
   At start the file resumes show mode when its last write is less than 2 h
   old, whether the engine died or the Mac (B186: a crash nobody restarted no
   longer resumes days later; a write time in the future is stale too);
-  otherwise "stale show state ignored" and it is removed. Resuming pauses ingest before
+  otherwise "stale show state ignored" and it is removed, as is a file that does not decode ("unreadable show state
+  ignored"). Resuming pauses ingest before
   it starts and re-enters show mode before the outputs and display modes come
   up, with every normal side effect and without the readiness refusal; readiness
   runs at the first display sync. The log says "show mode resumed after an
@@ -5322,8 +5493,16 @@ grandMA3 onPC, Eos Nomad and MagicQ during Phase 7.
   nearest cue numbered before `cueNumber` (B284, "cue position resumed"), applied in one step with
   the list so only the resumed state is reported; no fade, no follow, timecode unarmed until its
   next frame. A field or a `held` entry that does not decode is left out; show mode still resumes. `Engine.stop` stops the cue runner
-  and drains the feed queue before the show state is kept. Playback positions and values a console
-  or the UI set are not restored (B334). The first
+  and drains the feed queue before the show state is kept. B334: after the resumed cue values (the
+  runner's queue flushed first, so a value that had replaced a cue value in the one internal slot replaces it again)
+  `values` go back into their resolver slots stamped with a time taken before the receivers start, so under ltp every
+  console value of the new run is later and wins where the console sends other than the default, whichever lands
+  first; the UI/MIDI expiry counts from the start; a layer's Control (momentary actions) is left out. `positions` go to
+  `RenderLayer.resume` (one atomic word) before any layer can load: the layer's first hand-off takes it, whatever it
+  brings, and when it brings that file with that length, not in Timecode mode and not following a sync master already
+  heard, starts the clock there (a once mode at its end stays finished); 15 s after the start (150 feed ticks) every
+  position still waiting is dropped, so a clip cued later starts at its in point and the sample no longer carries it. The restored state is the last sample, up to 1 s before the stop; the downtime is not
+  made up. Values a console set return with its next packet; acknowledgements and logins are not kept. The first
   display sync is then an apply, not a restore: displays already in their show
   mode are not switched and the ledger is kept for the restore on leaving (no
   flip-flop). The show lock lives in the project document; a lock change is
@@ -5847,7 +6026,9 @@ differs from the text above:
   mixed pair decodes the other's packets (no decode errors) and keeps the
   behaviour of its own version as a slave.
 - `live.sync` carries packet totals (`packetsIn`, `packetsOut`,
-  `packetsDropped` since B123, `decodeErrors`) and the machine id instead of `packetsPerSecond`; the UI
+  `packetsDropped` since B123, `decodeErrors`, `sameIdPackets` since B179: packets with this machine's id from a
+  source port other than this engine's sender, so another Mac with a copied `install-uuid`; discarded, counted and
+  logged once a minute) and the machine id instead of `packetsPerSecond`; the UI
   shows the totals. A master's `name` is shown for masters on this machine only.
 - The two-engine check of §23.5 is manual (`docs/DEVELOPMENT.md`); the bench
   numbers are printed by `SyncCompositorTests`, which asserts no allocation.

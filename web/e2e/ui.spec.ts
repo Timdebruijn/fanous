@@ -254,6 +254,15 @@ test('patch: Hold on signal loss is set on the universe in the Universes panel, 
   await expect(row).toContainText('Go to zero');
   await page.getByRole('banner').getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(row).toContainText('Hold last values');
+  // B502: two Art-Net senders, standby by default, merged where set so; the row is closed again after the reload
+  await row.click();
+  await expect(row).toHaveAttribute('aria-expanded', 'true');
+  await expect(universes.getByLabel('Two Art-Net senders')).toHaveValue('standby');
+  await universes.getByLabel('Two Art-Net senders').selectOption('htp');
+  await expect(row).toContainText('Art-Net HTP merge');
+  await expect(universes.getByText('Two consoles are merged per channel')).toBeVisible();
+  await page.getByRole('banner').getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(row).not.toContainText('merge');
 });
 
 test('patch: the Layers block is laid from A 0.0.2 in one step, and one Undo puts the patch back', async ({ page }) => {
@@ -478,9 +487,10 @@ test('media: folder 0 lists the generators and the Syphon servers, and puts one 
   await openScreen(page, 'Media');
   await page.getByRole('button', { name: /^0 Built-in and live inputs/ }).click();
   await expect(page.getByRole('heading', { name: '0 · Built-in and live inputs' })).toBeVisible();
-  // no other app publishes Syphon on CI; on a workstation other engines may (this engine's own canvas is never listed)
+  // no other app publishes Syphon on CI; on a workstation other engines may (this engine's own canvas is never listed).
+  // B343: only numbered servers are listed here; one without a number is named in a note and numbered on Inputs
   const servers = page.getByRole('list', { name: 'Syphon servers (150–169)' });
-  await expect(page.getByText(/^No Syphon servers running\./).or(servers)).toBeVisible();
+  await expect(page.getByText(/^No numbered Syphon servers\./).or(servers)).toBeVisible();
   await page.getByRole('list', { name: 'Built-in content' }).getByRole('button', { name: /^110 Test card/ }).click();
   await page.getByLabel('Play on layer').selectOption({ label: 'Layer 1' });
   await expect(page.getByText('Layer 1 now shows 0 / 110 · Test card (timecode, frame flags).')).toBeVisible();
@@ -491,14 +501,22 @@ test('inputs: key 3 opens the Inputs screen with the live groups; Media folder 0
   await expect.poll(() => page.evaluate(() => location.hash)).toBe('#/inputs');
   await expect(page.getByRole('heading', { name: 'Inputs', exact: true })).toBeVisible();
   // no other app publishes Syphon on CI; on a workstation other engines may (this engine's own canvas is never listed)
-  await expect(page.getByText(/^No Syphon servers running\./).or(page.getByRole('list', { name: 'Syphon servers (150–169)' }))).toBeVisible();
+  // B343: servers without a number have a list of their own, which can show next to the numbered one
+  await expect(
+    page
+      .getByText(/^No Syphon servers running\./)
+      .or(page.getByRole('list', { name: 'Syphon servers (150–169)' }))
+      .or(page.getByRole('list', { name: 'Syphon servers without a number' }))
+      .first(),
+  ).toBeVisible();
   await expect(page.getByRole('complementary', { name: 'Selected input' })).toContainText('Select an input');
   // audio inputs (B137 step 2): listed, or none on a runner without one; never put on LTC here, which would ask for
   // the microphone on a workstation
   await expect(page.getByText(/^No audio inputs found\./).or(page.getByRole('list', { name: 'Audio inputs' }))).toBeVisible();
   await openScreen(page, 'Media');
   await page.getByRole('button', { name: /^0 Built-in and live inputs/ }).click();
-  await expect(page.getByRole('link', { name: 'Inputs screen' })).toBeVisible();
+  // the heading's caption: the note on Syphon servers without a number links to Inputs too
+  await expect(page.locator('.toolbar').getByRole('link', { name: 'Inputs screen' })).toBeVisible();
   await expect(page.getByRole('button', { name: /^Forget/ })).toHaveCount(0);
   await openScreen(page, 'System');
   await expect(page.getByRole('list', { name: 'Capture permissions' })).toHaveCount(0);

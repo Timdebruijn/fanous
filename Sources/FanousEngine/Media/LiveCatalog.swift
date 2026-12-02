@@ -9,7 +9,8 @@ import Synchronization
 
 /// Numbered live inputs of folder 0 (B61, B73): the Syphon servers of other apps (files 150–169), capture
 /// devices (1–20), displays (21–28) and, to come, windows (29–32), numbered as they appear (the lowest free number), so a console
-/// or the UI selects one like a generator. One that goes keeps its number (not running); one that comes back with the
+/// or the UI selects one like a generator. A Syphon server gets a number only once it is picked (`syphon.number`, B343): every
+/// app on the Mac may announce servers, and twenty numbers fill up with servers nobody plays. One that goes keeps its number (not running); one that comes back with the
 /// same identity takes its old number again. The numbering is kept in the project (`/syphon`, B69, or the kind's
 /// `rawValue`): the catalog starts from it, so numbers survive an engine restart. `syphon.forget` (`capture.forget`) frees a number;
 /// undo, redo and loading a version also drop the not-running numbers the restored project lacks.
@@ -111,10 +112,12 @@ public final class LiveCatalog: @unchecked Sendable {
     }
 
     public var entries: [Entry] { state.withLock { $0.entries } }
-    /// Running sources past the range, by label: they get a number when a forget frees one.
-    public var unnumbered: [String] {
+    /// Running sources without a number, by label: a Syphon server nobody picked yet (B343), or a source past the range,
+    /// which gets a number when a forget frees one.
+    public var unnumbered: [String] { unnumberedEntries.map(\.label) }
+    public var unnumberedEntries: [Entry] {
         state.withLock { s in
-            s.running.filter { info in info.runtimeID?.isEmpty == false && !s.entries.contains { $0.runtimeID == info.runtimeID } }.map(\.label)
+            s.running.filter { info in info.runtimeID?.isEmpty == false && !s.entries.contains { $0.runtimeID == info.runtimeID } }
         }
     }
     public func entry(file: Int) -> Entry? { state.withLock { $0.entries.first { $0.file == file } } }
@@ -265,9 +268,16 @@ public final class LiveCatalog: @unchecked Sendable {
         return entries != before
     }
 
+    /// `numbers` with `server` on the lowest free number of its kind, as a pick gives it (`syphon.number`, B343); nil when
+    /// every number is taken.
+    public static func picking(_ server: Entry, in numbers: [Entry]) -> [Entry]? {
+        guard let file = server.kind.files.first(where: { file in !numbers.contains { $0.file == file } }) else { return nil }
+        return numbers + [Entry(kind: server.kind, file: file, source: server.source, name: server.name)]
+    }
+
     /// The numbering rules; true when anything changed. Sources back by identity first, then (capture) a device whose
     /// model and name match exactly one entry not running takes that number and the entry its new uid, then the others
-    /// get the lowest free number in the order they appeared.
+    /// get the lowest free number in the order they appeared, except Syphon servers (B343).
     static func assign(_ entries: inout [Entry], running: [Entry]) -> Bool {
         let before = entries
         let alive = Set(running.compactMap(\.runtimeID))
@@ -302,13 +312,14 @@ public final class LiveCatalog: @unchecked Sendable {
                 entries[i].runtimeID = info.runtimeID
                 entries[i].gone = false
                 entries[i].inUse = info.inUse
-            } else if let file = info.kind.files.first(where: { file in !entries.contains { $0.file == file } }) {
+            } else if info.kind != .syphon, let file = info.kind.files.first(where: { file in !entries.contains { $0.file == file } }) {
                 var entry = info
                 entry.file = file
                 entries.append(entry)
                 entries.sort { $0.file < $1.file }
             }
-            // past the range a new source gets none (`unnumbered`) until a forget frees one
+            // past the range a new source gets none (`unnumbered`) until a forget frees one; a Syphon server none until it
+            // is picked (B343: the project then names it, and it is back by identity above)
         }
         return entries != before
     }

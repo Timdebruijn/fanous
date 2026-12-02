@@ -43,10 +43,12 @@ installed" when all is well ([The user interface](ui.md#menus-of-the-app-window)
 1. Wait 15 seconds: macOS restarts the engine by itself. Done when the
    status bar reads "Show mode resumed after the engine restarted at
    HH:MM" and the projectors show a picture.
-2. Log in again on every iPad; the logins did not survive the restart.
+2. Log in again on every iPad; the logins did not survive the restart (each
+   one says "Logged out: you are …, no longer …").
 3. The cue that was current is current again with the values the cues
-   held; clips start from their first frame (except on layers that chase
-   timecode) and a timecode trigger that fell meanwhile did not fire: Go
+   held and the values set from the UI, OSC and MIDI; clips play on from
+   where they were (up to a second back); the console's values return with
+   its next packet; a timecode trigger that fell meanwhile did not fire: Go
    fires the next cue.
 4. Programmer, System screen: acknowledge again what the red banner "Show
    mode is on with blocking items" names; acknowledgements did not survive
@@ -63,15 +65,22 @@ has arrived yet, "Engine unreachable: …; retrying" (yellow) when the
 connection failed before any data, or the red "Connection lost · … · values
 shown are stale" after data had arrived; the red one goes off for a moment
 at each retry. The app window shows a blank page when the engine is down at
-launch and retries every second by itself.
+launch and retries every second by itself. When the engine runs but has not
+answered for 10 seconds, the app says so instead ("The engine runs but does
+not answer", with its pid when known) and leaves it running; when it can
+read neither the engine's state nor find it running, it says "Fanous cannot
+tell whether the engine runs" and leaves it alone too.
 
 ```mermaid
 flowchart TD
   start["Engine menu, first line"] --> line{"The two halves read?"}
   line -- "running · service installed" --> conn["The engine is fine: the connection (below)"]
-  line -- "not running · service installed" --> log["Engine › Open Logs: the newest lines"]
-  log -- "HTTPS listener failed; trying again" --> port["Another program holds port 8443: the engine runs without its UI.<br>Quit that program: the UI is back within 5 s"]
-  log -- "a crash report, or nothing recent" --> startit["Start Engine; after a crash macOS restarts it by itself (10 s after a quick crash)"]
+  line -- "running (pid n) but not answering on port 8443" --> log["Engine › Open Logs: the newest lines"]
+  log -- "HTTPS listener failed; trying again" --> port["Another program holds port 8443: the engine runs without its UI.<br>lsof -nP -iTCP:8443 -sTCP:LISTEN names it; quit it: the UI is back within 5 s"]
+  log -- "no new lines: the engine hangs" --> restart["Restart Engine (the outputs go black for a moment)"]
+  line -- "running but not answering on port 8443" --> log
+  line -- "not running · service installed" --> startit["Start Engine; after a crash macOS restarts it by itself (10 s after a quick crash)"]
+  line -- "state unknown · service installed<br>(at launch: Fanous cannot tell whether the engine runs)" --> again["No engine runs (its lock is free): Engine › Open Logs, then Start Engine registers the service afresh"]
   line -- "service needs approval in Login Items" --> approve["System Settings › General › Login Items & Extensions › Allow in the Background: Fanous on, then Start Engine"]
   line -- "service not installed" --> install["Start Engine registers and starts it"]
   line -- "service plist missing" --> reinstall["The app is damaged: reinstall it"]
@@ -83,18 +92,34 @@ on that device, and macOS's Local Network permission granted to Fanous.
 `https://127.0.0.1:8443/healthz` in a browser on the Mac answers a short
 JSON with `"status":"ok"` when the engine answers (the browser warns about
 the certificate first); the Engine menu uses the same address with a
-one-second timeout, so a hung engine also reads "Engine not running".
+one-second timeout, and when the engine does not answer but its process
+lives (port 8443 held by another program, or a hung engine) it reads
+"Engine running (pid n) but not answering on port 8443".
 
-Do not press **Start Engine** on a hunch while the show runs: when an
-engine runs but does not answer within 10 seconds (port 8443 held by
-another program, or hung), Start Engine restarts it, and the outputs go
-black for a moment. Read the log first. A port held by another program
+Opening the app and **Start Engine** never stop an engine that lives: one
+whose process macOS shows, or that holds the engine's lock
+(`engine.lock`, held by `fanousd` for as long as it runs), and that does
+not answer within 10 seconds is left running, with the dialog "The engine
+runs but does not answer". When macOS shows no engine process and the lock
+is free, the app registers the background service afresh and starts it.
+When macOS's answer cannot be read and the lock is free, opening the app
+changes nothing and says "Fanous cannot tell whether the engine runs" (the
+menu reads "Engine state unknown"); **Start Engine** then registers the
+service afresh, as you asked for it. **Restart Engine** always restarts it,
+and the outputs go black for a moment: read the log first.
+
+Which program holds port 8443: in Terminal,
+`lsof -nP -iTCP:8443 -sTCP:LISTEN` (the engine itself reads `fanousd`).
+Free the port first: quit that program, and the engine listens again
+within 5 seconds by itself; restarting the engine does not help while the
+port is held. A port held by another program
 (8443, Art-Net 6454, sACN 5568, OSC 8000) does not stop the engine; the log says
 "HTTPS listener failed; trying again", "Art-Net listener failed; trying
 again", "sACN port not bound: …; trying again" or "OSC UDP failed; trying again", the engine runs without that
 listener and tries again every 5 s at most, so it listens again within 5 s
 of that program quitting; the readiness items **Art-Net port 6454
-available**, **sACN port 5568 available** and **OSC port 8000 available** warn meanwhile ([known limitations](reference/known-limitations.md#show-mode-and-the-machine)).
+available**, **sACN port 5568 available** and **OSC port 8000 available** warn meanwhile, and System › Network › Listeners
+reads "not listening: …" for it ([known limitations](reference/known-limitations.md#show-mode-and-the-machine)).
 The OSC item covers TCP 8000 too: a program that holds only TCP 8000 (a
 development web server, say) keeps it on a warning while OSC over UDP
 works; "OSC TCP listening" in the log says when TCP is back.
@@ -124,7 +149,8 @@ silent ([the limits](reference/files-and-ports.md)). What the log says:
   answer to the engine's ping, for 45 s: it went to sleep, out of Wi-Fi
   range, or its battery died. Its UI shows "Connection lost" when it wakes
   and reconnects by itself. "WebSocket closed: no hello" is a client that
-  connected and did not log in within 10 s.
+  connected and did not log in within 10 s. Both come at most once a minute
+  per address.
 - "CITP connection refused: too many open from one address": a console
   holds 8 CITP connections already. "CITP client closed: stalled": a console
   stopped reading what the engine sends, or left half a message, for 30 s;
@@ -136,13 +162,44 @@ silent ([the limits](reference/files-and-ports.md)). What the log says:
   stream frames dropped": a console is not reading as fast as the engine
   sends (a slow link, or a console that stopped reading); the engine skips
   status and stream frames for it, and answers its next requests once it has
-  read what is waiting.
+  read what is waiting; "CITP client caught up" when it reads again. At most
+  one "behind" line a minute per console.
+- "moved the upload's copy to the Trash with its ingest job" (with the
+  `file`): **Remove** on a finished upload job moved the copy its upload
+  left in `_incoming/` to the Trash. A copy whose job left the list by
+  itself (a cancelled one, after a minute) goes at the engine's next start.
+  "kept the upload's copy: it cannot go to the Trash; delete it by hand if
+  it is not needed" (a warning): the library is on a volume without a
+  Trash; the copy stays in `_incoming/`.
 - "upload cut: no data from the client; partial file removed" (a warning,
   with `seconds` and how much was `received`): an upload sent nothing for
   30 s while the engine was ready to read, so the engine closed it and
   removed the partial copy from `_incoming/`. In the Media screen's upload
   list the file reads "failed", with the browser's error ("Failed to fetch"
   in Chrome, "Load failed" in Safari). Upload it again over a better link.
+- "moved a file in _incoming that no ingest job held to the Trash" (a
+  notice at start, with the `file`): no ingest job held that file, so the
+  start moved it to the Trash. Usually it is an upload the engine stopped or
+  crashed during (upload the file again), or the copy of a cancelled job
+  that has left the list. A file of your own is in the Trash and can be put
+  back from there; keep it outside `_incoming/`. "kept a file in _incoming
+  that no ingest job held: it cannot go to the Trash; delete it by hand if
+  it is not needed" (a warning): the library is on a volume without a
+  Trash. "_incoming not cleaned up: the ingest queue did not load cleanly"
+  (a warning): the queue file could not be read, or an earlier one is still
+  set aside, so the start left `_incoming/` as it was.
+- "an ingest queue was set aside: its jobs are not restored; move it away to
+  let the engine clean up _incoming again" (a warning at every start, with
+  the `file`): `ingest-queue.json.corrupt-<time>` in
+  `~/Library/Application Support/Fanous/` is the old queue file the engine
+  could not read (a JSON list of jobs). Its jobs are not restored: upload
+  those files again. Their copies stay in `_incoming/` while the file is
+  there; once you move it away, the next start moves every copy no job holds
+  to the Trash. "ingest queue file cannot be set aside: the queue is not
+  saved until its file can be read or set aside" (an error): the engine
+  could not rename the unreadable file, so it saves no queue changes in this
+  run; a transcode that replaces a file in place then fails with "the
+  ingest queue could not be saved; the source was left in place".
 
 ## The iPad warns about the certificate
 
@@ -159,7 +216,10 @@ page does not load at all, check the address
 
 A preview that is a still image updating five times a second is the JPEG
 fallback instead of H.264: the browser cannot decode the stream, or the
-engine's four encoders are taken. The engine keeps at most 8 preview
+engine's four encoders are taken. In show mode each canvas has one encoder:
+an output or a layer preview shows its canvas's stream, another size the size
+that encodes, until show mode ends; only a preview with nothing on its canvas
+to share gets an encoder of its own. The engine keeps at most 8 preview
 streams across every browser: past that a preview shows the canvas ("·
 canvas fallback") or "no preview · at most 8 preview streams…". Such a
 preview does not come back by itself: open the screen again once another
@@ -189,7 +249,7 @@ The universe pill is green but the layer does not follow the desk.
 | Red | A patched universe silent for longer than its Signal lost after time and 2.5 s |
 | Yellow "refused" (Universes panel: "sACN source refused") | More than 16 sACN sources on the universe in the last minute: a console at a priority no higher than the weakest of them is turned away, so it looks silent while another source keeps the universe green. The tooltip has the counts; the log says "DMX limits reached". Stop the extra senders, or give the console a higher priority ([Console setup](console-setup.md#two-consoles)) |
 | Yellow "replaced" (Universes panel: "sACN source replaced") | With 16 sACN sources on the universe, a newcomer at a higher priority took the place of the weakest one that is not in control in the last minute: that one is no longer heard, so a backup console can be gone. Stop the extra senders |
-| Yellow "2 senders" (Universes panel: "two Art-Net senders: 10.0.0.1 in control, 10.0.0.2 standby") | Two Art-Net consoles send the universe. Art-Net has no priority: the first is in control, the second's levels do not apply. Stop one console, send AcCancelMerge from the one that should be in control, or use sACN with priorities (step 5 below) |
+| Green "2 senders" (Universes panel: "two Art-Net senders: 10.0.0.1 in control, 10.0.0.2 standby") | Two Art-Net consoles send the universe, which is in the "First in control, second standby" setting of Two Art-Net senders: right for a main and a backup. Art-Net has no priority: the first is in control, the second's levels do not apply. Stop one console, send AcCancelMerge from the one that should be in control, or use sACN with priorities (step 5 below) |
 | Yellow "3rd sender" (Universes panel: "packets of a third Art-Net sender ignored") | A third Art-Net sender on the universe in the last minute: a universe takes two, the packets of a third are ignored. Stop the extra sender |
 
 A line starting "256-universe limit:" under the Universes panel's heading
@@ -211,7 +271,8 @@ The fixtures hold their last values meanwhile, unless the universe's
    you patched 0, `A 0.0.1` says that while `A 0.0.0` stays silent.
 4. Network: Mac and console on the same subnet, one active interface, the
    firewall allowing UDP 6454 (Art-Net) and 5568 (sACN).
-5. Two sources on one universe: Art-Net has no priority, so the first
+5. Two sources on one universe: Art-Net has no priority, so (unless the
+   universe's Two Art-Net senders setting merges them) the first
    Art-Net sender is in control and a second is standby, whose levels do
    not apply until the first has been silent for Signal lost after (at
    least 4.5 s), or until it sends AcCancelMerge. The Patch screen's
@@ -219,8 +280,8 @@ The fixtures hold their last values meanwhile, unless the universe's
    10.0.0.2 standby" and the log says "two Art-Net senders on one
    universe". A console that moves nothing may
    be the standby: stop the other one, or send each universe from one
-   console. The pill reads "2 senders" meanwhile, and "3rd sender" when a
-   third Art-Net sender is ignored. sACN takes the highest priority.
+   console. In the "First in control, second standby" setting the pill stays green and reads "2 senders" meanwhile;
+   in every setting it turns yellow with "3rd sender" when a third Art-Net sender is ignored. sACN takes the highest priority.
 6. The console lost the engine after the network dropped (a cable pulled,
    a switch restarted, the Mac woke from sleep): the [log](#logs) says
    "Art-Net listener failed; trying again" (or "OSC UDP failed; trying
@@ -248,10 +309,10 @@ The Layers screen shows the problem in the row's Media column.
 | "<file>: the engine stopped twice while reading it: replace or re-save the file to try again" | The engine stopped twice while this file was read, opened on a layer or decoded as a mask, so it is listed as unreadable: replace or re-save the file; it is read again when it changes ([Media library](media-library.md#thumbnails-and-probing)) |
 | A decoder error ("unsupported codec", "VideoToolbox error", "no video track", "frame rate above 1000 fps") | Transcode the file again or replace it in the library: once the library has read the new file, the layer opens it again by itself. A file that is not changed is not opened again until you select another clip on the layer and this one again, or send Clear error (Layer channel 50 at 24 to 31) |
 | A decoder error on a movie that was playing ("HapDecode failed", "VideoToolbox error") | For half a second or more no frame of the file decoded. The layer shows the last frame that did. When not one frame of a newly selected file decodes from its start frame, the layer goes on playing the clip it showed before. The error goes by itself when a frame decodes again, or when another clip is selected. Transcode the file again or replace it |
-| "no capture device / display / Syphon server numbered N" | Nothing has that number in folder 0: Inputs screen, **Number** ([Live inputs](live-inputs.md)) |
+| "no capture device / display / Syphon server numbered N" | Nothing has that number in folder 0: on the Inputs screen press **Number** next to the server (Syphon) or set the **Number** field of the camera or display ([Live inputs](live-inputs.md)) |
 | "not running", "in use by another app", "no signal" | The live input: plugged in, not open in another app, a signal on the card |
-| **Not answering** (yellow) and "… · next: <file>"; the tooltip reads "M/N <file> is not answering: the volume is slow or gone" | The file selected as M/N did not open within 2 seconds: its disk is asleep, unplugged or a network share that went away, or a cloud copy not downloaded. The layer keeps its picture: the Media column still describes that picture and adds "· next: <file>", the state reads a yellow **Not answering**, and its tooltip gives this text; the clip plays if it opens while it is still selected; other layers change as usual meanwhile. If the file then fails to open, the state reads **Open failed**, the text becomes "M/N <file>: <why>" and the layer still keeps its picture until another selection. Select another clip or bring the volume back; keep show media on the Mac's own disk |
-| **Waiting** (yellow) and "… · next: <file>"; the tooltip reads "M/N <file> is waiting: earlier files are not answering" | The file selected as M/N has not been opened yet: every thread that opens files is held by a file that is not answering (the row above), and the layer has waited 2 seconds for one (counted from the first selection that waited). The layer keeps its picture, the Media column adds "· next: <file>" and the state reads a yellow **Waiting**; the file opens as soon as one of those answers. A live input, a generator or a clear needs no file open and is taken at once. Bring the volume back; keep show media on the Mac's own disk |
+| **Not answering** (yellow) and "… · next: <file>"; the tooltip reads "M/N <file> is not answering: the volume is slow or gone" | The file selected as M/N did not open within 2 seconds: its disk is asleep, unplugged or a network share that went away, or a cloud copy not downloaded. The layer keeps its picture: the Media column still describes that picture and adds "· next: <file>", the state reads a yellow **Not answering**, and its tooltip gives this text; the clip plays if it opens while it is still selected; other layers change as usual meanwhile. If the file then fails to open, the state reads **Open failed**, the text becomes "M/N <file>: <why>" and the layer still keeps its picture until another selection. Select another clip or bring the volume back; selecting the clip the layer plays goes back to it: it plays on, not from its start, and the late answer of the file that did not come is dropped. Selecting that file again within the 2 seconds waits for the same open, with no second one on the volume. Selecting it again after "not answering" opens it afresh, so once the volume is back it opens; only while no fresh open can start (every thread taken, or the 4 of its disk, share or cloud folder) does the layer keep that earlier open: the row says "not answering" again, and the file plays if that open answers or is opened afresh as soon as a thread is free. Keep show media on the Mac's own disk |
+| **Waiting** (yellow) and "… · next: <file>"; the tooltip reads "M/N <file> is waiting: earlier files are not answering" | The file selected as M/N has not been opened yet: every thread that may open it is held by a file that is not answering (the row above), and the layer has waited 2 seconds for one (counted from the first selection that waited). The layer keeps its picture, the Media column adds "· next: <file>" and the state reads a yellow **Waiting**; the file opens as soon as one of those answers. A live input, a generator, a clear or the clip the layer plays needs no file open and is taken at once. An external disk, a network share or a cloud folder (OneDrive, Dropbox, Google Drive) holds at most 4 of the 8 threads, so files elsewhere, on the Mac's own disk too, go on opening while one of them does not answer; two that both stop answering hold all 8. Bring the volume back; keep show media on the Mac's own disk |
 | A permission text | Inputs screen › **Authorize** (not in show mode); screen recording needs Engine › Restart Engine after the grant |
 
 The row is green and the picture black, in this order, done when the
@@ -278,9 +339,9 @@ The Media screen's ingest queue shows the reason under the job.
 
 | The job reads | Do |
 |---|---|
-| "AVFoundation cannot open .webm files" (or `.mkv`, `.wmv`, …) | macOS has no reader for that container. Convert the file on another machine and import the result. An imported copy stays in `_incoming/` in the library root (as `name-2.ext` when that name was taken): **Remove** the job, then delete that copy in Finder |
+| "AVFoundation cannot open .webm files" (or `.mkv`, `.wmv`, …) | macOS has no reader for that container. Convert the file on another machine and import the result. The imported copy waits in `_incoming/` in the library root. Removing the job moves it to the Trash. |
 | "Cannot Open" | A damaged file in a container macOS reads (`.mov`, `.mp4`, `.m4v`): export it again |
-| "cannot read the source: unknown duration" (or "unknown frame rate", "frame rate above 1000 fps") | The movie's header gives no usable length or frame rate, or claims more than 1000 frames per second (a damaged or badly written file): export it again and import the result. An imported copy stays in `_incoming/` in the library root: **Remove** the job, then delete that copy in Finder |
+| "cannot read the source: unknown duration" (or "unknown frame rate", "frame rate above 1000 fps") | The movie's header gives no usable length or frame rate, or claims more than 1000 frames per second (a damaged or badly written file): export it again and import the result. The imported copy waits in `_incoming/` in the library root. Removing the job moves it to the Trash. |
 
 ## The picture is frozen
 
@@ -293,6 +354,19 @@ than half a second after another one and before the engine has made a new
 copy (normally within milliseconds). `/metrics` counts those frames as
 `freezeMisses`. A still image, or a live input that
 lost its signal, holds its last frame by design.
+
+A picture that froze on every output at once, while the UI may still load,
+is the engine itself stuck. The log says `watchdog: the frame loop has not
+moved for 2.0 s` (or `the control queue`: the UI and the console then get
+no answers either), every 10 seconds while it lasts, and `moves again
+after … s` when it is over. Still stuck: at the Mac, Engine › **Restart
+Engine**, and keep the log. The engine can end itself after a stall of a
+length you choose, so macOS restarts it, at the cost of a crash:
+`watchdog.exitAfterSeconds` in [`settings.json`](reference/files-and-ports.md);
+it is off by default. After such an exit the log ends with the warnings and
+`fanousd watchdog: the frame loop has not moved for 30 s: abort` (your
+number), and a crash report of `fanousd` is in
+`~/Library/Logs/DiagnosticReports`.
 
 A movie whose frames do not decode holds the last good frame. A bad frame
 in the middle of a clip is skipped: the frame before it stays up a moment
@@ -410,12 +484,11 @@ the picture plays ([Media library](media-library.md#audio)).
   of 5 seconds or more fires nothing ([Show control](show-control.md#triggers-and-follows)).
   Fire a skipped cue with Go to.
 - From OSC or MSC: the OSC panel's "Last received" or the MIDI panel's last
-  message shows whether it arrived (a listed Go to a number with no cue
-  arrived and fired nothing); the MSC format and device id must match
-  ([Remote control](remote-control.md#midi-show-control)). A cue command is
-  never refused, so the log has no line for it: a goto to a number that does
-  not exist fires nothing. Only `/fanous/show/mode 1` is refused, while
-  readiness blocks: the OSC panel says so in red ("Refused at …") and the
+  message shows whether it arrived; the MSC format and device id must match
+  ([Remote control](remote-control.md#midi-show-control)). A cue command that
+  would fire nothing is refused (a go at the last cue, a goto to a number with
+  no cue), and so is `/fanous/show/mode 1` while readiness blocks: the OSC
+  panel says so in red ("Refused at …: /fanous/cue/goto 7, no cue 7") and the
   [log](#logs) has "OSC/MIDI command refused".
 - After an engine start outside show mode no cue is current: Go to the
   right one. In show mode a crash or a restart keeps the current cue.
@@ -446,11 +519,12 @@ enable a network MIDI session, then choose it under Device or All sources.
 ## A CITP console does not see Fanous
 
 - System › Network, CITP line: "not running" means the CITP server did not
-  start (the log says "CITP start failed"), or its listener is down for the
-  moment ("CITP listener failed; trying again"): then consoles already
-  connected stay connected and may keep streaming, although the line hides
-  them until "CITP listening". Otherwise it shows the TCP port, the
-  consoles and the open streams.
+  start (the log says "CITP start failed"). "not listening" means its
+  listener is down for the moment ("CITP listener failed; trying again"),
+  and the Listeners line says why: consoles already connected stay
+  connected and may keep streaming, although the line hides them until
+  "CITP listening". Otherwise it shows the TCP port, the consoles and the
+  open streams.
 - Same subnet as the console, and multicast must pass the network (managed
   switches: check multicast settings); not with `--no-network`.
 - Firewall: `fanousd` needs outgoing UDP to 224.0.0.180 and 239.224.0.180
@@ -529,11 +603,55 @@ opens the folder); it rotates once at 10 MB to `fanousd.log.1`, which
 Download does not serve, and the rotation drops the older copy, so copy the
 log before restarting anything in a crash loop. A crash leaves no trace in
 it: look in `~/Library/Logs/DiagnosticReports` for a report of `fanousd`.
-The same lines are in the unified log under the subsystem `org.fanous`:
+The same lines are in the unified log under the subsystem `org.fanous`,
+which also holds the line of an engine that did not start because another
+one runs ("fanousd is already running (pid n): one engine per user"). The
+background service tries again about every 10 seconds, so while an engine
+started from Terminal runs that line comes again about every 10 seconds:
 
 ```bash
 log show --predicate 'subsystem == "org.fanous"' --last 1h
 ```
+
+In show mode the engine writes warnings and errors only, to the file, the
+unified log and the terminal alike, so a quiet log during a show is normal:
+leave show mode when you need the info lines; warnings and errors are always
+there. "show mode entered" and "show mode left" are warnings. So is a line
+that ends a problem logged before it: "… listening" after "… failed; trying
+again" (at a normal start these are info), "sACN multicast joined" after "not
+joined", "sync listening" after "sync port in use", "sync sending" after
+"sync not sent", "sync packets sent again" after "sync packet not sent" or
+"sync packets dropped", "MIDI input listening" and "MTC input listening"
+after a failed input, "LTC input running" after a failed input, `decode
+recovered`, "decode call returned" after "decode call not returning",
+"drawables from the master display back after N missed", "output window"
+after "display has no screen", "capture …: <format>" after "capture … could
+not start" or "capture … failed", "media open answered after it was given
+up; the file plays" and "media open answered after a newer selection,
+dropped" after "media open not answering", "audio output opened" (it names the
+device it opened) after
+"audio output unavailable", "audio output restarted" or "audio output device
+not connected", "autosave works again", "preview encoder ready" after "not
+ready after 5 s", "CITP PLoc beacon every 5 s" after "CITP PLoc beacon
+failed", "CITP client caught up" after "CITP client behind", "client caught
+up; snapshot sent" after "client lagging; live patches dropped", "watchdog: …
+moves again", "DMX limits: nothing refused for a minute", and the readiness
+lines in show mode. A sync path or CITP beacon that keeps failing and
+recovering logs "sync packet not sent" or "CITP PLoc beacon failed" at most
+once a minute, each with its end line: the line carries the error of the
+first failing send it logs (a different error after it is not logged), and
+a failure that comes back within the minute is logged at the first failing
+send after that minute. Also warnings: "CITP client" (a console connects) and
+"WebSocket closed: client silent" or "… no hello", each at most once a minute
+per address, "CITP client closed: stalled", the Art-Net hand-overs ("Art-Net
+control of a universe passed to the standby …", "… taken (AcCancelMerge)"),
+the lines of a merge of two Art-Net consoles ("Art-Net sender joined the
+merge", "Art-Net sender left the merge after 10 s of silence; …", "both
+Art-Net senders of a merge stopped; the last merge result holds"),
+"displays changed", and "no bound output: headless compositor" after an
+output was lost or bound before (info at a start without outputs). Info lines
+on this page that are not written in show mode: "OSC/MIDI command held until
+the engine is ready" and "DMX receiving".
 
 | Line | Means |
 |---|---|
@@ -544,35 +662,40 @@ log show --predicate 'subsystem == "org.fanous"' --last 1h
 | "sync port in use; not receiving sync packets" | System › Sync: apply a free port |
 | "CITP start failed", "CITP PLoc beacon failed (firewall?)" | The console will not list Fanous |
 | "media not found", "media open failed" | The layer's row says the same |
-| "media open not answering" | A file did not open within 2 seconds (`file`, `layer`): the section [above](#a-layer-shows-an-error-or-the-picture-is-black). "media open answered after a newer selection, dropped" means an open finished (opened or failed) after its layer had moved on: something else was selected, or the newer selection was still waiting for an open slot or for this open; nothing is shown from it. "media open failed" after a "not answering" is that file failing late: the layer keeps its picture |
+| "media open not answering" | A file did not open within 2 seconds (`file`, `layer`): the section [above](#a-layer-shows-an-error-or-the-picture-is-black). "media open answered after a newer selection, dropped" means an open finished (opened or failed) after its layer had moved on: something else was selected, or the newer selection was still waiting for an open slot or for this open; nothing is shown from it. It is a warning after that file's "not answering" and info otherwise (a clear, a live input or the playing clip selected again while the file was still opening). "media open failed" after a "not answering" is that file failing late: the layer keeps its picture; "media open answered after it was given up; the file plays" is that file coming late, and the layer shows it |
 | "project file not readable" | The section above |
 | "stale show state ignored" | The engine or the Mac was down for more than 2 hours since show mode was last written: a normal start |
 | "show mode resumed after an unclean stop", "show mode kept across a restart" | Show mode came back; the second is a deliberate Restart Engine |
-| "readiness changed in show mode" | A check during the show found an item that started failing or passes again: `failing`, `acknowledged` (of those failing), `passing` and `blocking` (what blocks now). A warning when an item started blocking. An acknowledged item that fails again is here only, not in the status bar |
+| "readiness changed in show mode" | A check during the show found an item that started failing or passes again: `failing`, `acknowledged` (of those failing), `passing` and `blocking` (what blocks now). An acknowledged item that fails again is here only, not in the status bar |
 | "readiness acknowledged in show mode", "readiness acknowledgement taken back in show mode" | The programmer acknowledged or took back `item` on System during the show; `blocking` is what blocks now |
 | "the engine stopped while reading this library file", "the engine stopped twice while reading this library file" | `file` was being read (probed or thumbnailed) when the engine last stopped: a crash, a kill or a power cut. The first time it is read once more; the second time the Media screen lists it as unreadable, "the engine stopped twice while reading it: replace or re-save the file to try again", and the engine starts without reading it. A copy of the file, or saving it again, is read again; Rescan alone does not |
 | "the engine stopped while a layer or a mask decoded this library file", "the engine stopped twice while a layer or a mask decoded this library file" | The same for a file a layer was opening or decoding its first frames of (or a frame that had taken over a second, which logs "decode call not returning" first), or a still an image mask was decoding, when the engine last stopped. The first time it is opened once more (an open of the file whose first frames come through in between starts the count again; a stop in a frame that had taken over a second counts apart, `in` says which: `decode` or `long decode call`, and a playback of the file that decoded its first frames and has stopped without such a frame starts that count again); the second time in two starts in a row the Media screen lists it as unreadable with the same reason, a layer that selects it shows that reason as its error instead of playing it, and an image mask on it covers nothing (the readiness check lists the mask as "(unreadable)") |
 | "the engine stopped during this ingest job", "the engine stopped twice during this ingest job: failed; no file is moved or deleted for it" | The same for the ingest job of `source`: the first time it starts over, the second time it fails, "the engine stopped twice during this job"; failing moves or deletes no file. Remove the job and queue it again to try once more |
-| "the engine stopped before this ingest job put its original away", "the engine stopped before this ingest job was done and its output is missing" | The engine stopped after the job's result was in the library. The first: the job is done and the original is left where it was (an upload's copy in `_incoming/`); move or delete it yourself. The second: the result was removed since; the job fails and the source is left in place |
-| "autosave failed", "show mode state not saved" | The disk or the folder is not writable: the engine plays on and saves nothing |
+| "the engine stopped before this ingest job put its original away", "the engine stopped before this ingest job was done and its output is missing" | The engine stopped after the job's result was in the library. The first: the job is done and the original is left where it was; move or delete it yourself (an upload's copy in `_incoming/` goes to the Trash when you **Remove** the job). The second: the result was removed since; the job fails and the source is left in place |
+| "autosave failed", "show mode state not saved" | The disk or the folder is not writable: the engine plays on and saves nothing; it tries the project again every 10 seconds, so it is saved once there is room again, and the readiness item **Project folder writable** fails until a save works again |
 | "OSC/MIDI command refused" | A show-control command from OSC did nothing; in practice `/fanous/show/mode 1` while readiness blocks. `command` is the message in its plain form, `code` and `reason` say why (`notReady` names the blocking readiness items). One line per command and code every 3 s at most; `repeats` counts the refusals in the 3 s after the previous line, so after a burst that stopped, the rest of its count comes with the next refusal, whenever that is, unless that command was taken from OSC or MIDI in between: then the next refusal logs at once and the old count is dropped |
 
 ## Disk full, or the folder not writable
 
-The readiness item checks the library's volume only; the project, the
-versions and the log live on the home volume. When that is full or
+The readiness item **Free disk > 10 %** checks the library's volume; the
+project, the versions, the cache and the log live on the home volume, which
+**Project folder writable** checks (under 1 GB free, the folder not writable,
+or the last save failed). When that volume is full or
 `~/Library/Application Support/Fanous` is not writable, the engine keeps
-playing but saves nothing and the UI does not say so: the log reads
-"autosave failed". Free space, or fix the folder's owner and permissions,
-then save a named version.
+playing, the log reads "autosave failed" and that item fails; the engine
+tries the project again every 10 seconds. Free space, or fix the folder's
+owner and permissions; the item passes after the next save that works. Then
+save a named version.
 
 ## Restart the engine
 
 Engine › **Restart Engine**: the outputs go black for a moment and the UI
-reloads; every iPad logs in again; the console's values apply again at once
-and playback positions start over. Avoid it during a show; if show mode is
-on, the engine comes back in show mode and the displays keep their modes
-([Show-day checklist](show-day-checklist.md#what-comes-back-after-the-engine-stops)).
+reloads; every iPad logs in again; the console's values return with its next
+packet. Outside show mode the UI, OSC and MIDI values are gone and playback
+positions start over. Avoid it during a show; if show mode is on, the engine
+comes back in show mode, the displays keep their modes, the cue list and the
+UI, OSC and MIDI values come back and clips play on from where they were, up
+to a second back ([Show-day checklist](show-day-checklist.md#what-comes-back-after-the-engine-stops)).
 Quitting the app does not stop the engine unless you choose **Stop Engine
 and Quit** in the quit question; **Stop Engine…** does, and **Start
 Engine** starts it again.

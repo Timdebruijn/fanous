@@ -52,7 +52,7 @@ the panel; select a layer row to go back to a layer.
 
 | Column | Shows |
 |---|---|
-| Picture | A live picture of this layer alone (a 160-pixel JPEG four times a second) while the engine renders and the layer shows something; the file's library thumbnail when it shows nothing (no media, intensity 0). Live pictures stop while the tab is in the background |
+| Picture | A live picture of this layer alone (a 160-pixel JPEG four times a second, once a second in show mode) while the engine renders and the layer shows something; the file's library thumbnail when it shows nothing (no media, intensity 0). Live pictures stop while the tab is in the background |
 | Layer | `Layer N`, and under it the canvas it is drawn into. With several canvases this is a list (programmer; refused while the show is locked); a canvas that no longer exists reads "Canvas N · missing". A Sync pill `M1` or `S1` appears when the Sync channel is set: see [Multi-server sync](../multi-server.md#what-the-screens-show) |
 | Media | `folder / file · name`, then the codec and size (`ProRes 422 · 1080p30`, `Still · 1920×1080`, `Live · 1920×1080`), or "no media", "no live data", or the engine's error in red ("no file 2 in folder 3", "File missing"); a movie that plays without its sound ends with why ("plays without sound: unsupported audio format aac") |
 | Position | A scrubber with the playhead and the in and out points for a movie, and `mm:ss.s / mm:ss.s` under it; "still" for a still, "live" for an input, "—" with no media. The scrubber only shows the position |
@@ -87,7 +87,8 @@ it comes up, "· no new frames" after 2 s without a frame, "H.264 streams
 busy" when the engine's four encoders or its eight preview streams are taken
 (each size class and target across every browser costs one), "· canvas
 fallback" when the engine shows the canvas instead because its encoders or
-its eight preview streams are taken, and "no preview · at most 8 preview
+its eight preview streams are taken or show mode is on (one encoder per
+canvas), and "no preview · at most 8 preview
 streams…" when it has no stream to share. The browser remembers the choice.
 The preview is 320, 640, 960 or 1280 pixels wide, at most 30 frames a second
 (every second frame of a 60 fps canvas), at a low bitrate and not in step

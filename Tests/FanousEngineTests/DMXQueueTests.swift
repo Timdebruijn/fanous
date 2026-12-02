@@ -14,16 +14,16 @@ import Testing
 struct DMXQueueTests {
     /// The engine limits: 32 layers, 8 outputs (and their Keystone fixtures), every universe received and every
     /// parameter holding a UI value that wins (latest wins), so the live snapshot formats the most it can.
-    static func full() -> DMXStore {
-        let patch = Patch.standard(layers: ParameterSnapshotSlot.maxLayers, outputs: ParameterSnapshotSlot.maxOutputs)
-        let fixtures = ProjectDocument.fixtures(layerCount: ParameterSnapshotSlot.maxLayers, outputs: Array(1...ParameterSnapshotSlot.maxOutputs))
+    static func full(layers: Int = ParameterSnapshotSlot.maxLayers, ui: Bool = true) -> DMXStore {
+        let patch = Patch.standard(layers: layers, outputs: ParameterSnapshotSlot.maxOutputs)
+        let fixtures = ProjectDocument.fixtures(layerCount: layers, outputs: Array(1...ParameterSnapshotSlot.maxOutputs))
         let store = DMXStore(patch: patch, fixtures: fixtures, logger: testLogger)
         store.setPolicy(.ltp)
         store.queue.sync {
             for universe in 0..<patch.universes.count {
                 store.receive(artnet: ArtDmx(portAddress: UInt16(universe), data: (0..<512).map { UInt8($0 & 0xFF) }), from: "desk", at: 1)
             }
-            for fixture in fixtures {
+            for fixture in fixtures where ui {
                 for spec in ChannelMap.specs(for: fixture.mode) { store.applyUI(fixture, spec.id, raw: 1, at: 1) }
             }
         }
@@ -61,6 +61,45 @@ struct DMXQueueTests {
             String(
                 format: "DMX queue costs at the limits: snapshot %.1f µs (%.1f µs of it on the queue), OSC setParameter %.2f µs each, resolvedRaw %.1f µs",
                 snapshot * 1e6, held.sorted()[100] * 1e6, osc * 1e6, raw * 1e6))
+    }
+
+    /// B24: what the DMX part of the live document costs per 10 Hz tick (`Engine.publishLive`, then
+    /// `StateStore.updateLive`): the snapshot, its JSON form through `JSONEncoder` (as before B24) and built directly
+    /// (`LiveSnapshot.json`, what the tick does), and the diff against the previous document when nothing changed and
+    /// when one value did. At 8 and 16 layers and at the limits (numbers from an optimised build). The `JSONEncoder` form
+    /// only at 16 layers, console only, over 21 runs: one takes 40 to 110 ms and this suite runs on CI in a debug build.
+    @Test(.offPool) func printLiveDocumentCosts() throws {
+        for (layers, ui) in [(8, false), (16, false), (16, true), (ParameterSnapshotSlot.maxLayers, true)] {
+            let store = Self.full(layers: layers, ui: ui)
+            let snapshot = Self.median(200) { _ = store.snapshot(at: 2) }
+            let first = store.snapshot(at: 2)
+            let encode = layers == 16 && !ui ? String(format: "to JSON %.0f µs, ", Self.median(21) { _ = try? JSONValue(encoding: first) } * 1e6) : ""
+            let direct = Self.median(200) { _ = first.json }
+            let before = first.json, same = store.snapshot(at: 2).json
+            let unchanged = Self.median(200) { _ = JSONPatch.diff(from: before, to: same) }
+            store.queue.sync { store.applyUI(.layer(1), .layer(.intensity), raw: 2, at: 2) }
+            let after = store.snapshot(at: 2).json
+            let patch = JSONPatch.diff(from: before, to: after)
+            let changed = Self.median(200) { _ = JSONPatch.diff(from: before, to: after) }
+            let bytes = try JSONEncoder().encode(before).count
+            print(
+                String(
+                    format: "live document, DMX part, %d layers\(ui ? ", a UI value on every parameter" : ", console only"): snapshot %.0f µs, \(encode)direct to JSON %.0f µs, diff unchanged %.0f µs, diff one value %.0f µs (%d operations); %d bytes as JSON",
+                    layers, snapshot * 1e6, direct * 1e6, unchanged * 1e6, changed * 1e6, patch.operations.count, bytes))
+        }
+    }
+
+    /// B24: the tick builds the live document's `dmx` directly (`LiveSnapshot.json`), and the wire must stay what
+    /// `JSONEncoder` made of the same snapshot: equal as a document, every key, absent optional and number. At the limits
+    /// with UI values (internal values and UI expiry filled), and console only; the caps' keys (limits, conflict,
+    /// universesRefused) are compared in `DMXStateBoundsTests.theLiveDocumentSaysWhatTheCapsDid`. A field added to
+    /// `LiveSnapshot` or a type it holds and not to its `json` fails here (an optional one once one of these stores fills it).
+    @Test func theLiveDocumentIsBuiltDirectly() throws {
+        let filled = Self.full().snapshot(at: 2)
+        #expect(!filled.internalValues.isEmpty && !filled.uiExpiresIn.isEmpty)
+        for snapshot in [filled, Self.full(layers: 16, ui: false).snapshot(at: 2)] {
+            #expect(snapshot.json == (try JSONValue(encoding: snapshot)))
+        }
     }
 
     /// The snapshot is formatted after the copy, with the DMX queue free: a block queued on it runs meanwhile. On main
@@ -131,9 +170,15 @@ struct DMXQueueTests {
         }
         /// (parse, store) allocations per packet.
         func perPacket(
-            _ transport: UniverseID.Transport, htp: Bool = false, hosts: [String] = ["10.0.0.5"], _ packets: (Int) -> [UInt8]
+            _ transport: UniverseID.Transport, htp: Bool = false, hosts: [String] = ["10.0.0.5"], merge: UniverseSettings.ArtnetMerge = .standby,
+            _ packets: (Int) -> [UInt8]
         ) -> (parse: Double, store: Double) {
             let store = DMXStore(patch: .standard(layers: 16, outputs: 1, transport: transport), logger: testLogger)
+            if merge != .standby {
+                var settings = UniverseSettings(for: UniverseID(.artnet, 0))
+                settings.artnetMerge = merge
+                store.setUniverseSettings([UniverseID(.artnet, 0): settings])
+            }
             if htp {
                 var settings = UniverseSettings(for: UniverseID(.sacn, 1))
                 settings.priorityMode = .htp
@@ -177,6 +222,9 @@ struct DMXQueueTests {
             // B306: an owner and a standby that disagree, alternating: the table path (gates, frames, source text, notices)
             ("Art-Net owner + standby", perPacket(.artnet, hosts: ["10.0.0.5", "10.0.0.6"]) { artnet($0 % 2 == 0 ? 100 : 200, 0) }),
             ("Art-Net owner, standby and a flooding third", perPacket(.artnet, hosts: ["10.0.0.5", "10.0.0.6", "10.0.0.7", "10.0.0.7"]) { artnet(UInt8(100 + $0 % 4), 0) }),
+            // B502: the same two senders merged
+            ("Art-Net HTP merge", perPacket(.artnet, hosts: ["10.0.0.5", "10.0.0.6"], merge: .htp) { artnet($0 % 4 < 2 ? 100 : 200, 0) }),
+            ("Art-Net LTP merge", perPacket(.artnet, hosts: ["10.0.0.5", "10.0.0.6"], merge: .ltp) { artnet($0 % 4 < 2 ? 100 : 200, 0) }),
             ("sACN steady", perPacket(.sacn) { sacn(100, 1, UInt8($0 & 0xFF)) }),
             ("sACN changing", perPacket(.sacn) { sacn($0 % 2 == 0 ? 100 : 200, 1, UInt8($0 & 0xFF)) }),
             ("sACN two universes", perPacket(.sacn) { sacn(100, UInt16($0 % 2 + 1), UInt8(($0 / 2) & 0xFF)) }),

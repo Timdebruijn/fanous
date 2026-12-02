@@ -87,11 +87,37 @@ public enum ProjectDocument {
     /// Layer → canvas (layer numbers from 1); a layer not listed is on canvas 1. Stored sparse in `/layerCanvas`.
     public static func layerCanvases(from project: JSONValue) -> [Int: Int] {
         guard case .object(let map)? = project["layerCanvas"] else { return [:] }
-        var result: [Int: Int] = [:]
-        for (key, value) in map {
-            if let layer = Int(key), let canvas = value.int { result[layer] = canvas }
+        return numberedEntries(map).entries.compactMapValues(\.int)
+    }
+
+    /// An object keyed by numbers (`/layerCanvas`, `/syphon`, ...) as one entry per number: `"1"` and `"01"` both read as
+    /// 1, so the canonical spelling wins, else the smallest key (B335). `ignored` names the losers, which the next write
+    /// of the object drops (the start version keeps the file as it was).
+    static func numberedEntries(_ map: [String: JSONValue]) -> (entries: [Int: JSONValue], ignored: [String]) {
+        var entries: [Int: JSONValue] = [:]
+        var ignored: [String] = []
+        let keys = map.keys.compactMap { key in Int(key).map { (key: key, number: $0) } }
+        for k in keys.sorted(by: { a, b in (a.key == String(a.number) ? 0 : 1, a.key) < (b.key == String(b.number) ? 0 : 1, b.key) }) {
+            if entries[k.number] == nil { entries[k.number] = map[k.key] } else { ignored.append(k.key) }
         }
-        return result
+        return (entries, ignored)
+    }
+
+    /// The keys the project's number-keyed objects lose (a hand-edited file), for the log: one line per key
+    /// `numberedEntries` ignores, and one per object naming the keys that are no number (`" 1"`, `"1.0"`). Both are
+    /// dropped at the next save of that object; the start version keeps the file as it was loaded.
+    static func numberKeyIssues(in project: JSONValue) -> [String] {
+        (["layerCanvas"] + LiveCatalog.Kind.allCases.map(\.rawValue)).flatMap { name -> [String] in
+            guard case .object(let map)? = project[name] else { return [] }
+            var issues = numberedEntries(map).ignored.map {
+                "/\(name)/\($0) names the same number as another key and is dropped at the next save; the start version keeps it"
+            }
+            let notNumbers = map.keys.filter { Int($0) == nil }.sorted()
+            if !notNumbers.isEmpty {
+                issues.append("/\(name): keys that are no number are dropped at the next save (the start version keeps them): \(notNumbers.map { "\"\($0)\"" }.joined(separator: ", "))")
+            }
+            return issues
+        }
     }
 
     static func setLayerCanvases(_ map: [Int: Int], in project: inout JSONValue) throws {
@@ -106,8 +132,8 @@ public enum ProjectDocument {
     /// `capture.forget`. Gone until they are seen. `/capture` also keeps each device's `model` (the uid fallback).
     public static func liveNumbers(_ kind: LiveCatalog.Kind, from project: JSONValue) -> [LiveCatalog.Entry] {
         guard case .object(let map)? = project[kind.rawValue] else { return [] }
-        return map.compactMap { key, entry in
-            guard let file = Int(key), let source = entry[kind.fields.source]?.string else { return nil }
+        return numberedEntries(map).entries.compactMap { file, entry in
+            guard let source = entry[kind.fields.source]?.string else { return nil }
             let model = kind.fields.model.flatMap { entry[$0]?.string } ?? ""
             return LiveCatalog.Entry(kind: kind, file: file, source: source, name: entry[kind.fields.name]?.string ?? "", gone: true, model: model)
         }.sorted { $0.file < $1.file }
@@ -556,7 +582,8 @@ public enum ProjectDocument {
     /// `applySync`: restarts the sync sender and receiver with saved settings; throws when the port cannot be bound.
     /// `liveRunning`: the numbers of the live inputs running now, of every catalog (B69: only the others can be
     /// forgotten). `liveNow`: a catalog's numbering as it would be written back (`liveValue`), nil without one; a
-    /// renumber is refused while the project lags behind it (B137). `authorizeCamera`, `authorizeScreen`, `authorizeMicrophone`: ask for the camera permission, screen
+    /// renumber is refused while the project lags behind it (B137). `syphonUnnumbered`: the running Syphon servers without
+    /// a number (`syphon.number`, B343). `authorizeCamera`, `authorizeScreen`, `authorizeMicrophone`: ask for the camera permission, screen
     /// recording or the microphone permission LTC needs (`capture.authorize`).
     /// `displayModes`: the current mode of each connected display by UUID (a wall output's pixel size, §9.9).
     /// `showPreset`: the Compare lease of `output.show` (output ids, preset number; 0 ends it), kept on the DMX queue.
@@ -569,6 +596,7 @@ public enum ProjectDocument {
         applyAudio: @escaping @Sendable (_ audio: AudioOutputSettings, _ deviceNamed: Bool) -> Void = { _, _ in },
         liveRunning: @escaping @Sendable () -> Set<Int> = { [] },
         liveNow: @escaping @Sendable (LiveCatalog.Kind) -> JSONValue? = { _ in nil },
+        syphonUnnumbered: @escaping @Sendable () -> [LiveCatalog.Entry] = { [] },
         authorizeCamera: @escaping @Sendable () -> Void = {},
         authorizeScreen: @escaping @Sendable () -> Void = {},
         authorizeMicrophone: @escaping @Sendable () -> Void = {},
@@ -771,6 +799,34 @@ public enum ProjectDocument {
                     return nil
                 })
         }
+        // B343: a Syphon server gets a number only when it is picked. Not undoable: the catalog keeps a running server's
+        // number whatever the project says (`LiveCatalog.adopt`), so an undo would only be written back; Forget frees the
+        // number once the server stops. Refused in show mode as a renumber is: a layer or console cue parked on the free
+        // number would go live on the output at the press (until the owner decides otherwise, B546).
+        store.register(
+            CommandSpec(
+                name: "syphon.number", role: .programmer, undoable: false,
+                summary: "Give a running Syphon server that has no number the lowest free one (folder 0, 150–169); `server` as `live.syphon.unnumbered` names it. A console selects a server by number, so one nobody numbered cannot be selected. Refused in show mode.",
+                argsType: "{ server: string }"
+            ) { project, args in
+                guard let label = args["server"]?.string else { throw CommandError.invalidArgs("args: { server }") }
+                guard !showModeOn() else { throw CommandError("showMode", "numbers are not changed in show mode; leave show mode first") }
+                let numbers = liveNumbers(.syphon, from: project)
+                // also a second server with the same app and name (two engines' canvases): the catalog could not tell them
+                // apart and would drop the new number again (`LiveCatalog.adopt`)
+                if let numbered = numbers.first(where: { $0.label == label }) { throw CommandError.invalidArgs("Syphon server \(label) is number \(numbered.file) already") }
+                guard let server = syphonUnnumbered().first(where: { $0.label == label }) else {
+                    throw CommandError.invalidArgs("no running Syphon server \(label) without a number")
+                }
+                // the catalog's numbers too: after an undo or a loaded version, before the write-back, the project can lack a
+                // running server's number, which is not free (as `syphon.renumber`'s liveChanged guard)
+                let held = liveNow(.syphon).map { liveNumbers(.syphon, from: ["syphon": $0]) } ?? []
+                guard let file = LiveCatalog.picking(server, in: numbers + held)?.last?.file else {
+                    throw CommandError.invalidArgs("all 20 Syphon numbers (150–169) are taken; forget a server that is not running first")
+                }
+                try project.set(liveValue(numbers + [LiveCatalog.Entry(kind: .syphon, file: file, source: server.source, name: server.name)]), at: "/syphon")
+                return .number(Double(file))
+            })
         store.register(
             CommandSpec(
                 name: "capture.authorize", role: .programmer, undoable: false,

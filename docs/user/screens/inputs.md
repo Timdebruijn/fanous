@@ -51,16 +51,18 @@ or capture card), **Screen recording** (when it has a display to number) and
 |---|---|---|
 | **Cameras and capture cards** | 1–20 | Every camera and UVC capture card the engine has seen |
 | **Displays** | 21–28 | Every display of this Mac. A display that Fanous uses as an output reads "not running" and is not captured; a display that was an output from the engine's start is not numbered at all |
-| **Syphon servers** | 150–169 | Every Syphon server another app has published |
+| **Syphon servers** | 150–169 | Every Syphon server someone numbered; the servers another app publishes that have no number yet are listed above them, see below |
 
 | Part | Does |
 |---|---|
 | Row | Number, a dot (green: present, see below; yellow "in use by another app"; grey ring: gone), name, a caption with the signal while a layer shows it (`1920×1080 · 59.94 fps · 2vuy`: size, rate and pixel format; "waiting for the first frame"; "connected" for Syphon) or the reason ("not running", "not seen since the engine started"), and Layer badges |
 | **Forget all not running** (Syphon) and **Forget all not running (cameras and displays)** | Free the numbers of every input of that kind that is not running (programmer, refused while the show is locked; Undo brings them back). Shown when more than one is not running |
-| Notes | "Not numbered, all 20 numbers are taken: …" when a new Syphon server got no number; "A display used as a Fanous output reads not running …" |
+| Syphon servers without a number | Under the note "Not numbered: a console selects a Syphon server by its number, so press Number once before a console can select it.", one row per running server: "—", a green dot, "Syphon: App/Server" and **Number** (programmer, refused while the show is locked and in show mode), which gives it the lowest free number from 150 and selects it. In show mode the note reads "Not numbered: number a server before the show; Number is refused in show mode." and Number is greyed with "Leave show mode first"; with the range full it reads "Not numbered. All 20 numbers are taken: forget a server that is not running first, then press Number." and Number is greyed with the same reason; a server whose app and name a numbered server has is greyed with "Number N has this app and name; Fanous cannot tell the two apart" |
+| Notes | "A display used as a Fanous output reads not running …" |
 
-Empty texts say that a new camera or server appears with the lowest free
-number and keeps it, also across engine restarts, until you forget it here.
+Empty texts say that a new camera appears with the lowest free number, and
+a new Syphon server without one until you press Number; either keeps its
+number, also across engine restarts, until you forget it here.
 
 **What a capture input delivers.** A camera or capture card is opened only
 while a layer shows it, at the canvas frame rate or the nearest rate the

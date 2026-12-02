@@ -47,6 +47,65 @@ struct PreviewStreamerTests {
         #expect(streamer.framesIn.load(ordering: .relaxed) == 1 + 4)
     }
 
+    /// B42: a subscriber that joins a running stream (a viewer moved at a show-mode entry or leave, a rebalance) gets no
+    /// delta frame before its `stream` description: frames wait for a key frame, forced at once, which goes after the
+    /// description. Time is the tick count.
+    @Test func aJoiningSubscriberStartsAtAForcedKeyFrame() async throws {
+        let context = try MetalContext()
+        let (compositor, parameters) = try makeCompositor(context, size: (320, 180))
+        let streamer = try PreviewStreamer(context: context, width: 320, height: 180, fps: 30, canvasFPS: 60, parameters: parameters, logger: testLogger)
+        let (store, auth) = testStore(layers: 1) { _, _ in }
+        let server = StateServer(store: store, auth: auth, caps: ["schema": 1], logger: testLogger)
+        let viewer = StateServer.Connection(server: server, cookieRole: nil)
+        let frames = Mutex<[(key: Bool, waiting: Bool?)]>([])
+        streamer.onFrame = { [streamer] payload, _ in
+            let waiting = streamer.subscriberList.first?.waiting
+            frames.withLock { $0.append((payload[0] == 1, waiting)) }
+        }
+        streamer.alwaysEncode = true
+        compositor.previewTap = { canvas, buffer, target, _ in streamer.tap(canvas: canvas, commandBuffer: buffer, target: target) }
+        var tick = 0
+        func run(_ n: Int) async {
+            for _ in 0..<n {
+                compositor.tick(target: 1 + Double(tick) / 60, drawable: nil)
+                tick += 1
+                await waitUntil { streamer.framesInFlight == 0 }
+            }
+        }
+        await run(2)
+        await waitUntil(.seconds(60)) { streamer.hasEncoder }
+        await run(12)  // past the session's first key frame: deltas now (a 30-frame GOP)
+        await waitUntil { frames.withLock { $0.count } >= 4 }
+        let before = frames.withLock { $0.count }
+        streamer.subscribe(.init(connection: viewer, stream: 1, jpeg: false))
+        #expect(streamer.subscriberList.first?.waiting == true)
+        await run(8)
+        #expect(await waitUntil { streamer.subscriberList.first?.waiting == false })
+        let after = frames.withLock { Array($0[before...]) }
+        let start = try #require(after.firstIndex { $0.waiting == false })
+        #expect(after[start].key, "it starts at a key frame")
+        #expect(start <= PreviewStreamer.maxInFlight, "forced: within the frames already on their way, not at the next 1 s GOP (\(after))")
+        #expect(after[..<start].allSatisfy { !$0.key }, "an earlier key frame would have started it")
+    }
+
+    /// B42: who gets an access unit. Waiting subscribers only a key frame with a description to send first.
+    @Test func waitingSubscribersGetOnlyAKeyFrameWithItsDescription() throws {
+        let (store, auth) = testStore(layers: 1) { _, _ in }
+        let server = StateServer(store: store, auth: auth, caps: ["schema": 1], logger: testLogger)
+        var running = PreviewStreamer.Subscriber(connection: StateServer.Connection(server: server, cookieRole: nil), stream: 1, jpeg: false)
+        var joining = running
+        joining.stream = 2
+        joining.waiting = true
+        running.waiting = false
+        let streams = { (subs: [PreviewStreamer.Subscriber]) in subs.map(\.stream) }
+        let delta = PreviewStreamer.route([running, joining], key: false, description: true)
+        #expect(streams(delta.start) == [] && streams(delta.send) == [1])
+        let key = PreviewStreamer.route([running, joining], key: true, description: true)
+        #expect(streams(key.start) == [2] && streams(key.send) == [1, 2])
+        let none = PreviewStreamer.route([running, joining], key: true, description: false)
+        #expect(streams(none.start) == [] && streams(none.send) == [1], "no description yet: it waits on")
+    }
+
     /// B302: with the preview queue stalled, the tap hands at most 4 pixel buffers to it (`maxInFlight`) and skips the other
     /// frames (`skipped`); once the queue runs again, frames go through. On the old code every preview frame took a new buffer.
     @Test func aStalledPreviewQueueHoldsAtMostFourFrames() async throws {

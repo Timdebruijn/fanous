@@ -30,7 +30,7 @@ public enum SystemInfo {
     /// Non-loopback IPv4 addresses of all interfaces, for the certificate's SAN.
     public static var ipv4Addresses: [String] { ipv4Interfaces.filter { !$0.loopback }.map(\.address) }
 
-    /// Every IPv4 address with its interface and netmask, loopback included (universe interfaces, B28).
+    /// Every IPv4 address with its interface, netmask and MAC, loopback included (universe interfaces, B28).
     public static var ipv4Interfaces: [NetworkInterface] {
         var list: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&list) == 0 else { return [] }
@@ -44,9 +44,20 @@ public enum SystemInfo {
             }
         }
         var result: [NetworkInterface] = []
+        var macs: [String: [UInt8]] = [:]  // AF_LINK entries, by interface name (B166)
         var cursor = list
         while let entry = cursor {
             defer { cursor = entry.pointee.ifa_next }
+            if let link = entry.pointee.ifa_addr, link.pointee.sa_family == UInt8(AF_LINK) {
+                link.withMemoryRebound(to: sockaddr_dl.self, capacity: 1) { dl in
+                    guard dl.pointee.sdl_alen == 6 else { return }
+                    // LLADDR: the address follows the name in sdl_data
+                    let start = MemoryLayout<sockaddr_dl>.offset(of: \.sdl_data)! + Int(dl.pointee.sdl_nlen)
+                    guard start + 6 <= Int(dl.pointee.sdl_len) else { return }
+                    macs[String(cString: entry.pointee.ifa_name)] = Array(UnsafeRawBufferPointer(start: UnsafeRawPointer(dl) + start, count: 6))
+                }
+                continue
+            }
             guard entry.pointee.ifa_addr?.pointee.sa_family == UInt8(AF_INET), let address = numeric(entry.pointee.ifa_addr),
                 let netmask = numeric(entry.pointee.ifa_netmask)
             else { continue }
@@ -59,6 +70,7 @@ public enum SystemInfo {
                     name: String(cString: entry.pointee.ifa_name), address: address, netmask: netmask, multicast: multicast, broadcast: broadcast,
                     loopback: loopback))
         }
+        for i in result.indices { result[i].mac = macs[result[i].name] }
         return result
     }
 }

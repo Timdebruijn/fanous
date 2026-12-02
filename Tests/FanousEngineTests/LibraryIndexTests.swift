@@ -626,6 +626,89 @@ struct LibraryIndexTests {
         #expect(items[1].reason == "current text")
     }
 
+    /// B216: a file whose probe failed once (no read permission) and that is fine later with the same size and date is
+    /// read again at an explicit Rescan (`POST /api/library/rescan`), not at another scan (a change in Finder). The old
+    /// Rescan took the cached unreadable entry, so the file stayed unreadable until it changed.
+    @Test func anExplicitRescanReadsAnUnreadableFileAgain() async throws {
+        let root = try tempDir("b216-library")
+        let still = root.appending(path: "001_Show/001_still.png")
+        try Self.png(still)
+        // settled long ago (B430) and unreadable: the probe cannot open it
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600), .posixPermissions: 0o000], ofItemAtPath: still.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: still.path) }
+        let index = LibraryIndex(root: root, cacheDirectory: root.appending(path: ".cache"), logger: testLogger)
+        let status = { index.snapshot.folders.first?.items.first?.status }
+        index.start()
+        defer { index.stop() }
+        #expect(await waitUntil(every: .milliseconds(50)) { status() == .unreadable }, "the probe of the unreadable file did not fail")
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: still.path)  // size and date stay
+        index.rescan()
+        #expect(status() == .unreadable, "a scan that is no Rescan read the unreadable file again")
+        index.scheduleRescan(reprobingUnreadable: true)
+        #expect(await waitUntil(every: .milliseconds(50)) { status() == .playable }, "the Rescan did not read the file again")
+    }
+
+    /// B216: three stills settled long ago (B430) whose cache entries say unreadable, the third because the engine stopped
+    /// twice while reading it (B267); the files themselves read fine, so a probe makes them playable.
+    private func unreadableStills() throws -> (root: URL, cache: URL) {
+        let root = try tempDir("b216-unreadable")
+        for n in 1...3 {
+            let still = root.appending(path: "001_Show/00\(n)_still.png")
+            try Self.png(still)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: still.path)
+        }
+        let cache = root.appending(path: ".cache")
+        let lister = LibraryIndex(root: root, cacheDirectory: cache, logger: testLogger)
+        lister.rescan()
+        let keys = try #require(lister.snapshot.folders.first?.items).map(LibraryIndex.cacheKey)
+        let entries = [
+            keys[0]: LibraryIndex.CacheEntry(metadata: nil, thumbnail: nil, status: .unreadable, reason: "cannot read image", reasonsVersion: LibraryIndex.reasonsVersion),
+            keys[1]: LibraryIndex.CacheEntry(metadata: nil, thumbnail: nil, status: .unreadable, reason: "cannot read image", reasonsVersion: LibraryIndex.reasonsVersion),
+            keys[2]: LibraryIndex.CacheEntry(metadata: nil, thumbnail: nil, status: .unreadable, reason: LibraryIndex.stoppedTwice, reasonsVersion: LibraryIndex.reasonsVersion),
+        ]
+        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        try JSONEncoder().encode(entries).write(to: cache.appending(path: "library-index.json"))
+        return (root, cache)
+    }
+
+    /// B216 (review): the files a Rescan queues for a re-read are all read, also when another scan (an FSEvent, a settle
+    /// rescan) runs before the probes reach them; the first version's later scan took the cached entries again and
+    /// replaced the queue, so the files not reached yet stayed unreadable. A file the engine stopped on twice is left.
+    @Test func aScanDuringTheReReadKeepsTheFilesQueued() async throws {
+        let (root, cache) = try unreadableStills()
+        let index = LibraryIndex(root: root, cacheDirectory: cache, logger: testLogger)
+        let statuses = { index.snapshot.folders.first?.items.map(\.status) ?? [] }
+        index.rescan()
+        #expect(statuses() == [.unreadable, .unreadable, .unreadable])
+        index.scheduleRescan(after: 3600, reprobingUnreadable: true)  // sets the flag; the timer never fires in the test
+        index.rescan()  // the Rescan's scan (no probe thread yet: nothing is read)
+        index.rescan()  // another scan before the probes
+        #expect(statuses() == [.probing, .probing, .unreadable], "a later scan dropped the re-read")
+        #expect(index.pendingProbeCount == 2)
+        index.start()
+        defer { index.stop() }
+        #expect(await waitUntil(every: .milliseconds(50)) { statuses() == [.playable, .playable, .unreadable] }, "\(statuses())")
+        #expect(index.snapshot.folders.first?.items.last?.reason == LibraryIndex.stoppedTwice)
+    }
+
+    /// B216 (review): a Rescan in show mode does not re-read the unreadable files (a bulk read on the volume the show
+    /// plays from); its scan runs, and the re-read follows when show mode ends.
+    @Test func aRescanInShowModeReReadsAfterIt() async throws {
+        let (root, cache) = try unreadableStills()
+        let index = LibraryIndex(root: root, cacheDirectory: cache, logger: testLogger)
+        let statuses = { index.snapshot.folders.first?.items.map(\.status) ?? [] }
+        index.start()
+        defer { index.stop() }
+        #expect(await waitUntil(every: .milliseconds(50)) { index.pendingProbeCount == 0 })
+        index.paused = true
+        let before = index.rescans.load(ordering: .relaxed)
+        index.scheduleRescan(reprobingUnreadable: true)
+        #expect(await waitUntil(every: .milliseconds(50)) { index.rescans.load(ordering: .relaxed) > before }, "the Rescan's scan did not run")
+        #expect(statuses() == [.unreadable, .unreadable, .unreadable], "the Rescan re-read in show mode")
+        index.paused = false
+        #expect(await waitUntil(every: .milliseconds(50)) { statuses() == [.playable, .playable, .unreadable] }, "\(statuses())")
+    }
+
     /// B220: the cache file of an older build, without the version field, still decodes.
     @Test func cacheEntriesWithoutAVersionDecode() throws {
         let old = #"{"k":{"status":"unreadable","reason":"Cannot Open"},"p":{"status":"playable"}}"#
@@ -1026,6 +1109,32 @@ struct LibraryIndexTests {
         let index = LibraryIndex(root: root, cacheDirectory: cache, logger: testLogger)
         index.rescan()
         #expect(index.snapshot.folders.first?.items.map(\.status) == [.probing, .playable], "\(first.lastPathComponent) probed again")
+    }
+
+    /// B341: a HAP R file (`Hap7`) cached by a build that did not play it ("needs transcode", reasons version 1) is probed
+    /// again after the update and plays; with version 1 still current it stayed a cache hit until the file changed.
+    @Test func aHap7FileCachedAsNeedingATranscodeIsProbedAgain() async throws {
+        let root = try tempDir("fanous-library")
+        let file = root.appending(path: "001_Show/001_r.mov")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        _ = try await HAPBlockSizeTests.writeMovie(to: file, codec: "Hap7", size: (64, 64))
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: file.path)  // settled
+        let cache = root.appending(path: ".cache")
+        let scan = LibraryIndex(root: root, cacheDirectory: cache, logger: testLogger)
+        scan.rescan()
+        let item = try #require(scan.snapshot.folders.first?.items.first)
+        var metadata = MediaMetadata()
+        metadata.codec = "Hap7"
+        let old = LibraryIndex.CacheEntry(metadata: metadata, thumbnail: nil, status: .needsTranscode, reason: "Hap7 is not ProRes or HAP", reasonsVersion: 1)
+        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        try JSONEncoder().encode([LibraryIndex.cacheKey(item): old]).write(to: cache.appending(path: "library-index.json"))
+        let index = LibraryIndex(root: root, cacheDirectory: cache, logger: testLogger)
+        index.thumbnailer = { _, _, _ in "thumb.jpg" }
+        index.rescan()
+        #expect(index.snapshot.folders.first?.items.first?.status == .probing, "a miss, not the cached reason")
+        index.start()
+        defer { index.stop() }
+        #expect(await waitUntil(every: .milliseconds(20)) { index.snapshot.folders.first?.items.first?.status == .playable })
     }
 
     /// An update that rewords the reasons does not send a file that stopped the engine twice through two more stops.

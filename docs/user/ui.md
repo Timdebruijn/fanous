@@ -102,9 +102,12 @@ The universe pill:
   turned a source away or let a higher priority take a weaker one's place,
   or a third Art-Net sender was ignored; the tooltip has the counts since
   the engine started ([Console setup](console-setup.md#two-consoles)).
-- **Yellow · 2 senders**: two Art-Net consoles send the universe, one in
-  control and one standby, for as long as both send; the tooltip says what
-  to do ([Console setup](console-setup.md#two-consoles)).
+- **Green · 2 senders**: two Art-Net consoles send the universe, one in
+  control and one standby (the "First in control, second standby" setting),
+  for as long as both send: a main and a backup,
+  no warning on screen (the log notes it); the tooltip says what to do if it
+  is not meant
+  ([Console setup](console-setup.md#two-consoles)).
 - **Red**: a patched universe that was heard and has been quiet for more
   than 2.5 s (the status bar uses that fixed time; the Patch screen's
   Universes panel uses the universe's own Signal lost after time). Its
@@ -189,7 +192,7 @@ Bonjour); the Mac also announces itself as an HTTPS service, so a Bonjour
 browser on the network lists it with the right port. On the Mac itself a
 browser can use `https://localhost:8443`.
 
-<img src="images/network.png" width="692" alt="System › Network: the web UI open warning, host, addresses, port, Bonjour, TLS fingerprint with Copy, clients and CITP; Bonjour and CITP read — and not running on this test engine, which ran without network">
+<img src="images/network.png" width="692" alt="System › Network: the web UI open warning, host, addresses, port, listeners, Bonjour, TLS fingerprint with Copy, clients and CITP; Listeners reads HTTPS listening only, Bonjour — and CITP not running on this test engine, which ran without network">
 
 The engine makes its own certificate the first time it runs, so every browser
 warns once:
@@ -235,12 +238,19 @@ is open. Both are refused while the show is locked: unlock first.
 <img src="images/roles.png" width="700" alt="System › Roles and passwords: each role open, with Set and Clear">
 
 A role without a password is open to everyone who can reach the address; each
-role is open or protected on its own. A browser gets the highest role it asks
-for that it is entitled to. To change role, press the role name at the right
-of the status bar, pick the role, enter its password and press **Log in**;
-**Log out** drops the session. The dialog says which roles are open. After
-five login attempts in a minute from one address, right or wrong, you must
-wait a minute. A session lasts 24 hours.
+role is open or protected on its own. To change role, press the role name at
+the right of the status bar, pick the role, enter its password and press
+**Log in**; **Log out** drops the session. The dialog says which roles are
+open. A browser gets the highest role it is entitled to, up to the role it
+last logged in as: an iPad logged in as operator stays operator even while
+the programmer role is open; after **Log out** it gets the highest open role
+again. After five login attempts in a minute from one address, right or
+wrong, you must wait a minute. A session lasts 24 hours and does not survive
+an engine restart: a browser that comes back with a lower role than it
+logged in as shows "Logged out: you are monitor, no longer operator" and
+"Your session is gone (engine restart, expiry, or logout elsewhere). Log in
+again with the role button in the status bar." until you log in again, or
+press **Stay monitor** to keep the lower role.
 
 <img src="images/login.png" width="420" alt="The Log in dialog opened from the role at the right of the status bar">
 
@@ -269,9 +279,10 @@ change with the yellow banner instead. The outcome is the same.
 
 **What keeps working while the show is locked:** Go, Back and Go to, show
 mode on and off, the timecode switch, Run checks, Acknowledge and Take back
-on the System screen, Save version…, logging in and out, and everything the console
+on the System screen, Save version…, Rescan, Cancel and Remove in the
+Media screen's ingest queue, logging in and out, and everything the console
 sends. Everything that changes the setup is
-refused: patch, media, outputs, warp, cues, timecode settings, MIDI maps,
+refused: patch, media (New folder, Import…, Transcode, Play on layer), outputs, warp, cues, timecode settings, MIDI maps,
 Control and Keep in the layer panel (Release is greyed in the UI, though the
 engine would accept it), Revert and Delete under Project versions, Forget
 and Number on the Inputs screen, Set and Clear under Roles and passwords.

@@ -4,6 +4,7 @@
 
 import FanousCore
 import Foundation
+import Logging
 import Metal
 import Synchronization
 
@@ -43,15 +44,27 @@ public final class PreviewHub: @unchecked Sendable {
     /// H.264 subscribers on another streamer than their (target, size) at the encoder limit, or refused to JPEG, oldest
     /// first: `rebalance` moves them when an encoder is released (B70). Guarded by `streamers`.
     private var fallbacks: [(subscriber: PreviewStreamer.Subscriber, key: Key)] = []
+    /// Runs a `remove`'s rebalance off the caller's thread; a test runs the work in the order it chooses (B253).
+    nonisolated(unsafe) var schedule: @Sendable (@escaping @Sendable () -> Void) -> Void = { DispatchQueue.global(qos: .utility).async(execute: $0) }
+    /// Tests: called after each viewer's step of a rebalance walk, outside the lock (B253).
+    nonisolated(unsafe) var stepped: (@Sendable (PreviewStreamer.Subscriber) -> Void)?
     /// Live layer thumbnails (B29): one producer for every `thumbs` subscriber and CITP layer stream. Set by the engine
     /// before the first tick.
     nonisolated(unsafe) public var thumbnails: ThumbnailStreamer?
+    /// Show mode (DESIGN.md §14, B42): one H.264 encoder per canvas (`capEncoders`). Guarded by `streamers`.
+    private var capped = false
 
-    public init(make: @escaping @Sendable (Int, Int) throws -> PreviewStreamer, shape: @escaping @Sendable (String) -> (width: Int, height: Int)?) throws {
+    private let logger: Logger
+
+    public init(
+        make: @escaping @Sendable (Int, Int) throws -> PreviewStreamer, shape: @escaping @Sendable (String) -> (width: Int, height: Int)?,
+        logger: Logger = Logger(label: "org.fanous.preview")
+    ) throws {
         let canvas = try Self.canvasStreamer(make, shape)
         canvasBox = Mutex(canvas)
         self.make = make
         self.shape = shape
+        self.logger = logger
         active = Mutex([canvas])
     }
 
@@ -112,8 +125,10 @@ public final class PreviewHub: @unchecked Sendable {
         let own = key == Key(target: "canvas", width: PreviewSize.defaultClass) ? canvas : all[key]
         let room = own != nil || 1 + all.count < PreviewSize.maxStreamers  // the canvas streamer counted
         if !jpeg {
-            // the canvas streamer is always counted: its own viewers are never on a fallback
-            if own === canvas || own.map(Self.encodes) == true || (room && encoderCount(all) < PreviewSize.maxEncoders) { return (own, false, false, false) }
+            // the canvas streamer is always counted: its own viewers are never on a fallback; in show mode a new encoder
+            // only for a viewer with no encoding stream of its target or its canvas to share
+            let free = room && encoderCount(all) < PreviewSize.maxEncoders && !(capped && sharable(key, in: all))
+            if own === canvas || own.map(Self.encodes) == true || free { return (own, false, false, false) }
             if let near = nearest(key, encoding: true, in: all) { return (near.streamer, false, true, near.canvas) }
         }
         // ponytail: a JPEG viewer on another size stays there when a streamer is released; H.264 ones move (`rebalance`)
@@ -140,6 +155,57 @@ public final class PreviewHub: @unchecked Sendable {
         return id == 1 ? "canvas" : "canvas:\(id)"
     }
 
+    /// `nearest` has an encoding stream for `key`: one of its target or of its canvas (canvas 1's own streamer too).
+    private func sharable(_ key: Key, in all: [Key: PreviewStreamer]) -> Bool {
+        let group = canvasTarget(of: key.target)
+        if group == "canvas", Self.encodes(canvas) { return true }
+        return all.contains { k, streamer in (k.target == key.target || k.target == group) && Self.encodes(streamer) }
+    }
+
+    /// Show mode on (B42): one H.264 encoder per canvas, the rest of their viewers on the fallback `choose` would give
+    /// them at the limit, each told in its new stream's `stream` description (B96), and listed in `fallbacks` so that
+    /// leaving show mode gives them their own again (`rebalance`). Each canvas keeps one encoding stream: its own
+    /// stream (canvas 1: also its always-counted streamer) when one encodes, which every viewer of the canvas can share,
+    /// else one of its outputs or layers; of those the one with the most H.264 viewers, on a tie the largest. A viewer
+    /// with no encoding stream of its target or its canvas to go to keeps its encoder: never JPEG on an H.264 stream
+    /// (the browser drops those frames, B86), never black. ponytail: one encoder per canvas is not a number DESIGN §14
+    /// gives; the owner may change it.
+    public func capEncoders(_ on: Bool) {
+        let waiting = streamers.withLock { all -> Bool in
+            capped = on
+            guard on else { return !fallbacks.isEmpty }
+            var encoding = all.filter { Self.encodes($0.value) }.map { (key: $0.key, streamer: $0.value) }
+            if Self.encodes(canvas) { encoding.append((Key(target: "canvas", width: PreviewSize.defaultClass), canvas)) }
+            // the target last, so equal ranks fall the same way every run
+            func rank(_ e: (key: Key, streamer: PreviewStreamer)) -> (Int, Int, Int, String) {
+                (e.key.target == canvasTarget(of: e.key.target) ? 1 : 0, e.streamer.subscriberList.count { !$0.jpeg }, e.key.width, e.key.target)
+            }
+            var kept: [String: (key: Key, streamer: PreviewStreamer)] = [:]
+            for e in encoding {
+                let group = canvasTarget(of: e.key.target)
+                if let k = kept[group], rank(k) >= rank(e) { continue }
+                kept[group] = e
+            }
+            for (key, streamer) in encoding {
+                guard let to = kept[canvasTarget(of: key.target)], to.streamer !== streamer else { continue }
+                for sub in streamer.subscriberList where !sub.jpeg {
+                    // the viewer's own (target, size): its key, or the one it waits for when already on a fallback
+                    let index = fallbacks.firstIndex { $0.subscriber.connection === sub.connection && $0.subscriber.stream == sub.stream }
+                    let own = index.map { fallbacks[$0].key } ?? key
+                    guard to.key.target == own.target || to.key.target == canvasTarget(of: own.target) else { continue }
+                    streamer.remove(connection: sub.connection, stream: sub.stream)
+                    var moved = sub
+                    moved.fallback = to.key.target != own.target
+                    to.streamer.subscribe(moved)
+                    if index == nil { fallbacks.append((sub, own)) }
+                }
+            }
+            release(&all)
+            return false
+        }
+        if waiting { schedule { [weak self] in self?.rebalance() } }
+    }
+
     /// Streamers with an H.264 subscriber, each with its VideoToolbox session (B66), and the canvas one, always counted.
     private func encoderCount(_ all: [Key: PreviewStreamer]) -> Int { 1 + all.values.count { Self.encodes($0) } }
     private static func encodes(_ streamer: PreviewStreamer) -> Bool { streamer.subscriberList.contains { !$0.jpeg } }
@@ -161,7 +227,27 @@ public final class PreviewHub: @unchecked Sendable {
     /// thread: `create` can read the project. `orphans` (B88) lost their fallback stream in a rebuild and are on no
     /// streamer: they take their own stream or another fallback; one that `choose` refuses to JPEG is told its target is
     /// gone, as before B88 (the browser drops JPEG frames on a stream that was H.264, B86).
+    /// Oldest first holds at the move (B253): under the lock, a viewer does not move while an older one in `fallbacks`
+    /// could, since room can appear in the middle of a walk (a release, another walk, this walk's own `release`). The walk
+    /// repeats after a move or such a wait, so the older one gets that room; an older one whose streamer could not be made
+    /// in this rebalance (its target went, or does not configure) holds no one back. A later pass places no orphans.
     private func rebalance(placing orphans: [PreviewStreamer.Subscriber] = []) {
+        var orphans = orphans
+        var stuck: [PreviewStreamer.Subscriber] = []
+        // ponytail: 16 passes at most; a pass repeats only after a move, or a wait that takes a release in the middle of
+        // the pass before, so a viewer left waiting past them gets the next release's rebalance
+        for _ in 0..<16 {
+            guard walk(placing: orphans, stuck: &stuck) else { return }
+            orphans = []
+        }
+        let waiting = streamers.withLock { _ in fallbacks.count }
+        logger.warning("preview rebalance stopped after 16 passes; viewers stay on a fallback until the next release", metadata: ["waiting": "\(waiting)"])
+    }
+
+    /// One pass over the viewers waiting now; true when it moved one or held one back for an older one.
+    private func walk(placing orphans: [PreviewStreamer.Subscriber], stuck: inout [PreviewStreamer.Subscriber]) -> Bool {
+        func same(_ a: PreviewStreamer.Subscriber, _ b: PreviewStreamer.Subscriber) -> Bool { a.connection === b.connection && a.stream == b.stream }
+        var again = false
         for wanted in streamers.withLock({ _ in fallbacks }) {
             let sub = wanted.subscriber
             let orphan = orphans.contains { $0.connection === sub.connection && $0.stream == sub.stream }
@@ -175,6 +261,12 @@ public final class PreviewHub: @unchecked Sendable {
                     let choice = choose(wanted.key, jpeg: false, in: all)
                     // the limit was reached again: tried again after the next release
                     guard orphan || choice?.fallback == false else { return false }
+                    // an orphan is on no streamer and is never held back; anyone else waits for an older viewer with room
+                    let older = fallbacks[..<index].contains { o in !stuck.contains { same($0, o.subscriber) } && choose(o.key, jpeg: false, in: all)?.fallback == false }
+                    if !orphan, older {
+                        again = true
+                        return false
+                    }
                     if let choice, !choice.jpeg, let streamer = choice.streamer ?? install(fresh, as: wanted.key, in: &all) {
                         if !choice.fallback { fallbacks.remove(at: index) }
                         canvas.remove(connection: sub.connection, stream: sub.stream)
@@ -182,16 +274,17 @@ public final class PreviewHub: @unchecked Sendable {
                         var moved = sub
                         moved.fallback = choice.canvas  // told in the new streamer's `stream` description (B96)
                         streamer.subscribe(moved)
-                        // ponytail: the streamer it left may go here, and the room that frees reaches only the fallbacks
-                        // after it in this pass; an earlier one waits for the next release. A second pass when this
-                        // `release` shrinks `all`, if a viewer is seen stuck on a fallback with room free
-                        release(&all)
+                        release(&all)  // the streamer it left may go: the room that frees is for the next pass
+                        again = true
                         return false
                     }
                     // a fallback viewer whose target went or changed shape meanwhile waits for the next release. An
                     // orphan whose streamer was not installed (its target changed shape, or a concurrent release changed
                     // the choice) tries once more while its target exists; ponytail: a second race ends that preview
-                    guard orphan else { return false }
+                    guard orphan else {
+                        stuck.append(sub)
+                        return false
+                    }
                     if choice?.jpeg == false, attempt == 0, shape(wanted.key.target) != nil { return true }
                     fallbacks.remove(at: index)
                     if choice == nil {
@@ -205,7 +298,9 @@ public final class PreviewHub: @unchecked Sendable {
                 }
                 if !retry { break }
             }
+            stepped?(sub)
         }
+        return again
     }
 
     /// Tells a viewer its preview target is gone, instead of leaving it on a frozen picture.
@@ -225,7 +320,7 @@ public final class PreviewHub: @unchecked Sendable {
             // a released JPEG streamer frees room under `maxStreamers` (B301), an encoder under `maxEncoders`
             return (encoderCount(all) < before || all.count < count) && !fallbacks.isEmpty
         }
-        if freed { DispatchQueue.global(qos: .utility).async { [weak self] in self?.rebalance() } }
+        if freed { schedule { [weak self] in self?.rebalance() } }
     }
 
     /// The canvas changed size or rate (B31), or a target its shape: every streamer is made again (new size, new frame

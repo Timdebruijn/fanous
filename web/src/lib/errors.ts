@@ -18,12 +18,24 @@ export const BANNER_MS = 10_000;
 /** an Undo toast stays this long */
 export const TOAST_MS = 8_000;
 
+/** The engine's text for a change refused under the show lock (`CommandError.showLocked`, also REST's 409, B171). */
+export const SHOW_LOCKED = 'the show is locked; unlock it first (programmer)';
+
 /** Why show mode is refused while the library root switches (B51): not a readiness item, it passes by itself. */
 export const ROOT_SWITCH_CAUSE = 'the library root is being switched';
 
 /** The engine's text for a show mode entry refused during a library root switch (a `notReady` with this one id). */
 export function isRootSwitch(message: string): boolean {
   return message === 'readiness: libraryRootChanging';
+}
+
+/**
+ * A refusal that says nothing the screen does not show already (B324): GO at the last cue and Back at the first. The
+ * transport reads "Next: no further cue"; a banner would move it under the pointer, and pressing GO at the end would push
+ * real refusals out of Recent messages. A Go to a missing number keeps its banner.
+ */
+export function isQuietRefusal(command: string, code: string): boolean {
+  return code === 'notFound' && (command === 'cue.go' || command === 'cue.back');
 }
 
 /**

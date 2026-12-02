@@ -65,6 +65,11 @@ channels 52 to 64 are reserved. Outputs 9 and up have no Output fixture.
 - **Test patterns** follow the Master and Output intensity and Blackout like
   the picture, so a Grand Master or DBO takes them down too: keep the
   intensities up to focus.
+- **Syphon servers** are folder 0, files 150 to 169. A server gets its
+  number only when it is numbered once on the Inputs screen (**Number**),
+  so number every server the cues use before the show; a number no server
+  has shows black and "no Syphon server numbered N" on the Layers screen
+  ([Live inputs](live-inputs.md#syphon-servers-150169)).
 - **Retrigger** (Layer channel 50 at 8 to 15) fires once when the channel
   enters the band; return it to 0 before the next one. The other two bands
   of channel 50 work the same way: **Resync audio** (16 to 23) seeks the
@@ -183,15 +188,16 @@ thumbnails ([Remote control](remote-control.md#citpmsex)).
 | Port | UDP 6454 | UDP 5568 |
 | Reaches the Mac by | broadcast on the subnet, or unicast to the Mac's address | multicast on `239.255.hi.lo` per universe, joined on every interface that can multicast or on one named interface; or unicast to the Mac |
 | Universe in Fanous | `A net.subnet.universe`, port-address 0 and up | `S 1` to `S 63999` |
-| Two senders on one universe | not merged (Art-Net has no priority): the first sender heard after the engine starts (an address, or one physical input of a node) is in control and only its levels apply; the second is standby, with a warning in the log, and takes over once the first has been silent for the universe's Signal lost after, but at least 4.5 s, or at once when it sends ArtAddress AcCancelMerge. A third sender is ignored. The universe's source reads "10.0.0.1 (10.0.0.2 standby)" | the highest priority wins; at equal priority the latest packet, or a per-channel merge by highest value when the universe is set to Merge equal (HTP). A source silent for 2.5 s drops out; a source that sends the stream-terminated flag (a clean shutdown) drops out at once |
+| Two senders on one universe | not merged unless the universe's Two Art-Net senders setting says so ([Universe settings](#universe-settings)); in the default setting (Art-Net has no priority) the first sender heard after the engine starts (an address, or one physical input of a node) is in control and only its levels apply; the second is standby, with a warning in the log, and takes over once the first has been silent for the universe's Signal lost after, but at least 4.5 s, or at once when it sends ArtAddress AcCancelMerge. A third sender is ignored. The universe's source reads "10.0.0.1 (10.0.0.2 standby)" | the highest priority wins; at equal priority the latest packet, or a per-channel merge by highest value when the universe is set to Merge equal (HTP). A source silent for 2.5 s drops out; a source that sends the stream-terminated flag (a clean shutdown) drops out at once |
 | Not honoured | ArtSync; ArtAddress other than AcCancelMerge (names, switches, merge modes: answered with an ArtPollReply, nothing changes); a packet with a sequence number 0 to 19 behind the last one from the same sender is dropped (sequence 0 switches the check off) | per-address priority (start code 0xDD), sACN sync, and packets flagged as preview or with another start code; the same 0 to 19 sequence check applies per source |
 | What Fanous answers | ArtPoll and ArtAddress, with an ArtPollReply as a media server node naming its patched port-addresses, sent back to the sender | nothing; it only listens |
 | Port conflicts | a program that holds it exclusively is named by the readiness item **Art-Net port 6454 available** (`sudo lsof -nP -iUDP:6454` shows who) | the port is shared with other receivers on the Mac (sACNView, a second engine); unicast reaches only the one that opened it last; a program that holds it exclusively is named by the readiness item **sACN port 5568 available** (`sudo lsof -nP -iUDP:5568` shows who) |
 
-The ArtPollReply names the Mac's first network address, which on a Mac with
-Wi-Fi and a show adapter can be the wrong one for a desk that unicasts to
-discovered nodes, and carries no MAC address ([known limitations](reference/known-limitations.md#consoles-and-protocols)):
-enter the Mac's address on the desk by hand.
+The ArtPollReply names the address and MAC address of the Mac's network
+interface on the desk's subnet, so a desk that unicasts to discovered nodes
+reaches the show adapter rather than the Wi-Fi. A desk on no subnet of the
+Mac (routed, or set to another range) gets the Mac's first network address:
+enter the right one on the desk by hand.
 
 ```mermaid
 flowchart TD
@@ -252,9 +258,51 @@ They apply at once and are part of the project and of undo.
 | **Interface** | All interfaces, an interface with its addresses (`en0 (10.0.1.20)`) | All interfaces | All: every sender is accepted and sACN multicast is joined on every interface. Named: senders on that subnet only, multicast there alone |
 | **Hold on signal loss** | Hold last values, Go to zero, UI and cues take over | Hold last values | What the fixtures do when the universe is lost ([next section](#when-the-console-goes-silent)) |
 | **Signal lost after (s)** | 1 to 60 | 2.5 | Silence after which the universe counts as lost. sACN desks that send only on change repeat about every second; Art-Net desks may repeat only every 4 s, so give such a desk 5 s or more |
+| **Two Art-Net senders** | First in control, second standby; Merge, highest value (HTP); Merge, latest change (LTP) | First in control, second standby | What two Art-Net consoles on this universe do (below). Standby: the first is in control, the other waits ([Two consoles](#two-consoles)). HTP: per channel the higher of the two. LTP: per channel the console that changed it last. A third console is ignored; a console silent for 10 s drops out of a merge. Shown for Art-Net and Art-Net + sACN |
 | **sACN priority** | Highest wins, Merge equal (HTP) | Highest wins | Highest wins: the highest priority wins, and two sources at that priority go to the latest packet. Merge equal: those two merge by highest value per channel. Shown for sACN and Art-Net + sACN |
 
 <img src="images/universe-settings-sacn.png" width="712" alt="A 0.0.0 fed by sACN: the Protocol list reads sACN, the sACN universe field S 1, and the sACN priority list appears">
+
+> **Merging two Art-Net consoles is for two consoles that control different
+> layers or parameters of one universe, never for a main and a backup.**
+> Fanous is not a dimmer rack. Under HTP a 16-bit parameter (position,
+> scale, intensity) can take its coarse byte from one console and its fine
+> byte from the other, so it jumps; a folder or file number is the higher
+> of the two, which is another clip; and Blackout or Freeze all on the
+> Master's Control channel wins over the other console's Normal. Under LTP
+> the console that last moved a channel has it, also per byte of a 16-bit
+> pair. For a main and a backup, keep "First in control, second standby",
+> or use sACN with priorities. The mode is set here only: a console's
+> ArtAddress merge commands are ignored.
+>
+> How a merge behaves (Fanous's rules where the Art-Net standard leaves it
+> open):
+> - LTP: a console that joins changes nothing until it moves a channel, so a
+>   console that starts up with all channels at zero does not black the
+>   universe. A console that comes back after it left the merge joins the
+>   same way: its first frame is only its baseline.
+> - When one console stops, its levels stay in the merge for 10 s; then the
+>   universe jumps to the other console's levels (both modes). A console that
+>   was the only sender and has been silent for the takeover time (Signal
+>   lost after, at least 4.5 s) is no longer a sender: the next console to
+>   send starts afresh. If the universe already went to zero (Hold on signal
+>   loss other than Hold last values), the next console starts afresh as
+>   soon as the old one is past Signal lost after, even below 4.5 s, and the
+>   old look never comes back; with Hold last values the next console merges
+>   with the old one until the old one has been silent for 4.5 s or Signal
+>   lost after, whichever is longer. A desk that repeats only every 4 s with Go to
+>   zero and 2.5 s therefore drops out between repeats when another console
+>   sends (give it 5 s, as above).
+> - AcCancelMerge from one of the two consoles makes it the only source at
+>   its next packet, when that comes within 3 s of the cancel (a cancel that
+>   no ArtDmx of its sender follows in that time lapses); every other
+>   console is left out until that one has been silent for 10 s or this
+>   setting is changed. Only the source text shows it ("10.0.0.1 (10.0.0.2
+>   discarded)"): a console left out, a third one included, is not counted
+>   as an ignored sender.
+> - Changing this setting keeps what is shown: the two consoles carry over,
+>   HTP shows the higher of the two at once, and back to standby the console
+>   that came first is in control.
 
 Two timeouts exist. **Signal lost after** is this universe's: when it counts
 as lost and Hold on signal loss applies. The sACN **source timeout** is
@@ -400,11 +448,14 @@ flowchart TD
   loss does not act. The Universes panel shows only the winning source: check
   that the backup is alive on the desk, not in Fanous.
 - **A main and a backup console on Art-Net.** Art-Net has no priority, so
-  Fanous does not merge two consoles on one universe: the first console it
+  Fanous does not merge two consoles on one universe unless its **Two
+  Art-Net senders** setting says so (for two consoles on different layers;
+  see the warning under [Universe settings](#universe-settings)): the first console it
   hears is in control and the other is the standby, whose levels do not
   apply. The Universes panel reads "two Art-Net senders: 10.0.0.1 in
   control, 10.0.0.2 standby", the one in control first, and the universe's
-  pill **2 senders**; System › Machine › DMX universes has the packet count
+  pill stays green with **2 senders** (a planned main and backup: no
+  warning on screen; the log notes it); System › Machine › DMX universes has the packet count
   (it includes the standby's packets), and the log warns "two Art-Net
   senders on one universe". The backup takes over when the main has been silent for the
   universe's Signal lost after, but at least 4.5 s (an idle Art-Net desk
@@ -432,9 +483,10 @@ flowchart TD
   panel reads **sACN source refused** or **sACN source replaced**; the
   tooltips have the counts. On Art-Net a universe takes two senders and
   ignores a third: **3rd sender** (panel: **packets of a third Art-Net
-  sender ignored**). Two Art-Net senders read **2 senders**
-  (panel: "two Art-Net senders: 10.0.0.1 in control, 10.0.0.2 standby") for
-  as long as both send. Send each universe from the consoles that need it,
+  sender ignored**), in every Two Art-Net senders setting. In the "First in control, second
+  standby" setting, two Art-Net senders keep the pill green and add **2 senders** (panel: "two Art-Net
+  senders: 10.0.0.1 in control, 10.0.0.2 standby") for as long as both send;
+  a merge shows no such pill, its source reads "10.0.0.1 + 10.0.0.2 (HTP)". Send each universe from the consoles that need it,
   not from every node on the network.
 - **Hold on signal loss with a backup.** Keep Hold last values. With Go to
   zero and a Signal lost after below the 2.5 s source timeout, the universe
@@ -449,7 +501,8 @@ flowchart TD
 ## Before the show
 
 - Every patched universe's pill in the status bar is green while the desk
-  runs (not yellow with "refused", "replaced", "3rd sender" or "2 senders");
+  runs (not yellow with "refused", "replaced" or "3rd sender"; green with
+  "2 senders" is a main and a backup both sending);
   the Patch screen's Universes panel shows the winning sender and the packet
   count.
 - The toolbar reads 0 collisions.

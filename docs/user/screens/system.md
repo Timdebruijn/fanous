@@ -39,7 +39,9 @@ readiness list; when an item blocks, the switch snaps back, the page scrolls
 to Readiness and the yellow banner names the items. The status bar's tag does
 the same with a popover. While a library root change is in progress the switch snaps back without scrolling, and the banner says to try again in a few seconds. While show mode is on the Mac and the displays stay
 awake, the ingest queue and the library's thumbnails are paused, the cursor is hidden on the outputs, each
-display runs the mode its output asks for, and the state is written to disk
+display runs the mode its output asks for, the log holds warnings and errors only, live layer pictures come once a
+second, previews share one H.264 encoder per canvas
+([Show-day checklist](../show-day-checklist.md#show-mode)), and the state is written to disk
 every 30 s so the engine resumes show mode when it starts within two hours
 of the last write, after a crash, a restart or a power cut
 ([Show-day checklist](../show-day-checklist.md#what-comes-back-after-the-engine-stops));
@@ -57,7 +59,7 @@ a planned Restart, Shut Down or Log Out leaves show mode.
 | Item row | A dot, the title, what it found in monospace, a fix hint when it is not ok, and **Acknowledge** (programmer) for a failed item, or a badge. Acknowledging accepts the risk: show mode can then start although the item still fails. Do it only for something you decided on purpose, such as a spare display that is not connected. On an acknowledged row the same button reads **Take back** (programmer): the item blocks again |
 | Badges | **warning** (yellow, never blocks), **blocking** (red, cannot be acknowledged: Supported hardware), **acknowledged** (yellow), **manual** (grey outline: Fanous cannot read it, check by hand). A **failed** item (red dot) shows the Acknowledge button instead of a badge |
 
-The 26 items with their thresholds and fixes:
+The 29 items with their thresholds and fixes:
 [Readiness items](../reference/readiness.md). An
 acknowledgement ends when it is taken back, show mode is left, the engine
 restarts, or (only outside show mode) the item passes a check: green or
@@ -102,16 +104,17 @@ badge appears when a poll fails.
 
 ## Network
 
-<img src="../images/network.png" width="692" alt="System › Network: the web UI open warning, host, addresses, port, Bonjour, TLS fingerprint with Copy, clients and CITP; Bonjour and CITP are empty on a Mac without network">
+<img src="../images/network.png" width="692" alt="System › Network: the web UI open warning, host, addresses, port, listeners, Bonjour, TLS fingerprint with Copy, clients and CITP; on a Mac without network Listeners reads HTTPS listening only, Bonjour — and CITP not running">
 
 | Part | Shows |
 |---|---|
 | Yellow banner | "Web UI open: the programmer role has no password, so anyone who can reach this address has full control. Set one under Roles and passwords." |
 | Host, Addresses, Port | Where the UI is: `https://<host>:<port>` |
+| Listeners | One line per listener the engine started (HTTPS, Art-Net, sACN, OSC, CITP; HTTPS alone with `--no-network`): "Art-Net listening", or in yellow "Art-Net not listening: <error>, trying again" when the listener failed (another program holds its port, the network dropped): the engine makes it again by itself within 5 s; or "Art-Net not listening: waiting for a usable network: <error>" while macOS holds it until a network is up: it goes on by itself then ([Troubleshooting](../troubleshooting.md)). Without a list from the engine the line reads "—" |
 | Bonjour | The name the Mac announces, or "—" |
 | TLS fingerprint | The certificate's SHA-256 with **Copy**, to confirm a browser's warning |
 | Clients | "N connected · N lagging" |
-| CITP | `TCP <port> · N consoles · N streams` with one line per console, or "not running" |
+| CITP | `TCP <port> · N consoles · N streams` with one line per console, "not listening" while its listener is down (Listeners says why), or "not running" |
 
 ## Sync
 
@@ -120,7 +123,7 @@ badge appears when a poll fails.
 | Part | Does |
 |---|---|
 | Machine | This Mac's name and the first 8 characters of its machine id (hover for all of it) |
-| Packets | in · out · decode errors, counting live |
+| Packets | in · out · decode errors, counting live; in red "*n* with this machine id" when another Mac sends with this Mac's id (a copied `install-uuid`: [Multi-server sync](../multi-server.md#when-the-slave-does-not-follow)) |
 | Masters here | The Sync groups this Mac is the Sync master of, with the layer |
 | Conflicts | Sync groups in which another Mac also sends a Sync master; the lower machine id wins |
 | **Interface**, **Port**, **Target**, **Apply** | The settings, saved on this Mac, not in the project; programmer, refused while the show is locked and in show mode. Interface: "any" (the default) or an interface that can broadcast and multicast. Port: 1–65535, 8002 by default, the same on every Mac of the show. Target: `broadcast` (the default) or one address, `10.0.0.12` or `10.0.0.12:8003`. Apply is greyed until something changed |

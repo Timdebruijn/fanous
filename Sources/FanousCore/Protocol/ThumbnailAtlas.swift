@@ -9,6 +9,8 @@ public enum ThumbnailAtlas {
     /// Cells per atlas row; layer i sits in slot i (row i / columns), visible or not, so a slot never moves.
     public static let columns = 4
     public static let interval = 0.25
+    /// In show mode (DESIGN.md §14, B42), unless a CITP console streams a layer (`ThumbnailStreamer.isPassTick`).
+    public static let showModeInterval = 1.0
 
     public struct Cell: Equatable, Sendable {
         public var x: Int
@@ -24,7 +26,7 @@ public enum ThumbnailAtlas {
     }
 
     /// Atlas passes every `n`-th compositor tick at `fps`: 4 per second (every 15th tick at 60 fps).
-    public static func everyNth(fps: Double) -> Int { max(1, Int((fps * interval).rounded())) }
+    public static func everyNth(fps: Double, interval: Double = ThumbnailAtlas.interval) -> Int { max(1, Int((fps * interval).rounded())) }
 
     /// Even cell size of a layer on a canvas of `canvas` pixels: 160 wide in the canvas aspect, 2…480 lines.
     public static func cellSize(canvas: (width: Int, height: Int)) -> (width: Int, height: Int) {

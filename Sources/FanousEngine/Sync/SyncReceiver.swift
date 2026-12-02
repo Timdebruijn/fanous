@@ -81,6 +81,12 @@ final class SyncReceiver: @unchecked Sendable {
     let table = Mutex(SyncTable())
     let packetsIn = Atomic<Int>(0)
     let decodeErrors = Atomic<Int>(0)
+    /// Packets with this machine's id that this engine's sender did not send (B179): another Mac with the same install
+    /// UUID (a cloned disk, a copied `Application Support/Fanous`). Discarded like our own, but counted and logged.
+    let sameIdPackets = Atomic<Int>(0)
+    /// The local port of this engine's sync sender (`SyncSender.sourcePort`, known before its first packet); 0 = no
+    /// sender, so every packet with our id is another sender's. Our own broadcast echo comes back from that port.
+    let ownPort: UInt16
     private let logger: Logger
     /// The control plane's class, like `org.fanous.control` and `org.fanous.https` (B318): the handler decodes and
     /// allocates, so it is not one of ADR-0002's `.userInteractive` hot paths, and its delay no longer reaches the clock
@@ -89,9 +95,13 @@ final class SyncReceiver: @unchecked Sendable {
     /// Queue only.
     private var reader: DispatchSourceRead?
     private var lastErrorLog = -Double.infinity
+    private var lastSameIdLog = -Double.infinity
+    /// The last bind failed (`start`, called by one caller at a time: the engine's start, then its control queue).
+    private var bindFailed = false
 
-    init(machine: UUID, logger: Logger) {
+    init(machine: UUID, ownPort: UInt16 = 0, logger: Logger) {
         self.machine = machine
+        self.ownPort = ownPort
         self.logger = logger
     }
 
@@ -99,7 +109,13 @@ final class SyncReceiver: @unchecked Sendable {
     /// only for port 0 (tests only: the kernel picks one).
     @discardableResult
     func start(port: UInt16, loopbackOnly: Bool) throws -> UInt16 {
-        let fd = try UDPSend.bound(port: port, address: loopbackOnly ? inet_addr("127.0.0.1") : INADDR_ANY)
+        let fd: Int32
+        do {
+            fd = try UDPSend.bound(port: port, address: loopbackOnly ? inet_addr("127.0.0.1") : INADDR_ANY)
+        } catch {
+            bindFailed = true  // the engine logs "sync port in use"
+            throw error
+        }
         var on: Int32 = 1  // each datagram carries the mach time the kernel queued it at (SCM_TIMESTAMP_MONOTONIC)
         setsockopt(fd, SOL_SOCKET, SO_TIMESTAMP_MONOTONIC, &on, socklen_t(MemoryLayout<Int32>.size))
         let port = UDPSend.localPort(fd) ?? port
@@ -108,8 +124,10 @@ final class SyncReceiver: @unchecked Sendable {
         reader.setCancelHandler { close(fd) }
         queue.sync { self.reader = reader }
         reader.resume()
-        logger.info(
-            "sync listening", metadata: ["port": "\(port)", "address": "\(loopbackOnly ? "127.0.0.1" : "any")"])
+        // a warning when it ends "sync port in use; not receiving sync packets" (B42)
+        logger.log(
+            level: bindFailed ? .warning : .info, "sync listening", metadata: ["port": "\(port)", "address": "\(loopbackOnly ? "127.0.0.1" : "any")"])
+        bindFailed = false
         return port
     }
 
@@ -134,16 +152,17 @@ final class SyncReceiver: @unchecked Sendable {
     private func read(_ fd: Int32) {
         var buffer = [UInt8](repeating: 0, count: 1500)
         var control = [UInt8](repeating: 0, count: 64)
+        var sender = sockaddr_in()
         for _ in 0..<256 {  // a flood cannot hold the queue: the source fires again
             var stamp: UInt64 = 0
-            let count = UDPSend.receive(fd, into: &buffer, control: &control, stamp: &stamp)
+            let count = UDPSend.receive(fd, into: &buffer, control: &control, stamp: &stamp, sender: &sender)
             guard count > 0 else { return }  // EAGAIN: drained
             // the kernel's time, not this handler's: the queue's delay is not the master's (B317)
-            receive(Array(buffer[0..<count]), at: stamp > 0 ? Double(stamp) / PacedThread.ticksPerSecond : CACurrentMediaTime())
+            receive(Array(buffer[0..<count]), from: sender, at: stamp > 0 ? Double(stamp) / PacedThread.ticksPerSecond : CACurrentMediaTime())
         }
     }
 
-    private func receive(_ bytes: [UInt8], at now: Double) {
+    private func receive(_ bytes: [UInt8], from sender: sockaddr_in, at now: Double) {
         let packet: SyncPacket
         do {
             packet = try SyncPacket.decode(bytes)
@@ -155,7 +174,23 @@ final class SyncReceiver: @unchecked Sendable {
             }
             return
         }
-        guard packet.machineID != machine else { return }  // our own broadcast; local groups use the table directly
+        guard packet.machineID != machine else {  // our own broadcast; local groups use the table directly
+            // ponytail: told apart by the source port alone; another Mac with our id whose sender got the same ephemeral
+            // port (about 1 in 16 000 per start) stays unnoticed, as before B179. Compare the source address with this
+            // Mac's addresses too if that ever matters.
+            guard UInt16(bigEndian: sender.sin_port) != ownPort else { return }
+            let count = sameIdPackets.wrappingAdd(1, ordering: .relaxed).newValue
+            if now - lastSameIdLog >= 60 {
+                lastSameIdLog = now
+                var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                var address = sender.sin_addr
+                let from = "\(String(cString: inet_ntop(AF_INET, &address, &text, socklen_t(text.count))!)):\(UInt16(bigEndian: sender.sin_port))"
+                logger.warning(
+                    "sync packets with this machine's id from another sender, discarded: a copied install-uuid? Delete it on one Mac and restart that engine",
+                    metadata: ["from": "\(from)", "count": "\(count)"])
+            }
+            return
+        }
         packetsIn.wrappingAdd(1, ordering: .relaxed)
         guard !packet.layers.isEmpty else { return }  // keepalive
         table.withLock { table in

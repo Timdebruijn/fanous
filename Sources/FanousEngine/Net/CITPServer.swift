@@ -66,7 +66,10 @@ public final class CITPServer: @unchecked Sendable {
     /// Made again when it fails (B272), on a port of its own again: the beacon announces the new one.
     private var listener: RecoveringListener?
     private var multicastSocket: Int32 = -1
+    /// The beacon's lines (B42): "every 5 s" at the first beacon sent, as info; "failed" and its end, "every 5 s" again as a
+    /// warning, each at most once a minute (`FlapLines`), so a flapping interface or firewall does not log every round.
     private var beaconReported = false
+    private var beaconLines = FlapLines()
     private var lastDropLog = -Double.infinity
     /// `sendto` for the PLoc beacon; tests inject a full send buffer. Set before `start()`.
     var sendDatagram: UDPSend.Function = Darwin.sendto
@@ -78,7 +81,12 @@ public final class CITPServer: @unchecked Sendable {
     var perAddress = 8
     /// The longest a session may hold half a message, or wait for its console to take what was sent to it (B269).
     var stallLimit = 30.0
+    /// The uptime clock the stall check and the sessions' stall times read; replaced by a test only, which then moves time
+    /// by hand so that a starved test client cannot make a console "stalled" (set before `start()`, as `HTTPSServer.uptime`).
+    nonisolated(unsafe) var uptime: @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime }
     private var refusals = RefusalLog()
+    /// "CITP client", once a minute per address (B42).
+    private var clientLines = PeerLines()
     private var lastStallCheck = 0.0
     /// Layer status at 4 Hz; the stall check runs with it.
     static let statusInterval = 0.25
@@ -87,6 +95,8 @@ public final class CITPServer: @unchecked Sendable {
     public let wantsFrames = Atomic<Bool>(false)
     /// Set while any client streams a layer, so the live thumbnails (B29) are drawn.
     public let wantsLayerFrames = Atomic<Bool>(false)
+    /// Why the listener is down ("…, trying again"), for System › Network (B183); nil while it listens.
+    public var failure: String? { listener?.failure }
 
     /// Stream source ids (as `VSrc` lists them): n in 1…`layerCount` is layer n (the 0-based index is returned); 0 and
     /// anything else is the canvas, also for a console that streams without asking for the sources.
@@ -116,15 +126,15 @@ public final class CITPServer: @unchecked Sendable {
                 publishStatus()
             }
             return listener
-        } onState: { [weak self] state, listener in
+        } onState: { [weak self] state, listener, level in
             guard let self else { return }
             switch state {
             case .ready:
                 let port = listener.port?.rawValue ?? 0
                 status.withLock { $0.port = port }
-                logger.info("CITP listening", metadata: ["tcp": "\(port)"])
+                logger.log(level: level, "CITP listening", metadata: ["tcp": "\(port)"])
                 if multicastSocket < 0 { startMulticast() }
-            case .failed: status.withLock { $0.port = 0 }  // no beacon for a dead port; System › Network reads "not running"
+            case .failed: status.withLock { $0.port = 0 }  // no beacon for a dead port; System › Network shows `failure`
             default: break
             }
         }
@@ -194,6 +204,8 @@ public final class CITPServer: @unchecked Sendable {
         let port = status.withLock { $0.port }
         guard port > 0 else { return }
         let packet = CITPPacket.peerLocation(PeerLocation(listeningTCPPort: port, type: "MediaServer", name: name, state: "Running")).encoded()
+        var sent = false
+        var failure: (String, Int32)?
         for group in [CITPMulticast.address, CITPMulticast.addressSince2014] {
             var sin = sockaddr_in()
             sin.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
@@ -202,10 +214,7 @@ public final class CITPServer: @unchecked Sendable {
             sin.sin_addr.s_addr = inet_addr(group)
             switch UDPSend.send(multicastSocket, packet, to: sin, using: sendDatagram) {
             case .sent:
-                if !beaconReported {
-                    beaconReported = true
-                    logger.info("CITP PLoc beacon every 5 s", metadata: ["groups": "\(CITPMulticast.address), \(CITPMulticast.addressSince2014)", "tcp": "\(port)"])
-                }
+                sent = true
             case .dropped:
                 let dropped = status.withLock {
                     $0.beaconsDropped += 1
@@ -217,11 +226,23 @@ public final class CITPServer: @unchecked Sendable {
                     logger.warning("CITP PLoc beacon dropped (send buffer full)", metadata: ["to": "\(group):\(CITPMulticast.port)", "dropped": "\(dropped)"])
                 }
             case .failed(let error):
-                if !beaconReported {
-                    beaconReported = true
-                    logger.warning("CITP PLoc beacon failed (firewall?)", metadata: ["to": "\(group):\(CITPMulticast.port)", "errno": "\(error)", "error": "\(String(cString: strerror(error)))"])
-                }
+                failure = failure ?? (group, error)
             }
+        }
+        // one outcome for both groups: sent when either went, failed when one failed and none went
+        let now = uptime()
+        if sent {
+            let back = beaconLines.sent()
+            if back || !beaconReported {
+                logger.log(
+                    level: back ? .warning : .info, "CITP PLoc beacon every 5 s",
+                    metadata: ["groups": "\(CITPMulticast.address), \(CITPMulticast.addressSince2014)", "tcp": "\(port)"])
+            }
+            beaconReported = true
+        } else if let failure, beaconLines.failed(now: now) {
+            logger.warning(
+                "CITP PLoc beacon failed (firewall?)",
+                metadata: ["to": "\(failure.0):\(CITPMulticast.port)", "errno": "\(failure.1)", "error": "\(String(cString: strerror(failure.1)))"])
         }
     }
 
@@ -236,14 +257,14 @@ public final class CITPServer: @unchecked Sendable {
     /// died without closing (its sends stop being taken once the kernel's buffer for it is full) or stopped reading.
     /// A console that is merely quiet takes the layer status and stays.
     private func closeStalledSessions() {
-        let now = ProcessInfo.processInfo.systemUptime
+        let now = uptime()
         // a tick that comes four status intervals late found this queue busy (a slow provider): the receives and send
         // completions that queued behind it have not run yet, so judge nothing this round. The check runs on the status
         // timer: were that ever to run at a period of 4 intervals or more, this rule would never judge at all
         defer { lastStallCheck = now }
         guard now - lastStallCheck < 4 * Self.statusInterval else { return }
         for session in connections.values where session.stalled(now: now, limit: stallLimit) {
-            logger.info("CITP client closed: stalled", metadata: ["peer": "\(session.label)"])
+            logger.warning("CITP client closed: stalled", metadata: ["peer": "\(session.label)"])
             session.close()
         }
     }
@@ -336,7 +357,7 @@ public final class CITPServer: @unchecked Sendable {
             updateTimers()
             let library = providers.library()
             session.send(.serverInformation(serverInformation()), requestIndex: requestIndex)
-            logger.info("CITP client", metadata: ["peer": "\(session.connection.endpoint)", "msex": "\(version.major).\(version.minor)", "folders": "\(library.folders.count)"])
+            if clientLines.due(session.host) { logger.warning("CITP client", metadata: ["peer": "\(session.connection.endpoint)", "msex": "\(version.major).\(version.minor)", "folders": "\(library.folders.count)"]) }
         case .getElementLibraryInformation(let request):
             let folders = providers.library().msexLibraries.enumerated().filter { request.libraryNumbers.isEmpty || request.libraryNumbers.contains(UInt8($0.offset)) }
             let libraries = folders.map { index, folder in
@@ -429,6 +450,9 @@ public final class CITPServer: @unchecked Sendable {
         private var paused = false
         /// The first drop was logged.
         private var behind = false
+        /// The behind line was logged for the current episode, so its end is logged too; at most once a minute (B42).
+        private var behindLogged = false
+        private var lastBehindLine = -Double.infinity
 
         init(connection: NWConnection, host: String, server: CITPServer) {
             self.connection = connection
@@ -460,7 +484,7 @@ public final class CITPServer: @unchecked Sendable {
         }
 
         private func receive() {
-            lastReceived = ProcessInfo.processInfo.systemUptime  // armed: the stall counts only time the server waits to read
+            lastReceived = server?.uptime() ?? ProcessInfo.processInfo.systemUptime  // armed: the stall counts only time the server waits to read
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [self] data, _, isComplete, error in
                 if let data { buffer.append(contentsOf: data) }
                 if error == nil { process() }  // a failed or cancelled connection answers nothing more
@@ -510,12 +534,24 @@ public final class CITPServer: @unchecked Sendable {
                 server?.status.withLock { $0.dropped += 1 }
                 if !behind {
                     behind = true
-                    server?.logger.info("CITP client behind: layer status and stream frames dropped", metadata: ["peer": "\(label)", "queued": "\(queued)"])
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if now - lastBehindLine >= 60 {
+                        lastBehindLine = now
+                        behindLogged = true
+                        server?.logger.warning("CITP client behind: layer status and stream frames dropped", metadata: ["peer": "\(label)", "queued": "\(queued)"])
+                    }
                 }
                 return
             }
+            if behind, queued <= Self.maxQueuedBytes {
+                behind = false
+                if behindLogged {
+                    behindLogged = false
+                    server?.logger.warning("CITP client caught up: layer status and stream frames sent again", metadata: ["peer": "\(label)"])
+                }
+            }
             let bytes = packet.encoded(version: version ?? .v1_0, requestIndex: requestIndex)
-            if pendingSends == 0 { sendProgress = ProcessInfo.processInfo.systemUptime }
+            if pendingSends == 0 { sendProgress = server?.uptime() ?? ProcessInfo.processInfo.systemUptime }
             pendingSends += 1
             queued += bytes.count
             connection.send(
@@ -523,7 +559,7 @@ public final class CITPServer: @unchecked Sendable {
                 completion: .contentProcessed { [self] error in
                     pendingSends -= 1
                     queued -= bytes.count
-                    sendProgress = ProcessInfo.processInfo.systemUptime
+                    sendProgress = server?.uptime() ?? ProcessInfo.processInfo.systemUptime
                     guard error == nil, paused, queued <= Self.maxQueuedBytes else { return }
                     paused = false
                     process()

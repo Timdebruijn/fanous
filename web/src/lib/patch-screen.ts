@@ -217,6 +217,12 @@ export function universeOptions(patch: readonly PatchEntry[], live: readonly Uni
 
 export const PROTOCOL_LABELS: Record<UniverseSettingsDoc['protocol'], string> = { artnet: 'Art-Net', sacn: 'sACN', both: 'Art-Net + sACN' };
 export const HOLD_LABELS: Record<UniverseSettingsDoc['holdOnLoss'], string> = { hold: 'Hold last values', zero: 'Go to zero', internal: 'UI and cues take over' };
+/** "Two Art-Net senders" (B502): the choices, and the universe row's word for a merge. */
+export const ARTNET_MERGE_LABELS: Record<NonNullable<UniverseSettingsDoc['artnetMerge']>, string> = {
+  standby: 'First in control, second standby', htp: 'Merge, highest value (HTP)', ltp: 'Merge, latest change (LTP)',
+};
+/** Under the select while a merge is chosen: the operator must not pick one without a warning (B502). */
+export const ARTNET_MERGE_HINT = 'Two consoles are merged per channel, 16-bit values and clip numbers too: see the guide before a show';
 
 export interface Health {
   tone: 'green' | 'yellow' | 'red';
@@ -232,12 +238,15 @@ export const LIMIT_WINDOW = 60;
 /**
  * B347: what the source limits did on the universe, the first of these: in the last `LIMIT_WINDOW` seconds an sACN
  * source refused (a 17th at a priority not above the weakest of 16), an sACN source replaced (a higher one took the
- * weakest one's place), or packets of a third Art-Net sender ignored (a universe takes two); else, only from
+ * weakest one's place), or packets of a third Art-Net sender ignored (a universe takes two in every Two Art-Net
+ * senders setting, standby or merged); else, only from
  * `conflict`, never from a sender count, for as long as both send, two Art-Net senders, one in control and one
  * standby (B306). A limit comes before the source text. `text` for the Universes panel, `short` for the status bar's
- * pill, `title` the counts since the engine started or what to do. Null when none applies.
+ * pill, `title` the counts since the engine started or what to do, `warn` whether it turns the pill yellow: a refused
+ * or replaced sACN source and an ignored third sender do; two senders do not (a planned main and backup, the owner's
+ * decision of 2026-12-01: green with the text). Null when none applies.
  */
-export function universeLimit(info: UniverseInfo | undefined): { text: string; short: string; title: string } | null {
+export function universeLimit(info: UniverseInfo | undefined): { text: string; short: string; title: string; warn: boolean } | null {
   const l = info?.limits;
   const recent = (c: { ageSeconds: number } | undefined) => !!c && c.ageSeconds <= LIMIT_WINDOW;
   const kind = recent(l?.sourcesRefused) ? 0 : recent(l?.sourcesReplaced) ? 1 : recent(l?.sendersIgnored) ? 2 : -1;
@@ -248,7 +257,8 @@ export function universeLimit(info: UniverseInfo | undefined): { text: string; s
     return {
       text: names ? `two Art-Net senders: ${names[1]} in control, ${names[2]} standby` : 'two Art-Net senders: one in control, one standby',
       short: '2 senders',
-      title: 'Art-Net has no priority: stop one console, send AcCancelMerge from the one that should be in control, or use sACN with priorities',
+      title: 'Planned main and backup. If not meant: stop one console, send AcCancelMerge from the one that should be in control, or use sACN with priorities (Art-Net has no priority)',
+      warn: false,
     };
   }
   const ago = (c: { ageSeconds: number }) => `the last one ${Math.round(c.ageSeconds)} s ago`;
@@ -261,6 +271,7 @@ export function universeLimit(info: UniverseInfo | undefined): { text: string; s
     text: ['sACN source refused', 'sACN source replaced', 'packets of a third Art-Net sender ignored'][kind]!,
     short: ['refused', 'replaced', '3rd sender'][kind]!,
     title: `sACN: 16 sources per universe; Art-Net: two senders per universe, packets of a third are ignored. Since the engine started: ${counts.join('; ')}`,
+    warn: true,
   };
 }
 
@@ -274,7 +285,9 @@ export function universesRefusedText(refused: { packets: number; ageSeconds: num
 export function universeHealth(info: UniverseInfo | undefined, lossTimeout = 2.5): Health {
   const limit = universeLimit(info);
   // a lost universe stays red; otherwise the refusal is the news: a console refused looks like one that is silent
-  if (limit && !(info!.ageSeconds > lossTimeout && !info!.active)) return { tone: 'yellow', text: limit.text, title: limit.title };
+  if (limit?.warn && !(info!.ageSeconds > lossTimeout && !info!.active)) return { tone: 'yellow', text: limit.text, title: limit.title };
+  // two Art-Net senders while receiving: green, with the text that names them
+  if (limit && info?.active) return { tone: 'green', text: limit.text, title: limit.title };
   if (info?.active) return { tone: 'green', text: `${plural(info.packets, 'packet')} · ${info.source}` };
   if (!info || info.ageSeconds < 0) return { tone: 'yellow', text: 'never seen' };
   if (info.ageSeconds <= lossTimeout) return { tone: 'yellow', text: `${info.ageSeconds.toFixed(1)} s` };
@@ -795,6 +808,7 @@ export function universeRows(
       PROTOCOL_LABELS[settings.protocol] ?? settings.protocol,
       settings.interface === 'any' ? 'All interfaces' : settings.interface,
       HOLD_LABELS[settings.holdOnLoss] ?? settings.holdOnLoss,
+      ...(settings.protocol !== 'sacn' && (settings.artnetMerge === 'htp' || settings.artnetMerge === 'ltp') ? [`Art-Net ${settings.artnetMerge.toUpperCase()} merge`] : []),
     ].join(' · ');
     const fed = feeds.get(id);
     const what: Pick<UniverseRow, 'text' | 'tone'> = on.length > 0 ? { text: fixturesText(on), tone: 'ok' }

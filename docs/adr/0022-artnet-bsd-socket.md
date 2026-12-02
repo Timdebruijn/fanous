@@ -1,6 +1,6 @@
 # ADR-0022: Art-Net on one BSD socket read on the DMX queue
 
-Status: Proposed · 2026-12-01 (written on the owner's decision of that day; built only after the owner's go)
+Status: Accepted · 2026-12-02 (written on the owner's decision of 2026-12-01; accepted by the owner on 2026-12-02, to be built after the 1.0 release: until then Art-Net stays on its Network.framework listener)
 
 Amends ADR-0002 for Art-Net receive: its line "Network.framework forces a `DispatchQueue` for DMX" and its
 consequence "a BSD socket thread replaces it for Art-Net/sACN only (new ADR)", which is DESIGN.md's risk R3 (§20). sACN
@@ -57,7 +57,7 @@ packet to packet (`senders`, at most 64, B307). A port that is held exclusively 
 Everything runs on the DMX queue, with no lock on the read and no Swift Concurrency. The sync receiver (B317) reads the
 same way. The installed engine has received sACN on this path since B28.
 
-## Decision (proposed)
+## Decision
 
 1. **Art-Net is received on one IPv4 UDP socket**, bound to `INADDR_ANY:6454` with `SO_REUSEADDR` and `SO_REUSEPORT`
    (as the listener shares the port today, B167), `O_NONBLOCK` and a 4 MB receive buffer, made by `UDPSend.bound` as

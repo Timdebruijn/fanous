@@ -2,9 +2,16 @@
 // Copyright (c) 2026 Tim de Bruijn
 // Additional terms under GPLv3 §7 apply: see LICENSE-ADDITIONAL-TERMS.md
 import { describe, expect, it } from 'vitest';
-import { errorHint, isRootSwitch } from './errors';
+import { errorHint, isQuietRefusal, isRootSwitch } from './errors';
 
 describe('errors', () => {
+  it('keeps GO at the last cue and Back at the first quiet, but not a Go to a missing number (B324)', () => {
+    expect(isQuietRefusal('cue.go', 'notFound')).toBe(true);
+    expect(isQuietRefusal('cue.back', 'notFound')).toBe(true);
+    expect(isQuietRefusal('cue.goto', 'notFound')).toBe(false);
+    expect(isQuietRefusal('cue.go', 'forbidden')).toBe(false);
+    expect(isQuietRefusal('project.set', 'notFound')).toBe(false);
+  });
   it('maps known codes to a next step', () => {
     expect(errorHint('showLocked')).toContain('press L');
     expect(errorHint('forbidden')).toContain('programmer');

@@ -26,12 +26,23 @@ if [[ "${1:-}" == "--hosted" ]]; then
   shift
   hosted='AudioLifecycleTests|AudioTests|BonjourTests|CITPServerTests|ClientErrorTextTests|ConnectionLimitTests|ControlQueueTests|DXTCompressorTests|DisplayModeSwitcherTests'
   hosted+='|EditOverlayTests|HTTPSServerLogTests|IngestAPITests|LayerGeometryTests|LibraryIndexTests|LibraryRedactionTests|ListenerRecoveryTests|LiveCatalogTests'
-  hosted+='|DMXQueueTests|DMXStateBoundsTests|HAPFrameBoundsTests|HTTPSPipeliningTests|MetricsMicrosTests|MetricsStaleFramesTests|ProjectValueRangeTests'
+  hosted+='|DMXQueueTests|DMXStateBoundsTests|HAPFrameBoundsTests|HTTPSPipeliningTests|MetricsMicrosTests|MetricsRingTests|MetricsStaleFramesTests|ProjectValueRangeTests'
   hosted+='|MIDIControlTests|MovieWriterTests|OSCFeedbackServerTests|OSCReceiverTests|OSLogHandlerTests|PresetCommandsTests|ProjectVersionsTests'
   hosted+='|ReferenceSwapTests|RESTAuthTests|RoleAuthTests|ShowControlTests|SlaveClockTests|StateServerTests|StateStoreRedactionTests|StateStoreTests'
   hosted+='|SyncReceiverTests|SyncSenderTests|TLSIdentityTests|TripleBufferTests|UDPFlowTests|UDPSendTests|UIExpiryTests'
-  hosted+='|UniverseSettingsEngineTests|WallCommandsTests|WebSocketHandshakeTests|WebSocketSessionTests'
+  hosted+='|UniverseSettingsEngineTests|WallCommandsTests|WatchdogTests|WebSocketHandshakeTests|WebSocketSessionTests'
   set -- --no-parallel --filter "FanousCoreTests|FanousEngineTests\.($hosted)/" "$@"
+fi
+# Parallel run: at most as many tests in flight as the Mac has cores (FANOUS_TEST_WIDTH overrides). Without a cap Swift
+# Testing starts a task for every test at once. In a full local run 90 to 180 `waitUntil` waits then ended together 10 s in,
+# each having polled 2 to 4 times where hundreds were due; with the cap there were none in six runs, and marking the longest
+# tests `.offPool` did not remove them (B556; the samples fit continuations queueing behind tests not yet started). Set by the
+# environment variable Swift Testing reads, so a toolchain that drops it only loses the cap, where an unknown flag would fail
+# the run. Not for `--no-parallel` runs, and not over one already set.
+if (( ${@[(I)--no-parallel]} == 0 )) && [[ -z "${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-}" ]]; then
+  width="${FANOUS_TEST_WIDTH:-}"
+  [[ "$width" =~ '^[1-9][0-9]*$' ]] || width="$(sysctl -n hw.ncpu)"
+  export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="$width"
 fi
 # Test engines get a throwaway FANOUS_HOME, so an AppPaths write lands there and not in the real install (B240); a
 # FANOUS_HOME already set is kept.

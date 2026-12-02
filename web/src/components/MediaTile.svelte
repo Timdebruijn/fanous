@@ -2,8 +2,7 @@
 <!-- Copyright (c) 2026 Tim de Bruijn -->
 <!-- Additional terms under GPLv3 §7 apply: see LICENSE-ADDITIONAL-TERMS.md -->
 <script lang="ts">
-  import { can } from '../lib/state.svelte';
-  import { LOCKED_TITLE } from '../lib/patch-screen';
+  import { programmerLock } from '../lib/state.svelte';
   import {
     audioLabel,
     codecLabel,
@@ -37,7 +36,7 @@
   const audio = $derived(meta ? audioLabel(meta) : '');
   /** one quiet line like the layer row's "HEVC · 1080p25": a tile's format is information, not a state */
   const detail = $derived(meta ? [meta.codec ? codecLabel(meta.codec) : '', format, meta.hasAlpha ? 'α' : '', audio].filter(Boolean).join(' · ') : '');
-  const locked = $derived(!can('programmer'));
+  const lock = $derived(programmerLock()); // the show lock covers transcodes too (B171)
   const bad = $derived(item.status === 'invalid' || item.status === 'unreadable');
 
   async function transcode() {
@@ -72,16 +71,16 @@
   </button>
   {#if item.status === 'needsTranscode'}
     <div class="actions">
-      <select class="select" aria-label="Codec for {item.name}" bind:value={codec} disabled={locked || busy || pending} title={locked ? LOCKED_TITLE : undefined}>
+      <select class="select" aria-label="Codec for {item.name}" bind:value={codec} disabled={lock !== undefined || busy || pending} title={lock}>
         {#each transcodeCodecs as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
       </select>
       {#if item.kind === 'sequence'}
-        <label class="fps caption"><input class="input mono" type="number" inputmode="numeric" min="1" max="240" step="1" aria-label="Frame rate for {item.name}" bind:value={fps} disabled={locked || busy || pending} title={locked ? LOCKED_TITLE : undefined} /> fps</label>
+        <label class="fps caption"><input class="input mono" type="number" inputmode="numeric" min="1" max="240" step="1" aria-label="Frame rate for {item.name}" bind:value={fps} disabled={lock !== undefined || busy || pending} title={lock} /> fps</label>
       {/if}
       <button
         class="btn"
-        disabled={locked || busy || pending}
-        title={locked ? LOCKED_TITLE : pending ? 'Already in the ingest queue' : undefined}
+        disabled={lock !== undefined || busy || pending}
+        title={lock ?? (pending ? 'Already in the ingest queue' : undefined)}
         onclick={transcode}>{pending ? 'Queued' : 'Transcode'}</button
       >
     </div>

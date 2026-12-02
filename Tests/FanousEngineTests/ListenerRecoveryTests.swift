@@ -18,6 +18,11 @@ import Testing
 /// `RecoveringListener.stateChanged` with a `.failed` state. Backoffs are milliseconds here, 1 s to 5 s in the engine.
 @Suite(.serialized) struct ListenerRecoveryTests {
     static let fast = (first: 0.01, max: 0.04)
+    /// How long a test waits for the FIRST datagram of a step: long, since it costs time only when none comes. On a Mac
+    /// at load 60 to 100 the feedback after a recreate (a new `NWConnection` of its own to the subscriber) did not arrive
+    /// within the 5 s of `messages(for:)` or the 10 s of an earlier `receive` (3 of 4 failed full runs, 5.7 s and 11.3 s).
+    /// A check that nothing MORE comes starts at that first datagram and lasts a window the test controls.
+    static let first = 60.0
 
     static func capture() -> (Logger, HTTPSServerLogTests.Lines) {
         let lines = HTTPSServerLogTests.Lines()
@@ -81,6 +86,50 @@ import Testing
             return false
         }
         #expect(answered, "no pong on \(holder.port)")
+    }
+
+    /// B183: System › Network's list (`live.system.listeners`) names every listener that was started, in a fixed order,
+    /// with why one does not listen, and a null error once it listens again; one not started (`--no-network`) is left out.
+    @Test func liveListenersShowOneThatIsDown() async throws {
+        let holder = try holdUDP()
+        var held = true
+        defer { if held { close(holder.fd) } }
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        let artnet = ArtNetReceiver(store: store, logger: testLogger, nodeName: "test", port: holder.port)
+        artnet.listener.backoff = Self.fast
+        let feedback = OSCFeedbackServer(fixed: nil, logger: testLogger, fixtures: { [:] }, engine: { [:] })
+        let osc = OSCReceiver(store: store, logger: testLogger, port: 0, feedback: feedback)
+        try artnet.start()
+        try osc.start()
+        defer {
+            artnet.stop()
+            osc.stop()
+        }
+        func listeners() -> JSONValue { Engine.listenersLive(https: nil, artnet: artnet, sacn: nil, osc: osc, citp: nil) }
+        #expect(await waitUntil { artnet.failure?.contains("Address already in use") == true })
+        let down = try #require(artnet.failure)
+        #expect(listeners() == [["name": "Art-Net", "error": .string(down)], ["name": "OSC", "error": .null]])
+        close(holder.fd)
+        held = false
+        #expect(await waitUntil { artnet.failure == nil })
+        #expect(listeners() == [["name": "Art-Net", "error": .null], ["name": "OSC", "error": .null]])
+    }
+
+    /// B183: the HTTPS server forwards its listener's failure (a TCP socket holds its port), and `live.system` carries
+    /// the list: empty for an engine that started no listener.
+    @Test func httpsReportsAHeldPortAndSystemCarriesTheListeners() async throws {
+        let holder = socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(holder) }
+        try #require(withSockaddr { bind(holder, $0, $1) } == 0 && listen(holder, 1) == 0)
+        let port = try #require(UDPSend.localPort(holder))
+        let server = try HTTPSServer(port: port, identity: try StateServerTests.makeIdentity(), webRoot: URL(fileURLWithPath: "/nonexistent"), logger: testLogger) { _ in
+            .text(200, "ok")
+        }
+        server.start()
+        defer { server.stop() }
+        #expect(await waitUntil { server.failure?.contains("Address already in use") == true }, "\(server.failure ?? "no failure")")
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        #expect(engine.systemLive(addresses: [], interfaces: [])["listeners"] == .array([]))
     }
 
     /// Failures in a row wait 10, 20, 40, 40 … ms (at least: a timer never fires early) and log one line; once a listener
@@ -169,7 +218,7 @@ import Testing
             let listener = try NWListener(using: parameters, on: NWEndpoint.Port(rawValue: picked.port)!)
             listener.newConnectionHandler = { $0.cancel() }
             return listener
-        } onState: { state, _ in
+        } onState: { state, _, _ in
             seen.withLock { $0.append("\(state)") }
         }
         try keeper.start()
@@ -181,11 +230,38 @@ import Testing
         #expect(seen.withLock { $0.filter { $0 == "ready" }.count } == 1, "\(seen.withLock { $0 })")
     }
 
+    /// B42: the "listening" line of a `.ready` is info at the start and a warning when it ends a logged failure, so show
+    /// mode, which writes warnings and errors only, logs the end of every listener problem it logged.
+    @Test func readyAfterAFailureIsAWarning() async throws {
+        let picked = try holdUDP()  // a free port, picked by the kernel
+        close(picked.fd)
+        let queue = DispatchQueue(label: "test.listener")
+        let readies = Mutex<[Logger.Level]>([])
+        let keeper = RecoveringListener(name: "Test listener", queue: queue, logger: testLogger) {
+            let parameters = NWParameters.udp
+            parameters.allowLocalEndpointReuse = true
+            let listener = try NWListener(using: parameters, on: NWEndpoint.Port(rawValue: picked.port)!)
+            listener.newConnectionHandler = { $0.cancel() }
+            return listener
+        } onState: { state, _, level in
+            if case .ready = state { readies.withLock { $0.append(level) } }
+        }
+        keeper.backoff = Self.fast
+        try keeper.start()
+        defer { keeper.stop() }
+        #expect(await waitUntil { readies.withLock { $0.count } == 1 })
+        let listener = try #require(keeper.listener)
+        queue.sync { keeper.stateChanged(.failed(.posix(.ENETDOWN)), of: listener) }
+        #expect(await waitUntil { readies.withLock { $0.count } == 2 })
+        #expect(readies.withLock { $0 } == [.info, .warning])
+    }
+
     /// A subscribed controller across a failure of the OSC UDP listener after it was ready: the old listener's flows,
     /// the subscriber's among them, are cancelled; its feedback goes on from a port of its own before it sends anything
     /// (B352: the connection took the OSC listener's port and waited with EADDRINUSE, 19 of 20 runs got nothing); the
     /// new listener takes datagrams on the same port, and once the controller sends again its feedback comes from the
-    /// OSC port, on its new flow.
+    /// OSC port, on its new flow. Each switch of the path also sends its values once more (B555): the value current at
+    /// that tick may come before the change, and nothing else.
     @Test func aSubscriberGetsFeedbackAgainAfterARecreate() async throws {
         let picked = try holdUDP()  // a free port, picked by the kernel
         close(picked.fd)
@@ -207,7 +283,7 @@ import Testing
         defer { p.close() }
         let cookie = try await offPool { try OSCFeedbackServerTests.subscribe(p, listener: p, prefix: "/fanous/cue", to: port) }
         p.send(OSCMessage("/fanous/subscribe/ack", [.string(cookie)]), to: port)
-        #expect(try await offPool { p.messages(for: 0.3).map(\.address) } == ["/fanous/cue/current"])
+        #expect(try await offPool { p.messages(for: 0.3, first: Self.first).map(\.address) } == ["/fanous/cue/current"])
         let key = OSCSubscriptions.Key(host: "127.0.0.1", port: p.port)
         #expect(await waitUntil { store.queue.sync { osc.flows.pinnedKeys == [key] && !osc.flows.flows.isEmpty } })
 
@@ -216,32 +292,46 @@ import Testing
         #expect(await waitUntil { store.queue.sync { osc.flows.flows.isEmpty } }, "flows of the failed listener left")
         #expect(await waitUntil { osc.failure == nil && osc.udp.listener !== old && osc.boundUDPPort == port }, "\(osc.failure ?? "no failure")")
         box.state.withLock { $0["/fanous/cue/current"] = [.float32(3)] }
-        // up to 10 s: a loaded Mac (the full parallel suite) took longer than 2 s once; a send before the new connection is
-        // ready is queued and sent at ready, not lost (30 of 30 runs under 8 busy processes: sent at `setup`, completed
-        // without error at `ready`), so only the time is widened. Anything else that arrives first fails it.
-        let silent = try await offPool { Self.receive(p, timeout: 10) }
-        #expect(silent?.0.map(OSCFeedbackServerTests.Client.flatten) == [OSCMessage("/fanous/cue/current", [.float32(3)])], "no feedback before the controller sent again")
-        #expect(silent.map { $0.1 != port } == true)
+        let one = OSCMessage("/fanous/cue/current", [.float32(1)])
+        let three = OSCMessage("/fanous/cue/current", [.float32(3)])
+        let two = OSCMessage("/fanous/cue/current", [.float32(2)])
+        let pong = OSCMessage("/fanous/pong")
+        /// What comes at P until `wanted` has, with the port each message came from (pongs of earlier probes left out).
+        func messages(after seen: [(OSCMessage, UInt16)] = [], until wanted: OSCMessage) -> [(OSCMessage, UInt16)] {
+            var seen = seen
+            while !seen.contains(where: { entry in entry.0 == wanted }), let datagram = Self.receive(p, timeout: Self.first) {
+                let messages = datagram.0.map(OSCFeedbackServerTests.Client.flatten) ?? []
+                seen += messages.filter { message in message != pong }.map { message in (message, datagram.1) }
+            }
+            return seen
+        }
+        // a send before the new connection is ready is queued and sent at ready, not lost (30 of 30 runs under 8 busy
+        // processes: sent at `setup`, completed without error at `ready`), and a loaded Mac (load 60 to 100) took more than
+        // 10 s to get there: wait for the change as long as `first` allows. The release resyncs P first (B555): the value
+        // of that tick may come before the change; anything else fails it.
+        let silent = try await offPool { messages(until: three) }
+        #expect(silent.map(\.0) == [three] || silent.map(\.0) == [one, three], "feedback before the controller sent again: \(silent.map(\.0))")
+        #expect(silent.allSatisfy { entry in entry.1 != port })
 
-        let (pong, from) = try await offPool { () -> (OSCPacket?, UInt16) in
-            for _ in 0..<50 {
+        // P sends again: the pong from the OSC port; its new flow replaced the connection of our own, so its values
+        // come once more over the flow (B555), before or after the pong
+        let (pongFrom, early) = try await offPool { () -> (UInt16?, [(OSCMessage, UInt16)]) in
+            var early: [(OSCMessage, UInt16)] = []
+            for _ in 0..<(Int(Self.first) * 10) {
                 p.send(OSCMessage("/fanous/ping"), to: port)
-                if let reply = Self.receive(p, timeout: 0.1) { return reply }
+                while let datagram = Self.receive(p, timeout: 0.1) {
+                    let messages = datagram.0.map(OSCFeedbackServerTests.Client.flatten) ?? []
+                    if messages == [pong] { return (datagram.1, early) }
+                    early += messages.map { message in (message, datagram.1) }
+                }
             }
-            return (nil, 0)
+            return (nil, early)
         }
-        #expect(pong == .message(OSCMessage("/fanous/pong")) && from == port)
+        #expect(pongFrom == port)
         box.state.withLock { $0["/fanous/cue/current"] = [.float32(2)] }
-        let change = try await offPool { () -> (OSCPacket?, UInt16) in
-            // the pongs of the probes before the first answered one may still come
-            for _ in 0..<50 {
-                let next = Self.receive(p, timeout: 0.1)
-                if let next, next.0 != .message(OSCMessage("/fanous/pong")) { return next }
-            }
-            return (nil, 0)
-        }
-        #expect(change.0.map(OSCFeedbackServerTests.Client.flatten) == [OSCMessage("/fanous/cue/current", [.float32(2)])])
-        #expect(change.1 == port, "feedback came from \(change.1), not from the OSC port \(port)")
+        let change = try await offPool { messages(after: early, until: two) }
+        #expect(change.map(\.0) == [two] || change.map(\.0) == [three, two], "\(change.map(\.0))")
+        #expect(change.allSatisfy { entry in entry.1 == port }, "feedback came from \(change.map(\.1)), not from the OSC port \(port)")
     }
 
     /// The fixed feedback target (`settings.json`) that sent once and then only listens: after the listener's flows went
@@ -267,16 +357,28 @@ import Testing
             feedback.stop()
         }
         _ = try await listeningPort { osc.boundUDPPort }
-        #expect(try await offPool { target.messages(for: 0.3) } == [OSCMessage("/fanous/show/mode", [.int32(0)])])
-        target.send(OSCMessage("/fanous/ping"), to: port)  // its flow is now its reply path
-        #expect(try await offPool { target.messages(for: 0.3).map(\.address) } == ["/fanous/pong"])
+        #expect(try await offPool { target.messages(for: 0.3, first: Self.first) } == [OSCMessage("/fanous/show/mode", [.int32(0)])])
+        target.send(OSCMessage("/fanous/ping"), to: port)  // its flow is now its reply path (and resyncs it, B555)
+        // the pong, and the values once more as its flow replaced the connection of our own (B555), in either order
+        let mode0 = OSCMessage("/fanous/show/mode", [.int32(0)])
+        let answered = try await offPool { target.messages(count: 2, timeout: Self.first) }
+        #expect(answered.sorted { $0.address < $1.address } == [OSCMessage("/fanous/pong"), mode0])
         #expect(await waitUntil { store.queue.sync { !osc.flows.flows.isEmpty } })
 
         let old = try #require(osc.udp.listener)
         store.queue.sync { osc.udp.stateChanged(.failed(.posix(.ENETDOWN)), of: old) }
         #expect(await waitUntil { store.queue.sync { osc.flows.flows.isEmpty } })
         box.state.withLock { $0["/fanous/show/mode"] = [.int32(1)] }
-        #expect(try await offPool { target.messages(for: 0.3) } == [OSCMessage("/fanous/show/mode", [.int32(1)])])
+        // the old value may come first: the release resyncs the target over the connection of our own (B555)
+        let mode1 = OSCMessage("/fanous/show/mode", [.int32(1)])
+        let seen = try await offPool { () -> [OSCMessage] in
+            var seen: [OSCMessage] = []
+            while !seen.contains(mode1), let packet = target.receive(timeout: Self.first) {
+                seen += OSCFeedbackServerTests.Client.flatten(packet)
+            }
+            return seen
+        }
+        #expect(seen == [mode1] || seen == [mode0, mode1], "\(seen)")
     }
 
     /// The fixed target named "localhost" (matched to its 127.0.0.1 flow by name), which also sends from its feedback
@@ -304,14 +406,21 @@ import Testing
             let bytes = message.encoded()
             _ = withUnsafePointer(to: &to) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(fd, bytes, bytes.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) } }
         }
-        func changes(within seconds: Double) -> [OSCMessage] {
+        /// Waits up to `Self.first` for `wanted` (any non-pong message when nil), then collects for `window` more: the
+        /// wait does not race the check that nothing else comes.
+        func changes(window: Double, wanted: OSCMessage? = nil) -> [OSCMessage] {
             setReceiveTimeout(fd, 0.1)
             var out: [OSCMessage] = []
             var buffer = [UInt8](repeating: 0, count: 2000)
-            let end = Date().addingTimeInterval(seconds)
+            var end = Date().addingTimeInterval(Self.first)
+            var found = false
             while Date() < end {
                 let n = recv(fd, &buffer, buffer.count, 0)
                 if n > 0, let packet = try? OSCPacket.parse(Array(buffer[0..<n])) { out += OSCFeedbackServerTests.Client.flatten(packet).filter { $0.address != "/fanous/pong" } }
+                if !found, wanted.map(out.contains) ?? !out.isEmpty {
+                    found = true
+                    end = Date().addingTimeInterval(window)
+                }
             }
             return out
         }
@@ -332,8 +441,11 @@ import Testing
             feedback.stop()
         }
         _ = try await listeningPort { osc.boundUDPPort }
-        #expect(try await offPool { changes(within: 0.5) } == [OSCMessage("/fanous/show/mode", [.int32(0)])])
+        #expect(try await offPool { changes(window: 0.3) } == [OSCMessage("/fanous/show/mode", [.int32(0)])])
         send(OSCMessage("/fanous/ping"), to: port)  // its flow becomes its reply path, stored under "localhost"
+        let mode0 = OSCMessage("/fanous/show/mode", [.int32(0)])
+        // its values once more: its flow replaced the connection of our own (B555)
+        #expect(try await offPool { changes(window: 0, wanted: mode0) } == [mode0])
         #expect(await waitUntil { store.queue.sync { !osc.flows.flows.isEmpty } })
         try await Task.sleep(for: .milliseconds(200))
 
@@ -341,7 +453,10 @@ import Testing
         store.queue.sync { osc.udp.stateChanged(.failed(.posix(.ENETDOWN)), of: old) }
         #expect(await waitUntil { osc.failure == nil && osc.udp.listener !== old && osc.boundUDPPort == port })
         box.state.withLock { $0["/fanous/show/mode"] = [.int32(1)] }
-        #expect(try await offPool { changes(within: 0.7) }.contains(OSCMessage("/fanous/show/mode", [.int32(1)])))
+        let mode1 = OSCMessage("/fanous/show/mode", [.int32(1)])
+        // the release resyncs the target (B555): the value of that tick may come before the change
+        let after = try await offPool { changes(window: 0, wanted: mode1) }
+        #expect(after == [mode1] || after == [mode0, mode1], "\(after)")
     }
 
     /// The next datagram at `client` and the port it came from.

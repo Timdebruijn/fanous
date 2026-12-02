@@ -65,6 +65,7 @@ export type CommandName =
   | 'show.unlock'
   | 'sync.set'
   | 'syphon.forget'
+  | 'syphon.number'
   | 'syphon.renumber'
   | 'timecode.enable'
   | 'timecode.set'
@@ -93,11 +94,11 @@ export interface CommandArgs {
   'capture.renumber': { file: number; to: number };
   /** Add a cue: { number, name, fade?, values?: [{fixture, parameter, raw, fade?}], trigger?: "hh:mm:ss:ff@rate", follow? }. Role: programmer, refused under show lock, undoable. */
   'cue.add': { number: number; name: string; fade?: number; values?: { fixture: string; parameter: string; raw: number; fade?: number }[]; trigger?: string | null; follow?: number | null };
-  /** Fire the previous cue. Role: operator. */
+  /** Fire the previous cue; refused (notFound) while the first one or none is current. Role: operator. */
   'cue.back': Record<string, never>;
-  /** Fire the next cue. Role: operator. */
+  /** Fire the next cue; refused (notFound) while the last one is current. Role: operator. */
   'cue.go': Record<string, never>;
-  /** Fire the cue with this number. Role: operator. */
+  /** Fire the cue with this number; refused (notFound) when no cue has it. Role: operator. */
   'cue.goto': { number: number };
   /** Remove a cue by id. Role: programmer, refused under show lock, undoable. */
   'cue.remove': { id: string };
@@ -175,6 +176,8 @@ export interface CommandArgs {
   'sync.set': { interface?: string; port?: number; target?: string };
   /** Forget a numbered Syphon server that is not running (folder 0, 150–169), or without file every one not running: the number is free again. Role: programmer, refused under show lock, undoable. */
   'syphon.forget': { file?: number };
+  /** Give a running Syphon server that has no number the lowest free one (folder 0, 150–169); `server` as `live.syphon.unnumbered` names it. A console selects a server by number, so one nobody numbered cannot be selected. Refused in show mode. Role: programmer, refused under show lock. */
+  'syphon.number': { server: string };
   /** Give a Syphon server (folder 0, 150–169) another number: a free one moves it, a taken one swaps the two; refused for a server whose app and name another numbered server shares. Refused in show mode, also its undo and redo. Role: programmer, refused under show lock, undoable. */
   'syphon.renumber': { file: number; to: number };
   /** Operator switch: chase the configured timecode source (true) or ignore it (false). Role: operator. */
@@ -183,8 +186,8 @@ export interface CommandArgs {
   'timecode.set': { path: string; value: JSONValue };
   /** Undo the last undoable command (global history). Role: programmer, refused under show lock. */
   'undo': Record<string, never>;
-  /** Set one receive setting of a universe: protocol (artnet, sacn, both), interface (any, en0, an IPv4 address), holdOnLoss (hold, zero, internal), lossTimeout (1–60 s; the sACN source timeout stays 2.5 s), sacnPriorityMode (highest, htp), pair (the other protocol's universe; null = default); applies live. Role: programmer, refused under show lock, undoable. */
-  'universe.set': { id: string; path: '/protocol' | '/interface' | '/holdOnLoss' | '/lossTimeout' | '/sacnPriorityMode' | '/pair'; value: JSONValue };
+  /** Set one receive setting of a universe: protocol (artnet, sacn, both), interface (any, en0, an IPv4 address), holdOnLoss (hold, zero, internal), lossTimeout (1–60 s; the sACN source timeout stays 2.5 s), sacnPriorityMode (highest, htp), artnetMerge (standby, htp, ltp: two Art-Net senders), pair (the other protocol's universe; null = default); applies live. Role: programmer, refused under show lock, undoable. */
+  'universe.set': { id: string; path: '/protocol' | '/interface' | '/holdOnLoss' | '/lossTimeout' | '/sacnPriorityMode' | '/artnetMerge' | '/pair'; value: JSONValue };
   /** Make a projector wall of cols × rows outputs (row-major, 1–4 each, at least 2; an output in one wall at most) with an overlap fraction of one projector (0–0.5): computes slice 1's source and the inner blend overlaps, seams start at power 2, gamma 2.2. fit canvas uses the whole canvas; makeCanvas first sizes the canvas to the wall (as canvas.set, refused in show mode). Returns the new id. Role: programmer, refused under show lock, undoable. */
   'wall.add': { cols: number; rows: number; outputs: number[]; overlap: { x: number; y: number }; canvas?: number; fit: 'canvas' | 'makeCanvas'; name?: string };
   /** Remove a wall; its outputs stay as they are. Role: programmer, refused under show lock, undoable. */

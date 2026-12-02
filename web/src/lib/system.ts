@@ -3,7 +3,7 @@
 // Additional terms under GPLv3 §7 apply: see LICENSE-ADDITIONAL-TERMS.md
 // Pure helpers of the System / Health screen: clocks, readiness verdicts, the /metrics summary, the frame-time
 // sparkline and the log filter. The screen stays thin so everything that can go wrong is tested here.
-import type { ReadinessItemDoc } from './docs';
+import type { ListenerDoc, ReadinessItemDoc } from './docs';
 import { clamp01 } from './outputs';
 import type { Role } from './protocol';
 
@@ -27,6 +27,18 @@ export function typedNumber(el: HTMLInputElement, min = -Infinity): number | nul
 }
 
 const finite = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+
+/** System › Network's Listeners lines (B183): one per listener the engine started, yellow while it is down; "—" when
+    the engine sends none (an older engine). */
+export function listenerLines(listeners: readonly ListenerDoc[] | undefined): { text: string; tone: Tone }[] {
+  if (!listeners?.length) return [{ text: '—', tone: '' }];
+  return listeners.map((l) => (l.error === null ? { text: `${l.name} listening`, tone: '' } : { text: `${l.name} not listening: ${l.error}`, tone: 'yellow' }));
+}
+
+/** The CITP line while CITP has no port: "not listening" while it runs with its listener down, else "not running". */
+export function citpIdleText(listeners: readonly ListenerDoc[] | undefined): string {
+  return listeners?.some((l) => l.name === 'CITP' && l.error !== null) ? 'not listening' : 'not running';
+}
 
 /** The notice after show mode came back by itself (engine crash or kill); null when it was entered by hand. */
 export function resumedText(resumedAt: number | null | undefined): string | null {

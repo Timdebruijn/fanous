@@ -4,6 +4,7 @@
 // Pure helpers of the Media screen: library shapes (LibraryIndex.swift), codec and job-state names for what Swift's
 // synthesized Codable writes (IngestQueue.swift, MovieWriter.swift), formatting and filtering.
 import type { IngestJobDoc } from './docs';
+import { SHOW_LOCKED } from './errors';
 import { clamp01 } from './outputs';
 import { plural } from './system';
 
@@ -88,6 +89,7 @@ const fourCCNames = new Map([
   ['HapM', 'HAP Q Alpha'],
   ['HapA', 'HAP Alpha Only'],
   ['HapR', 'HAP R'],
+  ['Hap7', 'HAP R'],
   ['avc1', 'H.264'],
   ['hvc1', 'HEVC'],
   ['hev1', 'HEVC'],
@@ -287,5 +289,34 @@ export async function send(url: string, init: RequestInit): Promise<string | nul
     return `${response.status} ${(await response.text()).trim() || response.statusText}`.trim();
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
+  }
+}
+
+/** A file of an Import on the Media screen, as its uploads list shows it. */
+export interface Upload {
+  name: string;
+  status: 'waiting' | 'uploading' | 'queued' | 'failed';
+  error?: string;
+}
+
+/**
+ * Uploads `files` one at a time through `put` (an error text, or null when queued), reporting each file's state. A file
+ * still waiting when `locked()` turns true fails with the show lock's text without being sent (B171): the engine would
+ * answer a large one only "body too large" (B154).
+ */
+export async function uploadFiles<F extends { name: string }>(
+  files: readonly F[],
+  put: (file: F) => Promise<string | null>,
+  locked: () => boolean,
+  report: (index: number, upload: Upload) => void,
+): Promise<void> {
+  for (const [index, file] of files.entries()) {
+    if (locked()) {
+      report(index, { name: file.name, status: 'failed', error: SHOW_LOCKED });
+      continue;
+    }
+    report(index, { name: file.name, status: 'uploading' });
+    const error = await put(file);
+    report(index, error ? { name: file.name, status: 'failed', error } : { name: file.name, status: 'queued' });
   }
 }

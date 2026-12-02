@@ -9,9 +9,10 @@ import FanousCore
 import Logging
 import Synchronization
 
-/// Show mode on disk (`show-state.json`): written on enter (refreshed every 30 s, and when the current cue changes),
-/// removed on leave — and every clean stop leaves show mode. A file still there at start means the last run ended uncleanly (crash, kill -9, power
-/// loss) or was an Engine › Restart Engine: show mode resumes when the file is young enough (`maxAge`).
+/// Show mode on disk (`show-state.json`): written on enter (refreshed every 30 s, when the current cue changes, and
+/// when the UI, OSC and MIDI values or the playback positions changed, looked at once a second), removed on leave —
+/// and every clean stop leaves show mode. A file still there at start means the last run ended uncleanly (crash,
+/// kill -9, power loss) or was an Engine › Restart Engine: show mode resumes when the file is young enough (`maxAge`).
 public struct ShowModeState: Codable, Equatable, Sendable {
     public var on: Bool
     /// When show mode was entered (seconds since 1970); kept across a resume.
@@ -26,10 +27,15 @@ public struct ShowModeState: Codable, Equatable, Sendable {
     public var cue: UUID?
     public var cueNumber: Double?
     public var held: [String: [String: UInt16]]?
+    /// B334: the values the UI, OSC and MIDI set, by source (`ui`, `osc`, `midi`), `"Layer 1/intensity"` → raw, and the
+    /// playback positions, by layer number, `folder`, `file`, `frames` (the file's length) and `frame`. Sampled once a
+    /// second; absent in files of older builds, and ignored by them.
+    public var values: [String: [String: UInt16]]?
+    public var positions: [String: [String: Int]]?
 
     public init(
         on: Bool = true, since: Double, written: Double, restart: Bool? = nil, cue: UUID? = nil, cueNumber: Double? = nil,
-        held: [String: [String: UInt16]]? = nil
+        held: [String: [String: UInt16]]? = nil, values: [String: [String: UInt16]]? = nil, positions: [String: [String: Int]]? = nil
     ) {
         self.on = on
         self.since = since
@@ -38,6 +44,8 @@ public struct ShowModeState: Codable, Equatable, Sendable {
         self.cue = cue
         self.cueNumber = cueNumber
         self.held = held
+        self.values = values
+        self.positions = positions
     }
 
     private struct AnyKey: CodingKey {
@@ -48,7 +56,8 @@ public struct ShowModeState: Codable, Equatable, Sendable {
     }
 
     /// A hand edit that does not decode loses only itself, never the resume (B284): a bad `cue` or `cueNumber` is no
-    /// current cue, a bad entry in `held` (a raw beyond 0–65535, not a number) is left out and the rest stays.
+    /// current cue, a bad entry in `held`, `values` or `positions` (a raw beyond 0–65535, not a number) is left out and
+    /// the rest stays.
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         on = try c.decode(Bool.self, forKey: .on)
@@ -57,16 +66,22 @@ public struct ShowModeState: Codable, Equatable, Sendable {
         restart = try c.decodeIfPresent(Bool.self, forKey: .restart)
         cue = try? c.decodeIfPresent(UUID.self, forKey: .cue)
         cueNumber = (try? c.decodeIfPresent(Double.self, forKey: .cueNumber)).flatMap { $0.isFinite ? $0 : nil }
-        if let cues = try? c.nestedContainer(keyedBy: AnyKey.self, forKey: .held) {
-            var held: [String: [String: UInt16]] = [:]
-            for cue in cues.allKeys {
-                guard let values = try? cues.nestedContainer(keyedBy: AnyKey.self, forKey: cue) else { continue }
-                for key in values.allKeys {
-                    if let raw = try? values.decode(UInt16.self, forKey: key) { held[cue.stringValue, default: [:]][key.stringValue] = raw }
-                }
+        held = Self.entries(c, .held)
+        values = Self.entries(c, .values)
+        positions = Self.entries(c, .positions)
+    }
+
+    /// Two levels of names, each entry decoded on its own; nil when `key` is absent or not an object.
+    private static func entries<T: Decodable, K: CodingKey>(_ c: KeyedDecodingContainer<K>, _ key: K) -> [String: [String: T]]? {
+        guard let outer = try? c.nestedContainer(keyedBy: AnyKey.self, forKey: key) else { return nil }
+        var out: [String: [String: T]] = [:]
+        for name in outer.allKeys {
+            guard let inner = try? outer.nestedContainer(keyedBy: AnyKey.self, forKey: name) else { continue }
+            for entry in inner.allKeys {
+                if let value = try? inner.decode(T.self, forKey: entry) { out[name.stringValue, default: [:]][entry.stringValue] = value }
             }
-            self.held = held
         }
+        return out
     }
 
     /// `CueEngine.targets` as written.
@@ -89,6 +104,42 @@ public struct ShowModeState: Codable, Equatable, Sendable {
         return out
     }
 
+    /// B334: `DMXStore.internalValues()` as written: those of the UI, OSC and MIDI (the cues' are `held`).
+    static func encode(values internalValues: [(fixture: FixtureRef, values: [(parameter: ParameterID, raw: UInt16, source: ValueSource)])]) -> [String: [String: UInt16]] {
+        var out: [String: [String: UInt16]] = [:]
+        for (fixture, values) in internalValues {
+            for value in values where value.source != .cue { out[value.source.rawValue, default: [:]]["\(fixture)/\(value.parameter.key)"] = value.raw }
+        }
+        return out
+    }
+
+    /// `values` for `DMXStore.restore`; an entry that does not parse is left out, and so are the Control channels of a
+    /// layer (Retrigger, Resync audio, Clear error) and of the Timecode fixture (Stop, Run, Locate): their actions run
+    /// when a band is entered and would run again at the start.
+    public var controllerValues: [ValueSource: [CueValue]] {
+        var out: [ValueSource: [CueValue]] = [:]
+        for (name, values) in values ?? [:] {
+            guard let source = ValueSource(rawValue: name), source == .ui || source == .osc || source == .midi else { continue }
+            out[source] = values.compactMap { path, raw in
+                guard case .parameter(let fixture, let parameter) = MIDITarget("fixture:" + path, cue: nil), parameter != .layer(.control), parameter != .timecode(.control) else { return nil }
+                return CueValue(fixture: fixture, parameter: parameter, raw: raw)
+            }
+        }
+        return out
+    }
+
+    /// `positions` for the layers (`RenderLayer.resume`), by 0-based layer index; an entry that does not parse is left out.
+    public var resumes: [Int: LayerResume] {
+        var out: [Int: LayerResume] = [:]
+        for (layer, p) in positions ?? [:] {
+            guard let n = Int(layer), n >= 1, let folder = p["folder"], let file = p["file"], let frames = p["frames"], let frame = p["frame"],
+                let resume = LayerResume(key: MediaKey(folder: folder, file: file), frames: frames, frame: frame)
+            else { continue }
+            out[n - 1] = resume
+        }
+        return out
+    }
+
     /// A file this young still resumes the show (engine crash, restart, or the Mac went down mid-show); an older one is
     /// stale, so a crash nobody restarted does not resume show mode days later (B186).
     public static let maxAge: Double = 2 * 3600
@@ -107,6 +158,27 @@ public struct ShowModeState: Codable, Equatable, Sendable {
     public static func load(from url: URL) -> ShowModeState? {
         guard let data = try? Data(contentsOf: url), let state = try? JSONDecoder().decode(Self.self, from: data), state.on else { return nil }
         return state
+    }
+
+    /// `Engine.start`: the state to resume, or nil. A stale file, and one that was read but does not decode (cut off by a
+    /// crash or a power cut in the middle of a write, an old format), is logged and removed; one that cannot be read (a
+    /// disk error, its permissions) is logged and left. The engine starts normally in each case.
+    static func atStart(from url: URL, now: Double, logger: Logger) -> ShowModeState? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            logger.error("show state not read", metadata: ["error": "\(error)"])
+            return nil
+        }
+        switch decide(try? JSONDecoder().decode(Self.self, from: data), now: now) {
+        case .resume(let state): return state
+        case .stale: logger.warning("stale show state ignored")
+        case .none: logger.warning("unreadable show state ignored")
+        }
+        try? FileManager.default.removeItem(at: url)
+        return nil
     }
 
     /// The shell writes `restart-pending` right before Engine › Restart Engine; a stop that finds one under a minute old keeps
@@ -136,17 +208,36 @@ public final class ShowModeController: @unchecked Sendable {
         var cue: UUID?
         var cueNumber: Double?
         var held: [String: [String: UInt16]] = [:]
+        /// The UI, OSC and MIDI values and the playback positions (B334), as the cue state.
+        var values: [String: [String: UInt16]] = [:]
+        var positions: [String: [String: Int]] = [:]
     }
 
     private let logger: Logger
+    /// Raised to `warning` while on (B42); nil: no log level change (tests). Set with the assertions, so it follows them
+    /// through enter, leave, the stop and a resume after a restart.
+    private let logFloor: LogFloor?
     /// The file is written inside this lock, so it never lags `isOn` out of order.
     private let state: Mutex<State>
-    /// Side effects owned by the engine (ingest pause, display modes, log level), run on enter/leave.
+    /// B188: why the last state write failed; nil once one works (readiness item `home`).
+    private let writeFailure = Mutex<String?>(nil)
+    var stateWriteFailure: String? { writeFailure.withLock { $0 } }
+
+    /// B188: after a failed write, the file written again as `isOn` says (or removed when off: a removal at leave that
+    /// failed is not repeated by anything else). The engine calls it on the readiness queue and at a show-mode entry,
+    /// never on the control queue or the main actor. Not once stopping: after a restart's write failed, a removal here
+    /// would take the earlier on-state file that can still resume show mode.
+    func retryFailedWrite() {
+        guard stateWriteFailure != nil else { return }
+        state.withLock { s in if !s.stopping { persist(s) } }
+    }
+    /// Side effects owned by the engine (ingest pause, display modes, thumbnails, preview encoders), run on enter/leave.
     nonisolated(unsafe) public var onChange: (@Sendable (Bool) -> Void)?
 
     /// Not persisted until `persist(to:)`.
-    public init(logger: Logger) {
+    public init(logger: Logger, logFloor: LogFloor? = nil) {
         self.logger = logger
+        self.logFloor = logFloor
         state = Mutex(State())
     }
 
@@ -157,8 +248,9 @@ public final class ShowModeController: @unchecked Sendable {
     /// removes no state file (B241).
     public func persist(to url: URL) { state.withLock { $0.file = url } }
 
-    /// `since`: the original entry time when show mode resumes after an unclean stop or a restart.
-    public func enter(since: Date = Date()) {
+    /// `since`: the original entry time when show mode resumes after an unclean stop or a restart. `quietLog` false:
+    /// the log level waits for `quietLog()` (a resume at start, whose start steps must still be logged, B66).
+    public func enter(since: Date = Date(), quietLog: Bool = true) {
         let changed = state.withLock { s -> Bool in
             guard !s.on, !s.stopping else { return false }
             let display = IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleDisplaySleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn), "Fanous show mode" as CFString, &s.display)
@@ -166,6 +258,7 @@ public final class ShowModeController: @unchecked Sendable {
             let system = IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleSystemSleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn), "Fanous show mode" as CFString, &s.system)
             if system != kIOReturnSuccess { logger.warning("system sleep assertion not created", metadata: ["result": "\(system)"]) }
             s.activity = ProcessInfo.processInfo.beginActivity(options: [.latencyCritical, .userInitiated, .idleDisplaySleepDisabled], reason: "Fanous show mode")
+            if quietLog { logFloor?.quiet.store(true, ordering: .relaxed) }
             s.on = true
             s.since = since.timeIntervalSince1970
             persist(s)
@@ -188,6 +281,11 @@ public final class ShowModeController: @unchecked Sendable {
         onChange?(false)
     }
 
+    /// The end of `Engine.start` after a resume: warnings and errors only from here, if show mode is still on.
+    public func quietLog() {
+        state.withLock { s in if s.on { logFloor?.quiet.store(true, ordering: .relaxed) } }
+    }
+
     /// The cue list's current cue or held values changed (B284): written at once while on. The engine calls it on the
     /// feed queue (and once at a resume, before entering), never on the cue queue (a timing path).
     public func setCue(_ id: UUID?, number: Double?, targets: [UUID: [CueValue]]) {
@@ -197,6 +295,17 @@ public final class ShowModeController: @unchecked Sendable {
             s.cue = id
             s.cueNumber = number
             s.held = held
+            if s.on { persist(s) }
+        }
+    }
+
+    /// B334: the UI, OSC and MIDI values and the playback positions, as `setCue`: written at once while on when they
+    /// changed. The engine calls it on the feed queue once a second (and once at a resume, before entering).
+    public func setRestore(values: [String: [String: UInt16]], positions: [String: [String: Int]]) {
+        state.withLock { s in
+            guard s.values != values || s.positions != positions else { return }
+            s.values = values
+            s.positions = positions
             if s.on { persist(s) }
         }
     }
@@ -234,6 +343,7 @@ public final class ShowModeController: @unchecked Sendable {
         if s.display != 0 { IOPMAssertionRelease(s.display) }
         if s.system != 0 { IOPMAssertionRelease(s.system) }
         if let activity = s.activity { ProcessInfo.processInfo.endActivity(activity) }
+        logFloor?.quiet.store(false, ordering: .relaxed)
         s.on = false
         s.display = 0
         s.system = 0
@@ -245,13 +355,24 @@ public final class ShowModeController: @unchecked Sendable {
         guard let stateURL = s.file else { return }
         do {
             if s.on || restart {
-                let value = ShowModeState(since: s.since, written: Date().timeIntervalSince1970, restart: restart ? true : nil, cue: s.cue, cueNumber: s.cueNumber, held: s.held.isEmpty ? nil : s.held)
+                let value = ShowModeState(since: s.since, written: Date().timeIntervalSince1970, restart: restart ? true : nil, cue: s.cue, cueNumber: s.cueNumber, held: s.held.isEmpty ? nil : s.held,
+                    values: s.values.isEmpty ? nil : s.values, positions: s.positions.isEmpty ? nil : s.positions)
                 try JSONEncoder().encode(value).write(to: stateURL, options: .atomic)
             } else if FileManager.default.fileExists(atPath: stateURL.path) {
                 try FileManager.default.removeItem(at: stateURL)
             }
+            let recovered = writeFailure.withLock { failure in
+                defer { failure = nil }
+                return failure != nil
+            }
+            if recovered { logger.warning("show mode state saved again") }
         } catch {
-            logger.error("show mode state not saved", metadata: ["error": "\(error)"])
+            // logged when writing turns from working to failing, not at every retry (B188, B334)
+            let first = writeFailure.withLock { failure in
+                defer { failure = error.clientText }
+                return failure == nil
+            }
+            if first { logger.error("show mode state not saved", metadata: ["error": "\(error)"]) }
         }
     }
 }
@@ -334,8 +455,6 @@ struct ReadinessChange: Equatable {
     var acknowledged: [String] = []
     var passing: [String] = []
     var blocking: [String] = []
-    /// The blocking set has an item it did not have before: the line is a warning.
-    var blockingGained = false
 
     /// Compares the stored items before and after a store, nil when nothing changed. A run the ledger discards leaves
     /// the stored items as they were, so it reports nothing.
@@ -348,7 +467,6 @@ struct ReadinessChange: Equatable {
         acknowledged = started.filter(\.acknowledged).map(\.id)
         passing = new.filter { !fails($0) && failedBefore.contains($0.id) }.map(\.id)
         blocking = new.filter(\.blocks).map(\.id)
-        blockingGained = blocking.contains { !blockedBefore.contains($0) }
         if failing.isEmpty, passing.isEmpty, Set(blocking) == blockedBefore { return nil }
     }
 }
@@ -367,11 +485,18 @@ public struct ReadinessContext: Sendable {
     public var sacnError: String?
     /// B281: the project did not come from `project.json` at start, and what runs instead.
     public var projectProblem: String?
+    /// B188: why the last project save or show-mode state write failed (nil: the last of each worked), and the folder they
+    /// go to ("": the home folder, an engine that never started); `readHome` reads it (a test replaces it).
+    public var saveFolder = ""
+    public var saveFailure: String?
+    var readHome: @Sendable (_ folder: String, _ takesLate: Bool) -> Readiness.Home? = Readiness.readHome
     public var outputsLost: [Int] = []
     public var outputsUnassigned: [Int] = []
     public var outputsBound = 0
     /// "Output 2: …" for every bound output whose desired display mode cannot be or was not applied.
     public var modeIssues: [String] = []
+    /// "Output 2: LG HDR 4K" for every bound output whose display is in a mirror set (B42).
+    public var outputsMirrored: [String] = []
     public var layerErrors: [String] = []
     /// "Output 2 slice 1: folder 3 file 5" per image mask whose file the library does not have (§9.10 item 5).
     public var maskImagesMissing: [String] = []
@@ -395,9 +520,15 @@ public struct ReadinessContext: Sendable {
     public var microphonePermission = "granted"
     /// The UID of the output device settings.json chooses when it is not connected: nothing plays (B4).
     public var audioDeviceMissing: String?
+    /// B231: the clock a late volume answer is dated and aged by; it runs while the Mac sleeps, so an answer from before
+    /// a night's sleep is old at wake (uptime stops in sleep). A test replaces it.
+    var volumeClock: @Sendable () -> Double = Readiness.awakeSeconds
     /// The library volume's read and how long a check waits for it (B197); a test replaces them with a read that hangs.
     var readVolume: @Sendable (String) -> Readiness.LibraryVolume = Readiness.libraryVolume
     var volumeTimeout = Readiness.toolTimeout
+    /// B231: a check whose own read is late takes the last answer of an earlier read; false for the show-mode entry,
+    /// which must not pass on an answer from before it.
+    var takesLateVolumeAnswer = true
     public init() {}
 }
 
@@ -421,11 +552,23 @@ public enum Readiness {
         let thermal = ProcessInfo.processInfo.thermalState
         add("thermal", "Thermal state nominal", thermal == .nominal || thermal == .fair, thermal == .nominal ? "nominal" : "\(thermal)", "Let the machine cool down, improve airflow")
         // nil: the volume has not answered in time (a stalled network mount, B197); disk and library fail, Spotlight is manual
-        let volume = readVolume(context.libraryRoot, timeout: context.volumeTimeout, read: context.readVolume)
+        let volume = readVolume(
+            context.libraryRoot, timeout: context.volumeTimeout, takesLate: context.takesLateVolumeAnswer, clock: context.volumeClock, read: context.readVolume)
+        // a late answer (B231) says how old it is and how long its read took
+        let late = volume?.answered.map { String(format: ", answered %.0f s ago in %.1f s", context.volumeClock() - $0.at, $0.took) } ?? ""
         add(
             "disk", "Free disk > 10 %", volume.map { $0.disk.fraction > 0.10 } ?? false,
-            volume.map { String(format: "%.0f %% free (%.1f GB)", $0.disk.fraction * 100, $0.disk.freeGB) } ?? notAnswering,
+            volume.map { String(format: "%.0f %% free (%.1f GB)", $0.disk.fraction * 100, $0.disk.freeGB) + late } ?? notAnswering,
             volume == nil ? "Reconnect the library volume, or copy the library to the internal disk" : "Free space on the library volume")
+        // nil: the home volume has not answered in time (a home on a network mount that stopped answering)
+        let home = context.readHome(context.saveFolder.isEmpty ? NSHomeDirectory() : context.saveFolder, context.takesLateVolumeAnswer)
+        let homeFree = home?.freeGB
+        add(
+            "home", "Project folder writable",
+            context.saveFailure != nil || home?.writable != true ? false : homeFree.map { $0 >= homeFloorGB },
+            context.saveFailure ?? (home == nil ? "home volume not answering" : home?.writable != true ? "folder not writable"
+                : homeFree.map { String(format: $0 >= homeFloorGB ? "writable, %.1f GB free" : "%.1f GB free", $0) } ?? "free space unknown"),
+            "Free space on the volume of your home folder, or make ~/Library/Application Support/Fanous writable; the item passes after the next save that works")
         let memory = memoryHeadroom()
         add("memory", "Memory headroom", memory > 0.15, String(format: "%.0f %% free", memory * 100), "Quit other applications")
         add("dmx", "All patched universes receiving", context.universesSilent.isEmpty, context.universesSilent.isEmpty ? "all receiving" : "silent: \(context.universesSilent.joined(separator: ", "))", "Check the console's output and the network")
@@ -451,6 +594,10 @@ public enum Readiness {
             "modes", "Outputs in their desired display mode", context.modeIssues.isEmpty,
             context.modeIssues.isEmpty ? "applied in show mode, or none set" : context.modeIssues.joined(separator: "; "),
             "Pick an available mode for the output (Outputs › Mode), or set it in System Settings › Displays", failing: .warn)
+        add(
+            "mirroring", "Output displays not mirrored", context.outputsMirrored.isEmpty,
+            context.outputsMirrored.isEmpty ? "not mirrored, or none bound" : "mirrored: \(context.outputsMirrored.joined(separator: "; "))",
+            "System Settings › Displays: set the display's Use as to Extended display", failing: .warn)
         add(
             "syncmaster", "Sync groups have one master", context.syncMasterIssues.isEmpty,
             context.syncMasterIssues.isEmpty ? "every slave in use has one master, or none in use" : context.syncMasterIssues.joined(separator: "; "),
@@ -490,7 +637,7 @@ public enum Readiness {
             context.maskImagesMissing.isEmpty ? "found, or none in use" : "missing, covering nothing: \(context.maskImagesMissing.joined(separator: "; "))",
             "Put the greyscale file in the library under that folder and file number, or change the mask (Outputs › Warp & Slices › Mask)", failing: .warn)
         let local = volume?.local ?? false
-        add("library", "Library on a local volume", local, volume == nil ? notAnswering : (local ? "local" : "network or removable volume"), "Copy the library to the internal disk")
+        add("library", "Library on a local volume", local, volume == nil ? notAnswering : (local ? "local" : "network or removable volume") + late, "Copy the library to the internal disk")
         // Spotlight Privacy exclusions are root-only (`mdutil -P`, .Spotlight-V100), so the item reads the volume switch only (B182)
         let spotlight = volume.flatMap { spotlightIndexing(volume: $0.volume) }
         add(
@@ -539,10 +686,11 @@ public enum Readiness {
         return FileManager.default.fileExists(atPath: url.path) ? url : URL(fileURLWithPath: NSHomeDirectory())
     }
 
-    static func freeDisk(at path: String) -> (fraction: Double, freeGB: Double) {
+    /// nil: the volume did not say (B188: the `home` item reads that as unknown).
+    static func freeDisk(at path: String) -> (fraction: Double, freeGB: Double)? {
         guard let values = try? existingPath(path).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey]),
             let free = values.volumeAvailableCapacityForImportantUsage, let total = values.volumeTotalCapacity, total > 0
-        else { return (1, 0) }
+        else { return nil }
         return (Double(free) / Double(total), Double(free) / 1e9)
     }
 
@@ -567,20 +715,42 @@ public enum Readiness {
 
     /// What the disk, library and Spotlight items read from the library's volume.
     struct LibraryVolume: Sendable {
+        /// B188: set by the home read only: the folder passes an access check.
+        var writable: Bool? = nil
         var disk: (fraction: Double, freeGB: Double)
         var local: Bool
         /// The volume's mount point, for `mdutil`.
         var volume: String
+        /// B231: set on an earlier read's answer that a check took because its own read was late: when that read returned
+        /// (`ReadinessContext.volumeClock`) and how long it took.
+        var answered: (at: Double, took: Double)? = nil
     }
 
     static let notAnswering = "library volume not answering"
+
+    /// B188: the project folder's free space (GB; nil: the volume did not say) and whether it passes an access check.
+    struct Home: Sendable {
+        var freeGB: Double?
+        var writable: Bool
+    }
+
+    /// B188: both read on the volume read's thread under its timeout (`access` and `statfs` block on a hung network
+    /// mount alike), keyed `home:` apart from the library volume's read of the same path; nil when not read in time.
+    static func readHome(_ folder: String, takesLate: Bool) -> Home? {
+        readVolume("home:" + folder, timeout: toolTimeout, takesLate: takesLate) { _ in
+            LibraryVolume(writable: FileManager.default.isWritableFile(atPath: folder), disk: freeDisk(at: folder) ?? (0, -1), local: true, volume: folder)
+        }.map { Home(freeGB: $0.disk.freeGB < 0 ? nil : $0.disk.freeGB, writable: $0.writable == true) }  // -1 GB: not read
+    }
+    /// B188: below this the project folder's volume fails readiness: the project, its versions, the cache and the log
+    /// are written there.
+    static let homeFloorGB = 1.0
 
     /// Every filesystem call the checks make on the library path; on a network mount that stopped answering each one
     /// can block in the kernel for minutes.
     static func libraryVolume(_ path: String) -> LibraryVolume {
         let url = URL(fileURLWithPath: path.isEmpty ? NSHomeDirectory() : path)
         let volume = (try? url.resourceValues(forKeys: [.volumeURLKey]))?.volume ?? URL(fileURLWithPath: "/")
-        return LibraryVolume(disk: freeDisk(at: path), local: volumeIsLocal(path), volume: volume.path)
+        return LibraryVolume(disk: freeDisk(at: path) ?? (1, 0), local: volumeIsLocal(path), volume: volume.path)  // unread passes, as before
     }
 
     /// A volume read in flight, which a later check of the same path joins instead of starting another.
@@ -590,12 +760,27 @@ public enum Readiness {
     }
 
     static let volumeReads = Mutex<[String: VolumeRead]>([:])
+    /// Seconds on a clock that runs while the Mac sleeps (`CLOCK_MONOTONIC_RAW`; `CLOCK_UPTIME_RAW` and `systemUptime`
+    /// stop in sleep, clock_gettime(3)).
+    static func awakeSeconds() -> Double { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9 }
+
+    /// B231: per path, the answer of the last read that returned, with `answered` set; one older than `lateAnswerLife`
+    /// (two 30 s show-mode checks) is not taken.
+    static let lastAnswers = Mutex<[String: LibraryVolume]>([:])
+    static let lateAnswerLife: Double = 60
 
     /// `read(path)` on a helper thread; nil when it has not returned within `timeout` (B197). A hung filesystem call
     /// cannot be killed, so its thread stays until the kernel gives up; every later check of the same path joins that
     /// read and waits at most `timeout` again rather than starting another. So at most one thread per library path is
-    /// ever stuck, however long show mode runs the checks every 30 s.
-    static func readVolume(_ path: String, timeout: Double, read: @escaping @Sendable (String) -> LibraryVolume) -> LibraryVolume? {
+    /// ever stuck, however long show mode runs the checks every 30 s. A read that returns after its check gave up is not
+    /// lost (B231): a check not answered in time takes the last answer of the path if it is under `lateAnswerLife` old and
+    /// `takesLate`, with `answered` set, so a volume slower than the deadline at every read (an SMB mount whose statfs
+    /// takes 4 s) fails the first check only, and one that then hangs reads "not answering" once its last answer is a
+    /// minute old.
+    static func readVolume(
+        _ path: String, timeout: Double, takesLate: Bool = true, clock: @escaping @Sendable () -> Double = awakeSeconds,
+        read: @escaping @Sendable (String) -> LibraryVolume
+    ) -> LibraryVolume? {
         let (pending, start) = volumeReads.withLock { reads in
             if let pending = reads[path] { return (pending, false) }
             let pending = VolumeRead()
@@ -606,14 +791,21 @@ public enum Readiness {
         if start {
             // its own thread, not the global queue: with the pool's threads blocked elsewhere a queued read never starts
             Thread.detachNewThread {
-                let volume = read(path)
+                let began = clock()
+                var volume = read(path)
                 pending.result.withLock { $0 = volume }
+                let now = clock()
+                volume.answered = (now, now - began)
+                lastAnswers.withLock { $0[path] = volume }
                 volumeReads.withLock { $0[path] = nil }
                 pending.done.leave()
             }
         }
-        guard pending.done.wait(timeout: .now() + timeout) == .success else { return nil }
-        return pending.result.withLock { $0 }
+        if pending.done.wait(timeout: .now() + timeout) == .success { return pending.result.withLock { $0 } }
+        guard takesLate, let last = lastAnswers.withLock({ $0[path] }), let answered = last.answered,
+            clock() - answered.at < lateAnswerLife
+        else { return nil }
+        return last
     }
 
     /// How long a probe tool may take (B187). Measured on an M1 Pro, 2026-11-16, 20 runs each at load average 6–11:

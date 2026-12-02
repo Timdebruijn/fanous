@@ -5,6 +5,7 @@
 import Foundation
 import FanousCore
 import Logging
+import Synchronization
 import Testing
 
 @testable import FanousEngine
@@ -39,6 +40,21 @@ struct UniverseSettingsEngineTests {
         #expect(store.project["universes"]?.array?.compactMap { $0["id"]?.string } == ["sacn:3"])
         _ = try store.execute("undo", role: .programmer).get()
         #expect(ProjectDocument.universeSettings(from: store.project)[Self.a0]?.lossTimeout == 5)
+    }
+
+    /// B502: "Two Art-Net senders" is absent from an entry until it is not `standby`; set and reset round trip, a wrong
+    /// value is refused, and an entry without the key reads as `standby`.
+    @Test func artnetMergeRoundTrips() throws {
+        let (store, _) = testStore(layers: 1)
+        #expect(try Self.set(store, "/artnetMerge", "standby").get().rev == 0)
+        _ = try Self.set(store, "/artnetMerge", "ltp").get()
+        #expect(store.project["universes"]?.array?.first?["artnetMerge"] == "ltp")
+        #expect(ProjectDocument.universeSettings(from: store.project)[Self.a0]?.artnetMerge == .ltp)
+        #expect(throws: (any Error).self) { try Self.set(store, "/artnetMerge", "max").get() }
+        _ = try Self.set(store, "/artnetMerge", "standby").get()
+        #expect(store.project["universes"] == nil || store.project["universes"]?.array?.isEmpty == true)
+        let old: JSONValue = ["universes": [["id": "artnet:0.0.0", "protocol": "artnet", "holdOnLoss": "zero"]]]
+        #expect(ProjectDocument.universeSettings(from: old)[Self.a0]?.artnetMerge == .standby)
     }
 
     @Test func validationAndRefusals() throws {
@@ -320,7 +336,77 @@ struct UniverseSettingsEngineTests {
         #expect(levels.first { abs($0.0 - 3) < 0.05 }?.1 == 0x4040)
         #expect(levels.last?.1 == 0x8080)
         #expect(lines.all.withLock { $0.filter { $0.hasPrefix("Art-Net control of a universe passed to the standby") }.count } == 1)
+        #expect(lines.levels.withLock { $0.first { $0.key.hasPrefix("Art-Net control of a universe passed to the standby") }?.value } == .warning)
         #expect(lines.all.withLock { $0.contains { $0.contains("artnet:0.0.0 from 10.0.0.2 (standby)") } })
+    }
+
+    /// B502 at the store: a merge source that leaves at the tick changes the layer at that tick, with no packet after it
+    /// (the survivor may only resend every 4 s), and the leave is logged; a mode change shows at once.
+    @Test func aMergeLeaveAndAModeChangeReachTheLayerAtOnce() {
+        let lines = HTTPSServerLogTests.Lines()
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
+        var settings = UniverseSettings(for: Self.a0)
+        settings.artnetMerge = .htp
+        store.setUniverseSettings([Self.a0: settings])
+        store.queue.sync {
+            store.receive(artnet: Self.frame(0x80), from: "10.0.0.1", at: 0)
+            store.receive(artnet: Self.frame(0x40), from: "10.0.0.2", at: 0.1)
+            store.receive(artnet: Self.frame(0x40), from: "10.0.0.2", at: 9.9)
+        }
+        #expect(Self.intensity(store, at: 9.9)?.raw == 0x8080)
+        store.queue.sync { store.tick(at: 10.5) }
+        #expect(Self.intensity(store, at: 10.5)?.raw == 0x4040, "A left at the tick: B's level at once")
+        #expect(lines.all.withLock { $0.contains { $0.hasPrefix("Art-Net sender left the merge") } })
+
+        // time driven explicitly: the settings apply to a universe that is receiving
+        let modes = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        modes.queue.sync {
+            modes.receive(artnet: Self.frame(0x40), from: "10.0.0.1", at: 0)
+            modes.receive(artnet: Self.frame(0x80), from: "10.0.0.2", at: 0.1)
+        }
+        #expect(Self.intensity(modes, at: 0.1)?.raw == 0x4040)
+        modes.queue.sync { modes.configure([Self.a0: settings], at: 0.2) }
+        #expect(Self.intensity(modes, at: 0.2)?.raw == 0x8080, "standby→htp: the maximum at once")
+    }
+
+    /// B502: changing the mode of a universe that is lost does not restamp its held values: under latest change wins a
+    /// newer UI value keeps the layer.
+    @Test func aModeChangeOnALostUniverseKeepsNewerUIValues() {
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        store.setPolicy(.ltp, for: .layer(1))
+        store.queue.sync {
+            store.receive(artnet: Self.frame(0x40), from: "10.0.0.1", at: 0)
+            store.receive(artnet: Self.frame(0x80), from: "10.0.0.2", at: 0.1)
+            store.tick(at: 3)  // lost, held
+        }
+        store.setUI(.layer(1), .layer(.intensity), raw: 1000)
+        var settings = UniverseSettings(for: Self.a0)
+        settings.artnetMerge = .htp
+        store.setUniverseSettings([Self.a0: settings])
+        #expect(Self.intensity(store, at: 3.5)?.raw == 1000 && Self.intensity(store, at: 3.5)?.source == "ui")
+    }
+
+    /// B502: during a cancel's discard, a discarded sender is announced once ("DMX receiving"), not again at every tick.
+    @Test func aDiscardedSenderIsAnnouncedOnce() {
+        let lines = HTTPSServerLogTests.Lines()
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: Logger(label: "test") { _ in HTTPSServerLogTests.Capture(lines: lines) })
+        var settings = UniverseSettings(for: Self.a0)
+        settings.artnetMerge = .htp
+        store.setUniverseSettings([Self.a0: settings])
+        store.queue.sync {
+            store.receive(artnet: Self.frame(0x80), from: "10.0.0.1", at: 0)
+            store.receive(artnet: Self.frame(0x40), from: "10.0.0.2", at: 0.05)
+            store.cancelMerge(from: "10.0.0.1", at: 0.1)
+            store.receive(artnet: Self.frame(0x80), from: "10.0.0.1", at: 0.15)
+            var t = 0.2
+            while t < 8 {
+                store.receive(artnet: Self.frame(0x80), from: "10.0.0.1", at: t)
+                store.receive(artnet: Self.frame(0x40), from: "10.0.0.2", at: t + 0.01)
+                store.tick(at: t + 0.25)
+                t += 0.5
+            }
+        }
+        #expect(lines.all.withLock { $0.filter { $0.hasPrefix("DMX receiving") && $0.contains("from 10.0.0.2") }.count } <= 1)
     }
 
     static func frame(_ level: UInt8) -> ArtDmx { ArtDmx(portAddress: 0, data: [UInt8](repeating: level, count: 512)) }
@@ -351,6 +437,7 @@ struct UniverseSettingsEngineTests {
         #expect(Self.intensity(store)?.raw == 0x2020, "the cancel's next packet took control; the old owner's are standby")
         #expect(lines.all.withLock { $0.filter { $0.hasPrefix("two Art-Net senders on one universe") }.count } == 1)
         #expect(lines.all.withLock { $0.contains { $0.hasPrefix("Art-Net control of a universe taken (AcCancelMerge)") } })
+        #expect(lines.levels.withLock { $0["Art-Net control of a universe taken (AcCancelMerge)"] } == .warning)
     }
 
     /// A port someone holds without SO_REUSEPORT (nc -u -l 5568) at start fails the bind: the receiver keeps why,
@@ -493,5 +580,87 @@ struct UniverseSettingsEngineTests {
         settings.interface = "en5"
         store.setUniverseSettings([Self.a0: settings])
         #expect(store.missingInterfaces() == ["artnet:0.0.0: en5"])
+    }
+
+    // MARK: ArtPollReply address (B166)
+
+    static let show = NetworkInterface(name: "en7", address: "10.10.0.5", netmask: "255.255.0.0", mac: [0x02, 0x11, 0x22, 0x33, 0x44, 0x55])
+    static let wifi = NetworkInterface(name: "en0", address: "192.168.1.20", netmask: "255.255.255.0", mac: [0x02, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE])
+    static let lo = NetworkInterface(name: "lo0", address: "127.0.0.1", netmask: "255.0.0.0", loopback: true)
+
+    /// The interface whose subnet holds the poller answers, whatever the getifaddrs order; a poller on neither subnet
+    /// gets the first non-loopback interface, as before; no interface at all gives 127.0.0.1 and a zero MAC.
+    @Test func theReplyNamesThePollersInterface() {
+        let table = [Self.lo, Self.wifi, Self.show]
+        #expect(ArtNetReceiver.replyAddress(for: "10.10.3.4", in: table) == ([10, 10, 0, 5], Self.show.mac!))
+        #expect(ArtNetReceiver.replyAddress(for: "::ffff:10.10.3.4", in: table) == ([10, 10, 0, 5], Self.show.mac!))
+        #expect(ArtNetReceiver.replyAddress(for: "192.168.1.7", in: table) == ([192, 168, 1, 20], Self.wifi.mac!))
+        #expect(ArtNetReceiver.replyAddress(for: "172.16.0.9", in: table) == ([192, 168, 1, 20], Self.wifi.mac!), "neither: the first, as before")
+        #expect(ArtNetReceiver.replyAddress(for: "127.0.0.1", in: table) == ([192, 168, 1, 20], Self.wifi.mac!), "loopback never answers")
+        var noMAC = Self.show
+        noMAC.mac = nil
+        #expect(ArtNetReceiver.replyAddress(for: "10.10.3.4", in: [noMAC]) == ([10, 10, 0, 5], [0, 0, 0, 0, 0, 0]))
+        #expect(ArtNetReceiver.replyAddress(for: "10.10.3.4", in: [Self.lo]) == ([127, 0, 0, 1], [0, 0, 0, 0, 0, 0]))
+    }
+
+    /// Overlapping subnets: the longest mask answers in either getifaddrs order (a VPN on 10.0.0.0/8 next to the show
+    /// adapter on 10.10.0.0/16); a poller only the wider one holds gets that one; equal masks: the first.
+    @Test func theLongestMatchingMaskAnswers() {
+        let vpn = NetworkInterface(name: "utun4", address: "10.1.2.3", netmask: "255.0.0.0", mac: nil)
+        for table in [[vpn, Self.show], [Self.show, vpn]] {
+            #expect(ArtNetReceiver.replyAddress(for: "10.10.3.4", in: table) == ([10, 10, 0, 5], Self.show.mac!))
+            #expect(ArtNetReceiver.replyAddress(for: "10.99.0.1", in: table) == ([10, 1, 2, 3], [0, 0, 0, 0, 0, 0]))
+        }
+        var twin = Self.show
+        twin.address = "10.10.0.6"
+        #expect(ArtNetReceiver.replyAddress(for: "10.10.3.4", in: [Self.show, twin]).ip == [10, 10, 0, 5])
+        #expect(ArtNetReceiver.replyAddress(for: "10.10.3.4", in: [twin, Self.show]).ip == [10, 10, 0, 6])
+    }
+
+    /// Over the wire with a real console's ArtPoll (QLC+, `Tests/Fixtures/captures/artnet/qlcplus-poll-000.bin`) from
+    /// 127.0.0.1 and an injected table: with an interface whose subnet holds 127.0.0.1 (not flagged loopback) the reply
+    /// names it and its MAC; without one, the first interface. The bytes differ from the reply before B166 (the first
+    /// address, a zero MAC) in IP (10–13), MAC (201–206) and BindIp (207–210) only.
+    @Test func aRealPollIsAnsweredWithTheInterfaceOnItsSubnet() async throws {
+        let poll = try Data(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Fixtures/captures/artnet/qlcplus-poll-000.bin"))
+        guard case .poll = try ArtNet.parse(Array(poll)) else { Issue.record("the fixture is not an ArtPoll"); return }
+        let local = NetworkInterface(name: "en9", address: "127.0.0.9", netmask: "255.0.0.0", mac: [0x02, 0x01, 0x02, 0x03, 0x04, 0x05])
+        let table = Mutex([Self.wifi, local])
+        let store = DMXStore(patch: .standard(layers: 1, outputs: 1), logger: testLogger)
+        store.interfaceList = { table.withLock { $0 } }
+        let artnet = ArtNetReceiver(store: store, logger: testLogger, nodeName: "test", port: 0)
+        try artnet.start()
+        defer { artnet.stop() }
+        let port = try await listeningPort { artnet.boundPort }
+        func reply() async -> [UInt8]? {
+            var answer: [UInt8]?
+            _ = await waitUntil {
+                let fd = socket(AF_INET, SOCK_DGRAM, 0)
+                defer { close(fd) }
+                _ = withSockaddr(port: port, host: "127.0.0.1") { sendto(fd, Array(poll), poll.count, 0, $0, $1) }
+                setReceiveTimeout(fd, 0.1)
+                var buffer = [UInt8](repeating: 0, count: 1500)
+                let count = recv(fd, &buffer, buffer.count, 0)
+                if count > 0 { answer = Array(buffer[0..<count]) }
+                return answer != nil
+            }
+            return answer
+        }
+        let before = ArtPollReply.replies(
+            universes: store.universes, ipAddress: [192, 168, 1, 20], shortName: "test", longName: "\(Attribution.projectName) Media Server",
+            nodeReport: "#0001 [0000] \(Attribution.projectName) \(FanousVersion.string)")[0].encoded()
+
+        let matched = try #require(await reply())
+        #expect(matched.count == 239)
+        #expect(Array(matched[10..<14]) == [127, 0, 0, 9] && Array(matched[207..<211]) == [127, 0, 0, 9], "IP and BindIp")
+        #expect(Array(matched[201..<207]) == local.mac!)
+        let changed = matched.indices.filter { matched[$0] != before[$0] }
+        #expect(changed.allSatisfy { (10..<14).contains($0) || (201..<211).contains($0) }, "only the address and MAC fields: \(changed)")
+
+        table.withLock { $0 = [Self.wifi] }
+        let fallback = try #require(await reply())
+        #expect(Array(fallback[10..<14]) == [192, 168, 1, 20] && Array(fallback[201..<207]) == Self.wifi.mac!)
+        #expect(fallback.indices.filter { fallback[$0] != before[$0] }.allSatisfy { (201..<207).contains($0) }, "only the MAC differs from before")
     }
 }

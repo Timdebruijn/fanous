@@ -141,9 +141,10 @@ public enum ShowCommands {
     // MARK: Commands
 
     public struct Hooks: Sendable {
-        public var go: @Sendable () -> Void
-        public var back: @Sendable () -> Void
-        public var goto: @Sendable (Double) -> Void
+        /// GO, BACK, GOTO: false when they would fire nothing, and are refused (B324, `CueRunner.go`).
+        public var go: @Sendable () -> Bool
+        public var back: @Sendable () -> Bool
+        public var goto: @Sendable (Double) -> Bool
         /// Enter (true) or leave show mode; returns the ids of the readiness items that block, or nil when it happened.
         /// Entering is called off the control queue (B200).
         public var showMode: @Sendable (Bool) -> [String]?
@@ -153,17 +154,17 @@ public enum ShowCommands {
     }
 
     public static func register(on store: StateStore, hooks: Hooks) {
-        store.register(CommandSpec(name: "cue.go", role: .operator, mutatesConfig: false, undoable: false, summary: "Fire the next cue.", unqueued: true) { _, _ in
-            hooks.go()
+        store.register(CommandSpec(name: "cue.go", role: .operator, mutatesConfig: false, undoable: false, summary: "Fire the next cue; refused (notFound) while the last one is current.", unqueued: true) { _, _ in
+            guard hooks.go() else { throw CommandError("notFound", "no next cue") }
             return nil
         })
-        store.register(CommandSpec(name: "cue.back", role: .operator, mutatesConfig: false, undoable: false, summary: "Fire the previous cue.", unqueued: true) { _, _ in
-            hooks.back()
+        store.register(CommandSpec(name: "cue.back", role: .operator, mutatesConfig: false, undoable: false, summary: "Fire the previous cue; refused (notFound) while the first one or none is current.", unqueued: true) { _, _ in
+            guard hooks.back() else { throw CommandError("notFound", "no previous cue") }
             return nil
         })
-        store.register(CommandSpec(name: "cue.goto", role: .operator, mutatesConfig: false, undoable: false, summary: "Fire the cue with this number.", argsType: "{ number: number }", unqueued: true) { _, args in
+        store.register(CommandSpec(name: "cue.goto", role: .operator, mutatesConfig: false, undoable: false, summary: "Fire the cue with this number; refused (notFound) when no cue has it.", argsType: "{ number: number }", unqueued: true) { _, args in
             guard let number = args["number"]?.double else { throw CommandError.invalidArgs("args: { number }") }
-            hooks.goto(number)
+            guard hooks.goto(number) else { throw CommandError("notFound", "no cue \(CueList.text(number))") }
             return nil
         })
         store.register(

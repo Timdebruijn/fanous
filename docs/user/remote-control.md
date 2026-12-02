@@ -86,9 +86,11 @@ line too ("OSC/MIDI command refused", see [Logs](troubleshooting.md#logs)).
 The panel shows the last refusal only: a newer one replaces it, and it goes
 when that command is taken from OSC or MIDI, when show mode is on (however
 it was entered) for a show-mode refusal, or a minute after its last refusal.
-A refused MIDI cue action shows there the same way, as its OSC message. Entering
-show mode is the one command that is refused in practice: a cue go, back or
-goto is always taken, and a goto to a number that does not exist fires nothing.
+A refused MIDI cue action shows there the same way, as its OSC message. A cue
+command that would fire nothing is refused: a go while the last cue is current
+("no next cue"), a back while the first or no cue is ("no previous cue"), a goto
+to a number no cue has ("no cue 7"). So is a project load of a name that no
+version has ("no project version Doors").
 
 <img src="images/show-osc.png" width="321" alt="The OSC panel: Port 8000, Last received with its empty text, and the address list with argument types">
 
@@ -102,7 +104,7 @@ goto is always taken, and a goto to a number that does not exist fires nothing.
 | `/fanous/keystone/{n}/{key}` | f or i | A Keystone parameter (`topLeftX` … `bottomLeftY`) |
 | `/fanous/cue/go`, `/fanous/cue/back` | none | The next or the previous cue |
 | `/fanous/cue/goto` | i or f | The cue with that number (2.5 works) |
-| `/fanous/cue/{number}/go` | none | That cue |
+| `/fanous/cue/{number}/go` | none | That cue; refused when no cue has it |
 | `/fanous/show/lock`, `/fanous/show/mode` | i | 1 locks or enters, 0 unlocks or leaves |
 | `/fanous/timecode/enable` | i | The timecode switch |
 | `/fanous/timecode/{key}` | f or i | A Timecode fixture parameter (`control`, `hours`, `minutes`, `seconds`, `frames`, `rate`, `source`); nothing reads it yet |
@@ -111,7 +113,8 @@ goto is always taken, and a goto to a number that does not exist fires nothing.
 Parameter messages show or not by Who controls. Cue, show-mode and
 timecode switch messages run as the operator and show lock as the programmer, so
 all of them work while the show is locked; a refusal (show mode blocked by
-the readiness list, project load under the lock) is logged, not sent back.
+the readiness list, a go past the last cue, project load under the lock) is
+logged, not sent back.
 Cue, show and timecode messages run one at a time in the order they arrive
 (together with MIDI cue actions), but parameter messages do not wait for
 them: a parameter sent after a command can take effect before it. When a
@@ -166,7 +169,8 @@ sequenceDiagram
 The host must be the sender's own IP address (a name fails), else
 `/fanous/error` comes back. A value goes out at most 20 times a second,
 always as its latest value, so a console fading a layer does not flood the
-controller; every cue go sends the cue addresses again. Values come in the
+controller; every cue go, back or go-to that is taken sends the cue
+addresses again (a refused one sends nothing). Values come in the
 units you send: a parameter as 0 to 1, so a fader can follow a layer and
 send the same value back. The readable addresses are in
 [OSC reference](reference/osc.md#reading-state-and-subscribing): every
@@ -194,6 +198,10 @@ simplest route, a fixed target:
    change under the prefix, and the answer to every `/get`, goes to that
    port for as long as the engine runs. There is no field for it on the
    System screen.
+4. A value goes out when it changes: if Companion starts after the
+   engine, its variables stay empty until each value changes. Let a
+   trigger at Companion's startup send `/fanous/cue/get`; the answer fills
+   them.
 
 Or subscribe, when you cannot edit the file: a trigger that runs every 30
 seconds sends *Send message* `/fanous/subscribe` with the arguments

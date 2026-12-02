@@ -149,6 +149,18 @@ public final class Compositor: @unchecked Sendable {
     /// The thread that ran the last tick (the driver's); the bench counts its allocations (§4.6, B97).
     /// `pthread_t` bits, 0 before the first tick.
     package let tickThread = Atomic<UInt>(0)
+    /// Held by the tick in progress (B276). A driver that did not join within its stop's 1 s (a stray) may still be
+    /// ticking when the coordinator starts the next one; the second entry returns at once and is counted, so two threads
+    /// never run the tick's state at the same time. A stray can be blocked inside a tick wherever the tick can wait: the
+    /// GPU wait for the oldest command buffer in flight, `makeCommandBuffer()` at the queue's limit, a live source's frame
+    /// slot (ADR-0002, B73), a tap (Syphon's publish takes its own lock, the preview encodes). For as long as it is, the
+    /// next driver's ticks are skipped (`overlappingTicks` in `/metrics`); a block that never ends stops the ticking, where
+    /// a second thread in the tick would corrupt its state.
+    private let ticking = Atomic<Bool>(false)
+    /// Ticks that returned at once because another thread was inside the tick (B276).
+    public let overlappingTicks = Atomic<Int>(0)
+    /// Ticks skipped because their target was a whole interval or more behind the last tick's: a stopped driver's late tick (B276).
+    public let staleTargets = Atomic<Int>(0)
     private var lastSequence: UInt64 = 0
     /// Static-picture reuse (nothing visible changed since the canvas was last drawn): what the last drawn canvas showed.
     private var drawItems: [DrawItem] = []
@@ -180,6 +192,12 @@ public final class Compositor: @unchecked Sendable {
     public let completed = Atomic<Int>(0)
     public let gpuErrors = Atomic<Int>(0)
     public let outputEncoderFailures = Atomic<Int>(0)
+    /// Display ticks that got no drawable from `nextDrawable()` (its 1 s timeout: display asleep, master unplugged, GPU hung) and ran
+    /// without one, counted by `DrawableLoopDriver` (B275).
+    public let missedDrawables = Atomic<Int>(0)
+    /// Above 0 while `OutputCoordinator` stops and starts the drivers (a rebind or a canvas change): the watchdog does not
+    /// watch the frame loop meanwhile, and counts afresh once it ends (B283). Never touched by a tick.
+    public let driversChanging = Atomic<Int>(0)
     /// Ticks that encoded no GPU work because nobody watched, and ticks that reused the last canvas (nothing changed).
     public let idleTicks = Atomic<Int>(0)
     public let reusedCanvases = Atomic<Int>(0)
@@ -401,6 +419,17 @@ public final class Compositor: @unchecked Sendable {
 
     /// One compositor tick. `target` is the target presentation time (host seconds).
     public func tick(target: Double, drawable: CAMetalDrawable?) {
+        guard ticking.compareExchange(expected: false, desired: true, ordering: .acquiring).exchanged else {
+            overlappingTicks.wrappingAdd(1, ordering: .relaxed)
+            return
+        }
+        defer { ticking.store(false, ordering: .releasing) }  // every return below
+        // a target a whole interval or more behind the last one comes from a driver that was stopped and ran late (B276):
+        // every driver's targets are host time and move forward, and a canvas change resets `lastTarget`
+        if lastTarget > 0, target <= lastTarget - 1 / fps {
+            staleTargets.wrappingAdd(1, ordering: .relaxed)
+            return
+        }
         let signpost = Signposts.id(self)  // a thumbnail's compositor ticks on the library thread meanwhile
         Signposts.begin("tick", id: signpost)
         defer { Signposts.end("tick", id: signpost) }
@@ -722,6 +751,9 @@ public final class Compositor: @unchecked Sendable {
         } ?? nil
         if let taken {
             if let replaced = layer.staged { retire(replaced, from: layer, at: target) }
+            // B334: a position saved before a restart in show mode waits for the layer's first hand-off only, whatever it
+            // brings (no file, a missing one, another one): one atomic exchange, then never again
+            let resume = LayerResume(packed: layer.resume.exchange(0, ordering: .acquiring))
             if let incoming = taken.playback {
                 // start where the swap tick's `prepare` will put the clock and let the decoder fill the ring before the swap:
                 // the in point (the out point in a reverse mode), a slave's master position and direction, the chased
@@ -738,6 +770,12 @@ public final class Compositor: @unchecked Sendable {
                     incoming.following = true  // the master's direction and end: a swap tick without a master resets them
                 } else if p.playMode == .timecode, let chased = chasePosition(incoming, layer: layer.index, inFrame: inFrame, outFrame: outFrame, at: target) {
                     incoming.clock.position = chased
+                }
+                // that first file plays on where it was when it is the saved file and runs on its own clock: not in Timecode
+                // mode, not following a sync master already heard here
+                if let resume, resume.key == incoming.key,
+                    resume.frames == incoming.frameCount, incoming.live == nil, !incoming.following, p.playMode != .timecode {
+                    incoming.clock.resume(at: resume.frame, mode: p.playMode, inFrame: inFrame, outFrame: outFrame, frameCount: incoming.frameCount)
                 }
                 let ranged = !incoming.following && p.playMode != .timecode && (p.playMode == .loopForward || p.playMode == .loopReverse || p.playMode == .bounce) && outFrame > inFrame
                 incoming.decoder?.request(frame: incoming.clock.frame(lo: 0, hi: last), direction: direction, loop: ranged ? inFrame...outFrame : nil, bounce: p.playMode == .bounce)

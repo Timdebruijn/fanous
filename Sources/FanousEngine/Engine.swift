@@ -74,6 +74,8 @@ public final class Engine: @unchecked Sendable {
     private var unlockObservers: [NSObjectProtocol] = []
     /// Output id → what the status line and readiness say about its display mode; written on the main actor.
     private let modeChecks = Mutex<[Int: DisplayModeMatching.Check]>([:])
+    /// Readiness `mirroring` (B42), set with `modeChecks`.
+    private let mirroredOutputs = Mutex<[String]>([])
     /// What the project assigns to canvases, as last seen by Control; applied (main actor) against the canvases that
     /// actually render, so a switch deferred in show mode or a failed one never leaves layers or slices on nothing.
     private struct CanvasUse: Equatable, Sendable {
@@ -98,7 +100,8 @@ public final class Engine: @unchecked Sendable {
         get { timecodeInputs.withLock { $0.mtc } }
         set { timecodeInputs.withLock { $0.mtc = newValue } }
     }
-    private let timecodeInputs = Mutex<(ltc: LTCInput?, mtc: MTCInput?)>((nil, nil))
+    /// `stopped`: set by `stop()` when it takes the inputs to stop them; no input is adopted after that (B360).
+    private let timecodeInputs = Mutex<(ltc: LTCInput?, mtc: MTCInput?, stopped: Bool)>((nil, nil, false))
     private var lastTimecodeSettings = ShowCommands.TimecodeSettings()
     /// Timecode set to LTC (the switch aside), for readiness off the control queue (B137).
     private let ltcInUse = Atomic<Bool>(false)
@@ -119,7 +122,8 @@ public final class Engine: @unchecked Sendable {
     private let readinessWaiting = Mutex<ReadinessContext?>(nil)
     /// The checks; a test replaces them with a probe that hangs.
     var readinessCheck: @Sendable (ReadinessContext, Set<String>) -> [ReadinessItem] = Readiness.check
-    private var readinessTimer: DispatchSourceTimer?
+    /// Swapped by Control (show mode on or off) and by the stopping thread (B357).
+    private let readinessTimer = Mutex<DispatchSourceTimer?>(nil)
     /// When show mode came back by itself at start (live `show.resumedAt`) and whether that was a kept-for-restart one
     /// rather than an unclean stop (live `show.resumedRestart`, B181); cleared when show mode is left.
     private let showResumed = Mutex<(at: Double, restart: Bool)?>(nil)
@@ -135,6 +139,8 @@ public final class Engine: @unchecked Sendable {
     private var lastUniverseIssues: [String] = []
     /// B281: why the project did not come from `project.json` at start (readiness item `project`); nil when it did.
     let projectProblem = Mutex<String?>(nil)
+    /// B188: why the last project save failed; nil once one works (readiness item `home`).
+    private let projectSaveFailure = Mutex<String?>(nil)
     /// B281: the problem the operator acknowledged as seen, for Take back.
     private let projectSeen = Mutex<String?>(nil)
     /// The project's library root as last seen by `projectChanged` (B51).
@@ -158,6 +164,8 @@ public final class Engine: @unchecked Sendable {
     private let stateServerBox = Mutex<StateServer?>(nil)
     private var stateServer: StateServer? { stateServerBox.withLock { $0 } }
     private var liveTimer: DispatchSourceTimer?
+    /// Feed queue: `publishLive` calls since the start, for the once-a-second sample and the resume wait (B334).
+    private var liveTicks = 0
     private var dmxTimer: DispatchSourceTimer?
     private(set) var autosave: DispatchWorkItem?
     /// The file `start` loaded the project from; nil before, so an engine that never started (a test) writes no
@@ -171,12 +179,23 @@ public final class Engine: @unchecked Sendable {
     /// never started (a test) removes no marker (B242).
     var restartPendingFile: URL?
     /// B243: the last project document no save has written yet, with its lock state and file. A save takes it out on the
-    /// feed queue, so each document is written at most once and never after a newer one.
-    private let unsavedProject = Mutex<(document: JSONValue, showLock: Bool, file: URL)?>(nil)
+    /// feed queue, so each document is written at most once and never after a newer one. `since`: the uptime of the
+    /// first change it holds (B322).
+    private let unsavedProject = Mutex<(document: JSONValue, showLock: Bool, file: URL, since: TimeInterval)?>(nil)
+    /// B322: the longest a change waits for its save while changes keep coming (each one restarts the 2 s debounce), and
+    /// the wait before a failed save is tried again. Shortened by a test only.
+    var autosaveLimit: TimeInterval = 10
+    /// B322: the uptime clock that limit reads; replaced by a test only.
+    var uptime: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    /// B322: a retry of a failed save is queued; feed queue only, so a disk that keeps failing has one retry at a time.
+    private var saveRetryQueued = false
+    /// B322: when "autosave failed" was last logged and the failed saves since (feed queue only): a disk that keeps
+    /// failing logs once a minute, not at every retry.
+    private var saveFailureLogged: (at: TimeInterval, since: Int)?
     /// B23: project versions; their file work (start, show mode, 10-minute timer, OSC load) runs on `versionsQueue`.
-    private var versions: ProjectVersions?
+    var versions: ProjectVersions?
     private var versionTimer: DispatchSourceTimer?
-    private let versionsQueue = DispatchQueue(label: "org.fanous.versions", qos: .utility)
+    let versionsQueue = DispatchQueue(label: "org.fanous.versions", qos: .utility)
     /// Versions queue only: the last OSC project load, so a repeat of the same version within the window is ignored.
     private var lastOSCLoad: (id: String, at: TimeInterval)?
     static let oscLoadRepeatWindow: TimeInterval = 2
@@ -207,7 +226,7 @@ public final class Engine: @unchecked Sendable {
         let logger = Logger(label: "protocol")
         let store = StateStore(project: [:], logger: logger)
         ProjectDocument.registerCommands(on: store, auth: RoleAuth(settingsURL: nil, shellTokenURL: nil, logger: logger))
-        ShowCommands.register(on: store, hooks: ShowCommands.Hooks(go: {}, back: {}, goto: { _ in }, showMode: { _ in nil }, acknowledge: { _, _ in }, runReadiness: {}))
+        ShowCommands.register(on: store, hooks: ShowCommands.Hooks(go: { true }, back: { true }, goto: { _ in true }, showMode: { _ in nil }, acknowledge: { _, _ in }, runReadiness: {}))
         ControlCommands.register(on: store, hooks: ControlCommands.Hooks(set: { _, _, _ in }, release: { _ in }, keep: { _ in }))
         MIDICommands.register(on: store, learn: { _, _ in })
         ProjectVersions(directory: AppPaths.versionsDirectory, logger: logger).registerCommands(on: store)
@@ -218,7 +237,7 @@ public final class Engine: @unchecked Sendable {
     public init(options: EngineOptions, logger: Logger) {
         self.options = options
         self.logger = logger
-        showMode = ShowModeController(logger: logger)
+        showMode = ShowModeController(logger: logger, logFloor: .shared)
     }
 
     public func start() throws {
@@ -232,14 +251,7 @@ public final class Engine: @unchecked Sendable {
             ])
         // DESIGN.md §14: show mode left on by an unclean end or kept for Engine › Restart Engine resumes; decided
         // first so ingest never starts in a show.
-        var resumeShow: ShowModeState?
-        switch ShowModeState.decide(ShowModeState.load(from: AppPaths.showStateFile), now: Date().timeIntervalSince1970) {
-        case .resume(let state): resumeShow = state
-        case .stale:
-            logger.warning("stale show state ignored")
-            try? FileManager.default.removeItem(at: AppPaths.showStateFile)
-        case .none: break
-        }
+        let resumeShow = ShowModeState.atStart(from: AppPaths.showStateFile, now: Date().timeIntervalSince1970, logger: logger)
         showMode.persist(to: AppPaths.showStateFile)
         restartPendingFile = AppPaths.restartPendingFile
         let host = SystemInfo.hostName
@@ -265,6 +277,7 @@ public final class Engine: @unchecked Sendable {
         projectNotice = ProjectVersions.noticeFile(for: AppPaths.projectFile)
         projectProblem.withLock { $0 = start.problem }
         for issue in ProjectDocument.wallEntries(from: loadedProject ?? .null).issues { logger.warning("projector wall skipped", metadata: ["entry": "\(issue)"]) }
+        for issue in ProjectDocument.numberKeyIssues(in: loadedProject ?? .null) { logger.warning("project key skipped", metadata: ["entry": "\(issue)"]) }
         let startCanvas = Self.startCanvas(project: loadedProject, scene: options.scene)
         if options.scene != nil, var project = loadedProject {
             try? ProjectDocument.setCanvasFormat(startCanvas, in: &project)
@@ -287,6 +300,7 @@ public final class Engine: @unchecked Sendable {
         let policy = options.scene?.policy ?? loadedProject?["policy"]?.string.flatMap(SourcePolicy.init(rawValue:)) ?? .dmx
         let fixtures = ProjectDocument.fixtures(layerCount: layerCount, outputs: ProjectDocument.outputs(from: loadedProject ?? .null).map(\.id))
         lastFixtures = fixtures
+        let restoreStamp = DMXStore.now  // B334: before any console packet can arrive
         let dmx = DMXStore(patch: patch, fixtures: fixtures, logger: logger)
         if policy != .dmx { dmx.setPolicy(policy) }
         let universeSettings = checkedUniverseSettings(from: loadedProject ?? .null)
@@ -358,6 +372,7 @@ public final class Engine: @unchecked Sendable {
         // exists: a root change holds its enqueues.
         let ingestAPI = IngestAPI(library: { self.library! }, queue: ingest, encoder: encoder, logger: logger)
         self.ingestAPI = ingestAPI
+        ingestAPI.removeUnheldUploads()  // B158: the server below does not listen yet
 
         var sceneWithOutputs = options.scene ?? Self.defaultScene(canvas: startCanvas, layerCount: layerCount, policy: policy, library: libraryRoot)
         sceneWithOutputs.managedOutputs = true  // the coordinator below owns displays and drivers (DESIGN.md §9.6)
@@ -390,6 +405,10 @@ public final class Engine: @unchecked Sendable {
                 }
             }
             renderBox.withLock { $0 = service }
+            // B334: before any layer can load a file, so the first file each layer loads is the one that takes it
+            if let resumes = resumeShow?.resumes {
+                for layer in service.layers { if let resume = resumes[layer.index] { layer.resume.store(resume.packed, ordering: .releasing) } }
+            }
             // a microphone grant (Authorize, or System Settings) opens an LTC input that failed for it again (B137)
             service.captureCatalog.onPermissionsChange = { [weak self] before, now in
                 guard before.microphone != .authorized, now.microphone == .authorized else { return }
@@ -417,6 +436,7 @@ public final class Engine: @unchecked Sendable {
                 Set((self?.liveCatalogs ?? []).flatMap(\.entries).filter(\.running).map(\.file))  // the ranges do not overlap
             },
             liveNow: { [weak self] kind in (self?.liveCatalogs ?? []).first { $0.kind == kind }.map { ProjectDocument.liveValue($0.entries) } },
+            syphonUnnumbered: { [weak self] in self?.render?.syphonCatalog.unnumberedEntries ?? [] },
             authorizeCamera: { [weak self] in
                 let loader = self?.render?.loader, catalog = self?.render?.captureCatalog
                 CaptureInput.requestAccess { _ in
@@ -487,14 +507,24 @@ public final class Engine: @unchecked Sendable {
                 logger.warning("cue position not resumed: the cue is no longer in the cue list", metadata: ["stored": "\(stored)", "values": "\(values)"])
             }
         }
+        if let resumeShow {
+            // B334: the UI, OSC and MIDI values, queued after the resumed cue values; the enter below writes them and the
+            // stored positions, until the sample at the enter replaces them
+            let values = resumeShow.controllerValues
+            cues.flush()
+            dmx.restore(values, stamp: restoreStamp)
+            showMode.setRestore(values: resumeShow.values ?? [:], positions: resumeShow.positions ?? [:])
+            logger.warning(
+                "values and playback positions resumed",
+                metadata: ["values": "\(values.values.reduce(0) { $0 + $1.count })", "positions": "\(resumeShow.resumes.count)"])
+        }
         timecodeClock.onFrame = { [weak self] timecode, _, running in self?.cues?.timecode(timecode, running: running) }
         ControlCommands.register(on: store, hooks: ControlCommands.Hooks(set: { dmx.setUI($0, $1, raw: $2) }, release: { dmx.releaseUI($0) }, keep: { dmx.keepUI($0) }))
         ShowCommands.register(
             on: store,
             hooks: ShowCommands.Hooks(
-                // every go re-sends the cue state to OSC subscribers, also when it lands on the same cue
-                go: { cues.go(); oscFeedback?.invalidate(prefix: "/fanous/cue") }, back: { cues.back(); oscFeedback?.invalidate(prefix: "/fanous/cue") },
-                goto: { cues.goto($0); oscFeedback?.invalidate(prefix: "/fanous/cue") },
+                go: { Self.fired(cues.go(), oscFeedback) }, back: { Self.fired(cues.back(), oscFeedback) },
+                goto: { Self.fired(cues.goto($0), oscFeedback) },
                 showMode: { [weak self] on in self?.setShowMode(on) ?? nil },
                 acknowledge: { [weak self] id, on in try self?.acknowledgeReadiness(id, on) },
                 runReadiness: { [weak self] in self?.runReadiness() }))
@@ -519,7 +549,11 @@ public final class Engine: @unchecked Sendable {
             self.library?.paused = on  // and the library's cache writes (B328, B325)
             if on { self.versionsQueue.async { versions.saveAutomatic(store.project, reason: .showMode) } }  // B23
             if on { self.startReadinessTimer() } else { self.stopReadinessTimer() }
+            if on { self.feedQueue.async { [weak self] in self?.sampleRestoreState() } }  // B334: the values of now, not of the last show
             if on { self.endLeases() }  // a lease never outlives show mode or show lock (§9.10 item 4)
+            // B42: thumbnails at 1 fps and one preview encoder per canvas; a resume enters before the hub exists, which
+            // then takes show mode from `isOn` when it is made
+            if let preview = self.stateServer?.preview { Self.showModePreview(preview, on) }
             if !on {
                 self.showResumed.withLock { $0 = nil }
                 self.canvasSwitch?.run()  // a canvas change deferred during show mode (B31)
@@ -538,12 +572,20 @@ public final class Engine: @unchecked Sendable {
             logger.warning(resumeShow.restart == true ? "show mode kept across a restart" : "show mode resumed after an unclean stop", metadata: ["since": "\(since)"])
             showResumed.withLock { $0 = (Date().timeIntervalSince1970, resumeShow.restart == true) }
             readinessOnNextSync = true
-            showMode.enter(since: since)
+            // the log stays at its level until the end of start, so the "engine start" steps still show where a start
+            // after a crash in show mode hangs (B66, B42)
+            showMode.enter(since: since, quietLog: false)
         }
         if start.problem != nil { readinessOnNextSync = true }  // B281: the `project` item shows without Run checks
         savedShowLock.withLock { $0 = project["showLock"]?.bool ?? false }
         applyTimecodeSettings(ShowCommands.timecodeSettings(from: project))
         store.onProjectChanged = { [weak self] document in self?.projectChanged(document) }
+        // B377: on the feed queue, so it cannot land between two of the timer's publishes in the wrong order; not once
+        // `stop` began (a client joining then would build against stopping parts and correct the project after the last flush)
+        store.refreshLive = { [weak self] in
+            guard let self, !self.commandsStopped.load(ordering: .relaxed) else { return }
+            self.feedQueue.sync { self.publishLive(force: true) }
+        }
         let caps: JSONValue = [
             "schema": .number(Double(StateServer.schema)), "version": .string(FanousVersion.string), "chip": .string(SystemInfo.chipName),
             "maxLayers": 32, "fps": .number(fps),
@@ -562,7 +604,7 @@ public final class Engine: @unchecked Sendable {
                     streamer.freezePool = pool
                     return streamer
                 },
-                shape: { [weak self] target in self?.previewShape(target) })
+                shape: { [weak self] target in self?.previewShape(target) }, logger: logger)
             preview.canvasTexture = { [unowned compositor = render.compositor] id in compositor.tickCanvas(id) }
             // live layer thumbnails (B29): an atlas pass every 250 ms while a `thumbs` subscriber or a CITP layer stream wants them
             // (optional: without it `thumbs` is refused with noPreview and the engine runs on)
@@ -571,6 +613,7 @@ public final class Engine: @unchecked Sendable {
             } catch {
                 logger.error("live layer thumbnails unavailable", metadata: ["error": "\(error)"])
             }
+            if showMode.isOn { Self.showModePreview(preview, true) }  // resumed (B284): entered before the hub existed
             render.compositor.previewTap = { canvas, commandBuffer, target, live in
                 preview.tap(canvas: canvas, commandBuffer: commandBuffer, target: target, live: live)
             }
@@ -731,7 +774,12 @@ public final class Engine: @unchecked Sendable {
                     m["completionWaits"] = .number(Double(render.compositor.completionWaits.load(ordering: .relaxed)))
                     // frames a frozen output drew black for lack of a copy to hold, since start (B315)
                     m["freezeMisses"] = .number(Double(render.compositor.freezePool.misses.load(ordering: .relaxed)))
+                    m["drawablesMissed"] = .number(Double(render.compositor.missedDrawables.load(ordering: .relaxed)))  // display ticks that ran without a drawable (B275)
                     m["gpuErrors"] = .number(Double(render.compositor.gpuErrors.load(ordering: .relaxed)))  // the compositor's tick buffers that ended in error, booked a few ticks late (B99)
+                    // ticks skipped since start (B276): another thread was inside the tick (a driver that did not stop within 1 s), or
+                    // the target was a whole interval or more behind the last tick's (such a driver's late tick)
+                    m["overlappingTicks"] = .number(Double(render.compositor.overlappingTicks.load(ordering: .relaxed)))
+                    m["staleTargets"] = .number(Double(render.compositor.staleTargets.load(ordering: .relaxed)))
                 }
                 if let audio = self.render?.mixer?.statistics {
                     m["audio"] = ["callbacks": .number(Double(audio.callbacks)), "underruns": .number(Double(audio.underruns)), "corrections": .number(Double(audio.corrections)), "landings": .number(Double(audio.landings)), "maxDriftMs": .number(audio.maxDriftMillis)]
@@ -760,13 +808,42 @@ public final class Engine: @unchecked Sendable {
         let server = try HTTPSServer(port: options.port, identity: identity, webRoot: options.webRoot, loopbackOnly: !options.network, logger: logger) {
             routes.handle($0)
         }
-        // large uploads stream to _incoming/ before the route runs (role checked before the body is accepted)
-        server.upload = ({ routes.uploadTarget($0) }, { request, file in ingestAPI.handle(request, uploadedFile: file) })
+        // large uploads stream to _incoming/ before the route runs (role and show lock checked before the body is accepted)
+        server.upload = ({ routes.uploadTarget($0) }, { request, file in routes.uploaded(request, file: file) })
         server.upgradeRoute = { request in stateServer.upgrade(request) }
         if options.network { server.bonjour(name: SystemInfo.hostName) }
         logger.info("engine start", metadata: ["step": "https listener"])
         server.start()
         self.server = server
+        startWatchdog(compositor: render?.compositor, control: store.queue)
+        showMode.quietLog()  // a resumed show mode: warnings and errors only from here (B42)
+    }
+
+    /// B283: logs a frame loop or control queue that stopped moving; ends the engine only when settings.json sets
+    /// `watchdog.exitAfterSeconds` (5 s or more). Armed until `stop()` begins, which ends its thread.
+    private func startWatchdog(compositor: Compositor?, control: DispatchQueue) {
+        var exitAfter = MachineSettings.load(from: AppPaths.settingsFile).watchdog?.exitAfterSeconds  // RoleAuth logs the file's problems
+        if let seconds = exitAfter, !(seconds >= 5 && seconds.isFinite) {
+            logger.warning("settings.json: watchdog.exitAfterSeconds below 5 s ignored; the watchdog only logs", metadata: ["value": "\(seconds)"])
+            exitAfter = nil
+        }
+        var loops: [(name: String, beat: () -> UInt64?)] = [("control queue", Watchdog.beat(of: control))]
+        // While a driver runs it ticks at least once a second, also with no bound output (headless) and on a display that
+        // gives no drawable (B275), so a still tick count is a stuck loop. Not watched before the first tick (the drivers
+        // start after `start()` returns) nor while the coordinator stops and starts them; after that the new drawable
+        // loop's first tick comes within one period plus `nextDrawable()`'s 1 s, under the 2 s warning.
+        if let compositor {
+            loops.insert(
+                ("frame loop", {
+                    let ticks = compositor.ticks.load(ordering: .relaxed)
+                    return ticks == 0 || compositor.driversChanging.load(ordering: .relaxed) > 0 ? nil : UInt64(truncatingIfNeeded: ticks)
+                }), at: 0)
+        }
+        Watchdog(
+            loops: loops, exitAfter: exitAfter, armed: { [weak self] in self?.commandsStopped.load(ordering: .relaxed) == false }, logger: logger,
+            logFile: AppPaths.logs.appending(path: "fanousd.log")
+        ).start()
+        logger.info("watchdog", metadata: ["exitAfter": "\(exitAfter.map { "\($0) s" } ?? "off")"])
     }
 
     /// An output's pixels: its region, else its display's size, else 1920×1080 (the UI's `outputSize`).
@@ -861,13 +938,14 @@ public final class Engine: @unchecked Sendable {
     private func startSync(compositor: Compositor) {
         let settings = MachineSettings.load(from: AppPaths.settingsFile).sync ?? SyncSettings()  // RoleAuth logs its problems
         let machine = UUID(uuidString: Self.installUUID()) ?? UUID()
-        let receiver = SyncReceiver(machine: machine, logger: logger)
+        // the sender first: its port is bound in init, so the receiver knows its own echo from the first packet (B179)
+        let sender = SyncSender(machine: machine, settings: settings, network: options.network, logger: logger)
+        let receiver = SyncReceiver(machine: machine, ownPort: sender.sourcePort, logger: logger)
         do {
             try startReceiving(receiver, settings)
         } catch {
             logger.error("sync port in use; not receiving sync packets", metadata: ["port": "\(settings.port)", "error": "\(error)"])
         }
-        let sender = SyncSender(machine: machine, settings: settings, network: options.network, logger: logger)
         sender.start()
         compositor.sync = (receiver, sender)
         syncReceiver = receiver
@@ -940,7 +1018,8 @@ public final class Engine: @unchecked Sendable {
     private func syncCounters() -> (json: [String: JSONValue], text: String)? {
         guard let receiver = syncReceiver, let sender = syncSender else { return nil }
         let (i, o, d, e) = (receiver.packetsIn.load(ordering: .relaxed), sender.packetsOut.load(ordering: .relaxed), sender.packetsDropped.load(ordering: .relaxed), receiver.decodeErrors.load(ordering: .relaxed))
-        return (["packetsIn": .number(Double(i)), "packetsOut": .number(Double(o)), "packetsDropped": .number(Double(d)), "decodeErrors": .number(Double(e))], "sync: packets in \(i)  out \(o)  dropped \(d)  decode errors \(e)")
+        let same = receiver.sameIdPackets.load(ordering: .relaxed)
+        return (["packetsIn": .number(Double(i)), "packetsOut": .number(Double(o)), "packetsDropped": .number(Double(d)), "decodeErrors": .number(Double(e)), "sameIdPackets": .number(Double(same))], "sync: packets in \(i)  out \(o)  dropped \(d)  decode errors \(e)  same id \(same)")
     }
 
     /// B198: the DMX and MIDI queues hand a command over and go on; it runs on `commandQueue` after the ones before it,
@@ -987,25 +1066,27 @@ public final class Engine: @unchecked Sendable {
         case .timecodeEnable(let on): name = "timecode.enable"; result = store.execute(name, args: ["on": .bool(on)], role: .operator)
         case .projectLoad(let key):
             // B35: a named version (or a version id); off the DMX and feed queues, the lookup reads the versions directory
-            let logger = logger
             versionsQueue.async { [weak self] in
                 guard let self else { return }
+                // B324: a refusal goes through the throttle and the OSC panel like any other command's
                 guard let id = self.versions?.resolve(key) else {
-                    logger.warning("OSC project load: no such version", metadata: ["version": "\(key)"])
+                    self.report(command, name: "project.load", .failure(CommandError("notFound", "no project version \(key)")))
                     return
                 }
                 // a console repeating the message (or a bundle sent twice) loads once
                 let now = ProcessInfo.processInfo.systemUptime
                 if let last = self.lastOSCLoad, last.id == id, now - last.at < Self.oscLoadRepeatWindow { return }
                 self.lastOSCLoad = (id, now)
-                if case .failure(let error) = store.execute("project.revert", args: ["id": .string(id)], role: .programmer) {
-                    logger.warning("OSC project load refused", metadata: ["version": "\(key)", "code": "\(error.code)", "reason": "\(error.message)"])
-                }
+                self.report(command, name: "project.load", store.execute("project.revert", args: ["id": .string(id)], role: .programmer))
             }
             return
         default: return
         }
-        // B193: nothing else says why a listed command did nothing; the throttle keeps a 40 Hz repeat to a line per window
+        report(command, name: name, result)
+    }
+
+    /// B193: nothing else says why a listed command did nothing; the throttle keeps a 40 Hz repeat to a line per window.
+    private func report(_ command: OSCCommand, name: String, _ result: Result<CommandResult, CommandError>) {
         guard case .failure(let error) = result else {
             refusals.withLock { $0.accepted(name) }  // B210: accepted now, so a next refusal of it is a new one
             return
@@ -1037,16 +1118,23 @@ public final class Engine: @unchecked Sendable {
         return ["command": .string(r.command), "code": .string(r.code), "reason": .string(r.reason), "at": .number(r.at)]
     }
 
+    /// A cue action the runner queued re-sends the cue state to OSC subscribers, also when it lands on the same cue.
+    private static func fired(_ queued: Bool, _ feedback: OSCFeedbackServer?) -> Bool {
+        if queued { feedback?.invalidate(prefix: "/fanous/cue") }
+        return queued
+    }
+
     /// A show-control command as its OSC message, for the log (MIDI cue actions map to the same commands).
     static func oscSpelling(_ command: OSCCommand) -> String {
         let p = OSCAddressMap.prefix
         switch command {
         case .cueGo: return "\(p)/cue/go"
         case .cueBack: return "\(p)/cue/back"
-        case .cueGoto(let n): return "\(p)/cue/goto \(n)"
+        case .cueGoto(let n): return "\(p)/cue/goto \(CueList.text(n))"
         case .showLock(let on): return "\(p)/show/lock \(on ? 1 : 0)"
         case .showMode(let on): return "\(p)/show/mode \(on ? 1 : 0)"
         case .timecodeEnable(let on): return "\(p)/timecode/enable \(on ? 1 : 0)"
+        case .projectLoad(let key): return "\(p)/project/load \(key)"
         default: return "\(command)"
         }
     }
@@ -1166,7 +1254,7 @@ public final class Engine: @unchecked Sendable {
 
     func timecodeLive() -> JSONValue {  // internal for the B273 test
         let s = timecodeClock.current()
-        let (ltc, mtc) = timecodeInputs.withLock { $0 }
+        let (ltc, mtc) = timecodeInputs.withLock { ($0.ltc, $0.mtc) }
         let mtcStatus = mtc?.status.withLock { $0 }
         return [
             "state": .string(s.state.rawValue), "source": .string(s.source), "value": .string(s.state == .off ? "--:--:--:--" : s.timecode.description),
@@ -1266,7 +1354,7 @@ public final class Engine: @unchecked Sendable {
         ]
     }
 
-    private func systemLive(addresses: [String], interfaces: [NetworkInterface]) -> JSONValue {
+    func systemLive(addresses: [String], interfaces: [NetworkInterface]) -> JSONValue {  // internal: a test reads it (B183)
         let power = Readiness.powerState()
         let memory = Readiness.memoryHeadroom()
         let thermal = ProcessInfo.processInfo.thermalState
@@ -1277,7 +1365,19 @@ public final class Engine: @unchecked Sendable {
             "addresses": .array(addresses.map { .string($0) }),
             "interfaces": .array(interfaces.map { ["name": .string($0.name), "address": .string($0.address), "broadcast": .bool($0.broadcast), "multicast": .bool($0.multicast)] }), "port": .number(Double(options.port)),
             "tlsFingerprint": .string(tlsFingerprint), "bonjour": .string((server?.advertisedServices ?? []).map { "\($0.name ?? "").\($0.type)" }.joined(separator: ", ")),
+            "listeners": Self.listenersLive(https: server, artnet: artnet, sacn: sacn, osc: osc, citp: citp),
         ]
+    }
+
+    /// `live.system.listeners` (B183): every listener this engine started, in this order (HTTPS alone with
+    /// `--no-network`), each with why it does not listen: null while it does, else the text readiness shows after "not
+    /// listening: " ("Address already in use, trying again"; OSC "UDP: …; TCP: …").
+    static func listenersLive(https: HTTPSServer?, artnet: ArtNetReceiver?, sacn: SACNReceiver?, osc: OSCReceiver?, citp: CITPServer?) -> JSONValue {
+        let started: [(name: String, failure: String?)?] = [
+            https.map { server in ("HTTPS", server.failure) }, artnet.map { receiver in ("Art-Net", receiver.failure) },
+            sacn.map { receiver in ("sACN", receiver.failure) }, osc.map { receiver in ("OSC", receiver.failure) }, citp.map { server in ("CITP", server.failure) },
+        ]
+        return .array(started.compactMap { $0 }.map { listener in ["name": .string(listener.name), "error": listener.failure.map { .string($0) } ?? .null] })
     }
     private var tlsFingerprint = ""
 
@@ -1321,6 +1421,7 @@ public final class Engine: @unchecked Sendable {
         timecodeClock.freewheelSeconds = max(0.1, settings.freewheel)
         render?.compositor.timecodeOffsets = TimecodeOffsets(project: settings.offset, layers: settings.layerOffsetsByNumber)
         guard restart else { return }
+        let ltcFailed = ltc?.lastError != nil  // its "running" ends that warning or error (B42)
         // ponytail: the old input may be released by AVFAudio's own configuration-change handler (it holds `self` while
         // it hands the change over, B280), which the AVAudioEngine header warns against; the window is the few
         // microseconds between that hand-over and the handler's return. Release it late if a hang is ever seen there.
@@ -1333,16 +1434,32 @@ public final class Engine: @unchecked Sendable {
         case .off: break
         case .ltc:
             let input = LTCInput(clock: timecodeClock, channel: settings.channel, logger: logger) { [weak self] input in self?.reopenLTC(input) }
-            ltc = input
-            Task { _ = await input.start(device: settings.device) }
+            guard adopt(ltc: input) else { return }
+            Task { _ = await input.start(device: settings.device, afterError: ltcFailed) }
         case .mtc:
             let input = MTCInput(clock: timecodeClock, logger: logger)
-            mtc = input
+            guard adopt(mtc: input) else { return }
             input.start(source: settings.device)
         }
     }
 
-    private func readinessContext() -> ReadinessContext {
+    /// B360: the new input becomes the running one, unless `stop()` has taken the inputs; then it is never started. One
+    /// that `stop()` takes between this and its start does not start either (a stopped input does not open).
+    private func adopt(ltc: LTCInput? = nil, mtc: MTCInput? = nil) -> Bool {
+        timecodeInputs.withLock { inputs in
+            guard !inputs.stopped else { return false }
+            if let ltc { inputs.ltc = ltc }
+            if let mtc { inputs.mtc = mtc }
+            return true
+        }
+    }
+
+    /// B188: the readiness `home` failure text: the last project save's, else the last show-mode state write's.
+    private func saveFailure() -> String? {
+        projectSaveFailure.withLock { $0 }.map { "project not saved: \($0)" } ?? showMode.stateWriteFailure.map { "show mode state not saved: \($0)" }
+    }
+
+    func readinessContext() -> ReadinessContext {  // internal: a test reads it (B188)
         var context = ReadinessContext()
         context.hardwareSupported = SystemInfo.hasProResEngine
         if let dmx {
@@ -1362,11 +1479,15 @@ public final class Engine: @unchecked Sendable {
         context.oscError = osc?.failure
         context.sacnError = sacn?.failure
         context.projectProblem = projectProblem.withLock { $0 }
+        context.saveFailure = saveFailure()
+        // a started engine that saves nothing (B281) still checks the folder it would save to; one never started, none
+        context.saveFolder = (projectFile ?? (restartPendingFile == nil ? nil : AppPaths.projectFile))?.deletingLastPathComponent().path ?? ""
         let statuses = outputStatus.withLock { $0 }
         context.outputsLost = statuses.filter { $0.state == .lost }.map(\.id)
         context.outputsUnassigned = statuses.filter { $0.state == .unassigned }.map(\.id)
         context.outputsBound = statuses.filter { $0.state == .bound }.count
         context.modeIssues = modeChecks.withLock { $0 }.sorted { $0.key < $1.key }.compactMap { id, check in check.issue.map { "Output \(id): \($0)" } }
+        context.outputsMirrored = mirroredOutputs.withLock { $0 }
         context.layerErrors = projectLayers.compactMap { layer in layer.mediaStatus.withLock { $0.error.map { "Layer \(layer.index + 1): \($0)" } } }
         context.libraryRoot = library?.snapshot.root ?? ""
         context.maskImagesMissing = Self.imageMasks(in: canvasUse.withLock { $0.outputs }).compactMap { place, image in
@@ -1428,7 +1549,10 @@ public final class Engine: @unchecked Sendable {
         }
         if waiting { return }
         readinessQueue.async { [self] in
-            guard let context = readinessWaiting.withLock({ waiting in defer { waiting = nil }; return waiting }) else { return }
+            guard var context = readinessWaiting.withLock({ waiting in defer { waiting = nil }; return waiting }) else { return }
+            // B188: a failed show-mode state write is tried again here, off the control queue and the main actor
+            showMode.retryFailedWrite()
+            context.saveFailure = saveFailure()
             _ = checkReadiness(context)
             publishReadiness()
         }
@@ -1450,7 +1574,8 @@ public final class Engine: @unchecked Sendable {
         if inShow, showMode.isOn, let change {
             let none = { (ids: [String]) in Logger.MetadataValue.string(ids.isEmpty ? "none" : ids.joined(separator: ", ")) }
             let metadata: Logger.Metadata = ["failing": none(change.failing), "acknowledged": none(change.acknowledged), "passing": none(change.passing), "blocking": none(change.blocking)]
-            if change.blockingGained { logger.warning("readiness changed in show mode", metadata: metadata) } else { logger.info("readiness changed in show mode", metadata: metadata) }
+            // a warning, as the line below: only show mode logs them, and it writes nothing under warning (B42)
+            logger.warning("readiness changed in show mode", metadata: metadata)
         }
         return flagged
     }
@@ -1478,7 +1603,7 @@ public final class Engine: @unchecked Sendable {
         if seenChanged, store != nil { runReadiness() }  // the item turns green (or red again) without Run checks
         if showMode.isOn {
             let metadata: Logger.Metadata = ["item": "\(id)", "blocking": "\(blocking.isEmpty ? "none" : blocking.joined(separator: ", "))"]
-            if on { logger.info("readiness acknowledged in show mode", metadata: metadata) } else { logger.warning("readiness acknowledgement taken back in show mode", metadata: metadata) }
+            logger.warning(on ? "readiness acknowledged in show mode" : "readiness acknowledgement taken back in show mode", metadata: metadata)
         }
         publishReadiness()
     }
@@ -1507,12 +1632,15 @@ public final class Engine: @unchecked Sendable {
             // already on: a console that repeats /fanous/show/mode 1 must not run the entry checks again, which drop an
             // acknowledgement on a pass as if show mode were off
             if showMode.isOn { return nil }
+            showMode.retryFailedWrite()  // B188: as a readiness run does, before the context reads the failure
             if librarySwitches.load(ordering: .relaxed) > 0 { return ["libraryRootChanging"] }  // B51: a moment, not a readiness item
             let switches = librarySwitchesStarted.load(ordering: .relaxed)
             // decided on this run's items as the acknowledgements are when it lands (a run on the readiness queue may
             // have stored meanwhile); show mode is still off here (only an entry enters, and this is the only one), so an
             // item that passes now drops its acknowledgement: it needs none to enter
-            let blocking = checkReadiness(readinessContext(), entering: true).filter(\.blocks).map(\.id)
+            var context = readinessContext()
+            context.takesLateVolumeAnswer = false  // B231: the gate passes on the library volume's answer now, not an earlier one
+            let blocking = checkReadiness(context, entering: true).filter(\.blocks).map(\.id)
             // on the control queue, where a library root change starts (B51) and a leave counts; a switch that started
             // during the checks refuses even when it has ended: they ran against the old root
             let decide = { [self] () -> [String]? in
@@ -1526,6 +1654,12 @@ public final class Engine: @unchecked Sendable {
             }
             return store.map { $0.queue.sync(execute: decide) } ?? decide()  // no store: a test's engine that never started
         }
+    }
+
+    /// Show mode's preview side (DESIGN.md §14, B42): live thumbnails at 1 fps, preview encoders capped.
+    static func showModePreview(_ preview: PreviewHub, _ on: Bool) {
+        preview.thumbnails?.showMode.store(on, ordering: .relaxed)
+        preview.capEncoders(on)
     }
 
     /// Show mode on: the bound outputs' desired modes (first output per display wins); off: the previous modes back.
@@ -1567,6 +1701,14 @@ public final class Engine: @unchecked Sendable {
                 output, resolved: resolved, current: display.mode, available: display.modes, showMode: show, fps: fps, failure: failures[display.uuid])
         }
         modeChecks.withLock { $0 = checks }
+        mirroredOutputs.withLock { $0 = Self.mirrored(outputs, displays: displays) }
+    }
+
+    /// "Output 2: LG HDR 4K" for every output bound to a display in a mirror set (B42), by output id.
+    static func mirrored(_ outputs: [OutputConfig], displays: [DisplayInfo]) -> [String] {
+        outputs.sorted { $0.id < $1.id }.compactMap { output in
+            displays.first { $0.uuid == output.display?.uuid && $0.mirrored }.map { "Output \(output.id): \($0.name)" }
+        }
     }
 
     /// Switcher queue: an apply or restore finished. Fresh modes from CG (the reconfiguration rebind comes later),
@@ -1592,17 +1734,22 @@ public final class Engine: @unchecked Sendable {
         ]
     }
 
-    private func startReadinessTimer() {
-        stopReadinessTimer()
-        readinessTimer = DispatchSource.repeating(every: 30, on: feedQueue) { [weak self] in
+    func startReadinessTimer() {  // internal for the B357 test
+        let timer = DispatchSource.repeating(every: 30, on: feedQueue) { [weak self] in
             self?.runReadiness()
             self?.showMode.touch()  // a long show still resumes after a crash or power loss (ShowModeState.maxAge)
         }
+        readinessTimer.withLock { running in
+            running?.cancel()
+            running = timer
+        }
     }
 
-    private func stopReadinessTimer() {
-        readinessTimer?.cancel()
-        readinessTimer = nil
+    func stopReadinessTimer() {
+        readinessTimer.withLock { running in
+            running?.cancel()
+            running = nil
+        }
     }
 
     /// After a canvas switch (B31): previews at the new aspect and rate, caps for new clients, display-mode checks.
@@ -1712,7 +1859,8 @@ public final class Engine: @unchecked Sendable {
         return true
     }
 
-    /// Control queue: re-applies the patch when it changed and schedules the autosave (2 s after the last change).
+    /// Control queue: re-applies the patch when it changed and schedules the autosave (2 s after the last change, at most
+    /// `autosaveLimit` after the first unsaved one).
     /// Internal: a test starts a library root switch with it (B200).
     func projectChanged(_ document: JSONValue) {
         oscFacts(from: document)
@@ -1810,28 +1958,74 @@ public final class Engine: @unchecked Sendable {
         autosave?.cancel()
         guard let projectFile else { return }  // never started: no file to write (B240)
         let showLock = document["showLock"]?.bool ?? false
-        unsavedProject.withLock { $0 = (document, showLock, projectFile) }
+        let now = uptime()
+        let since = unsavedProject.withLock { unsaved in
+            let since = unsaved?.since ?? now
+            unsaved = (document, showLock, projectFile, since)
+            return since
+        }
         let work = DispatchWorkItem { [weak self] in self?.saveUnsavedProject() }
         autosave = work
+        // 2 s after the last change, but no later than `autosaveLimit` after the first unsaved one, so a stream of changes
+        // (a held fader, a mapping drag) is saved too (B322)
+        let delay = min(2, since + autosaveLimit - now)
         // a crash must not unlock a locked show: a lock change is written now, on the same serial queue as the
         // debounced saves, so an older document cannot land after it
-        if showLock != savedShowLock.withLock({ $0 }) {
+        if showLock != savedShowLock.withLock({ $0 }) || delay <= 0 {
             feedQueue.async(execute: work)
         } else {
-            feedQueue.asyncAfter(deadline: .now() + 2, execute: work)
+            feedQueue.asyncAfter(deadline: .now() + delay, execute: work)
         }
     }
 
     /// Feed queue: writes the project document no save has written yet, if there is one (B243).
     private func saveUnsavedProject() {
-        guard let (document, showLock, file) = unsavedProject.withLock({ unsaved in
+        guard let (document, showLock, file, _) = unsavedProject.withLock({ unsaved in
             defer { unsaved = nil }
             return unsaved
         }) else { return }
         do {
-            try ProjectDocument.save(document, to: file)
+            try saveProject(document, to: file)
             savedShowLock.withLock { $0 = showLock }
-        } catch { logger.error("autosave failed", metadata: ["error": "\(error)"]) }
+            if saveFailureLogged != nil {
+                saveFailureLogged = nil
+                logger.warning("autosave works again")  // ends "autosave failed": show mode writes warnings only (B42)
+            }
+        } catch {
+            let now = uptime()
+            if let logged = saveFailureLogged, now - logged.at < 60 {
+                saveFailureLogged = (logged.at, logged.since + 1)
+            } else {
+                // the first failure, then once a minute with the failed saves since the line before
+                logger.error("autosave failed", metadata: ["error": "\(error)", "failedSince": "\(saveFailureLogged.map { $0.since + 1 } ?? 1)"])
+                saveFailureLogged = (now, 0)
+            }
+            // B322: kept for a retry unless a newer change came in meanwhile (its own save writes that one); its limit
+            // counts from now, so a full disk is tried every `autosaveLimit`, not at every change
+            let kept = unsavedProject.withLock { unsaved in
+                guard unsaved == nil else { return false }
+                unsaved = (document, showLock, file, now)
+                return true
+            }
+            if kept, !saveRetryQueued {
+                saveRetryQueued = true
+                feedQueue.asyncAfter(deadline: .now() + autosaveLimit) { [weak self] in
+                    self?.saveRetryQueued = false
+                    self?.saveUnsavedProject()
+                }
+            }
+        }
+    }
+
+    /// The project save, its failure kept for readiness item `home` until a save works (B188).
+    private func saveProject(_ document: JSONValue, to file: URL) throws {
+        do {
+            try ProjectDocument.save(document, to: file)
+            projectSaveFailure.withLock { $0 = nil }
+        } catch {
+            projectSaveFailure.withLock { $0 = error.clientText }
+            throw error
+        }
     }
 
     /// B243: writes the change the 2 s autosave has not written yet now, after any save in flight; the debounced save
@@ -1980,14 +2174,55 @@ public final class Engine: @unchecked Sendable {
         ]
     }
 
-    private func publishLive() {
+    /// B334, on the feed queue once a second while show mode is on and once at its enter, never on the DMX queue or a
+    /// render thread: the UI, OSC and MIDI values and each layer's playback position for the show-state file, written only
+    /// when they changed. A crash loses at most the last second.
+    private func sampleRestoreState() {
+        dispatchPrecondition(condition: .onQueue(feedQueue))
+        guard let dmx, showMode.isOn else { return }
+        showMode.setRestore(values: ShowModeState.encode(values: dmx.internalValues()), positions: Self.positions(of: projectLayers))
+    }
+
+    /// B334: a position saved before the restart still waits for its layer's first hand-off; or the movie on air, by the
+    /// number and length the loader handed over and the frame the compositor showed last. ponytail: in the few ticks
+    /// before a new file's swap that pairs it with the old file's frame; a crash in the second after resumes the new file
+    /// there. A key on `shownFrame` if that ever matters.
+    static func positions(of layers: some Sequence<RenderLayer>) -> [String: [String: Int]] {
+        var positions: [String: [String: Int]] = [:]
+        for layer in layers {
+            let status = layer.mediaStatus.withLock { $0 }
+            let resume = LayerResume(packed: layer.resume.load(ordering: .acquiring))
+                ?? (status.kind == "movie" ? LayerResume(key: MediaKey(folder: status.folder, file: status.file), frames: status.frames, frame: layer.currentFrame) : nil)
+            positions["\(layer.index + 1)"] = resume?.entry
+        }
+        return positions
+    }
+
+    /// B334: how long a saved position waits for its layer's first hand-off, in `publishLive` ticks (10 Hz): Art-Net's
+    /// 4 s resend and the file's open with margin. After it a file cued later starts at its in point, and the position
+    /// leaves the file at the next sample.
+    static let resumeWaitTicks = 150
+
+    /// Drops every position still waiting (`resumeWaitTicks` after the start).
+    static func dropPendingResumes(_ layers: some Sequence<RenderLayer>) {
+        for layer in layers { layer.resume.store(0, ordering: .releasing) }
+    }
+
+    /// `force`: also while no client is connected (`StateStore.refreshLive`, B377).
+    private func publishLive(force: Bool = false) {
         guard let dmx, let store, let auth, let ingest, let library else { return }
         // before the client check: a headless show driven by a console records its Syphon numbers too (B69)
         for catalog in liveCatalogs {
             Self.recordLiveNumbers(catalog, into: store, applied: liveInProject.withLock { $0[catalog.kind] } ?? [:])
         }
-        // nobody to tell; a client that connects gets the full live document in its welcome and a fresh one within 100 ms
-        guard store.clientCount > 0 else { return }
+        // the timer's ticks only: a welcome's forced publish (B377) is not one
+        if !force {
+            liveTicks += 1
+            if liveTicks == Self.resumeWaitTicks { Self.dropPendingResumes(render?.layers ?? []) }
+            if liveTicks % 10 == 0 { sampleRestoreState() }
+        }
+        // nobody to tell; a client that connects first refreshes it for its welcome (`StateStore.refreshLive`)
+        guard force || store.clientCount > 0 else { return }
         let facts = currentHostFacts()
         let summary = metrics.summary(seconds: 1, now: CACurrentMediaTime())
         let snapshot = library.snapshot
@@ -2016,7 +2251,7 @@ public final class Engine: @unchecked Sendable {
                 "uptimeSeconds": .number(Date().timeIntervalSince(startedAt).rounded()), "rendering": .bool(render != nil),
             ],
             "metrics": Self.liveMetrics(summary),
-            "dmx": (try? JSONValue(encoding: dmx.snapshot())) ?? [:],
+            "dmx": dmx.snapshot().json,
             "ingest": (try? JSONValue(encoding: ingest.jobs)) ?? [],
             "library": [
                 "root": .string(snapshot.root), "rootExists": .bool(snapshot.rootExists), "folders": .number(Double(snapshot.folders.count)),
@@ -2212,6 +2447,12 @@ public final class Engine: @unchecked Sendable {
         cues?.stop()
         feedQueue.sync {}
         let keepShow = showMode.stop(keepingState: restartPendingFile.map { ShowModeState.takeRestartMarker(at: $0) } ?? false)
+        // B360: under the lock `adopt` takes, so an `applyTimecodeSettings` running on Control meanwhile (not waited for)
+        // either hands its input over here or starts none
+        let (ltc, mtc) = timecodeInputs.withLock { inputs in
+            inputs.stopped = true
+            return (inputs.ltc, inputs.mtc)
+        }
         ltc?.stop()
         mtc?.stop()
         midi?.stop()
@@ -2242,12 +2483,11 @@ public final class Engine: @unchecked Sendable {
         osc?.stop()
         oscFeedback?.stop()
         dmx?.stop()
-        // B243: the last flush, once the live feed, the library queue, the listener and queued OSC/MIDI commands change the
-        // project no more; the control-queue turn lets a change being committed finish first, so its document is the one
-        // written. Not covered (B244): a command on a WebSocket or REST connection still open (`server.stop()` cancels the
-        // listener only), a command already running (B198), an OSC project load on the versions queue and the MIDI map id
-        // correction, when they commit after this turn
-        store?.queue.sync {}
+        // B243: the last flush. B244: the store is closed first, so nothing commits after it: a command on a WebSocket or
+        // REST connection still open (`server.stop()` cancels the listener only), an OSC/MIDI command already running
+        // (B198), an OSC project load on the versions queue and the MIDI map id correction are refused from here. A change
+        // being committed finishes first, so its document is the one written.
+        store?.close()
         flushProjectSave()
         logger.info("fanousd stopped")
     }

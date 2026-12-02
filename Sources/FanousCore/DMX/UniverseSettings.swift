@@ -15,6 +15,10 @@ public struct UniverseSettings: Equatable, Sendable {
     /// sACN sources at the same, highest priority: the latest packet wins (`highest`), or they merge per slot with the
     /// highest value winning (`htp`).
     public enum PriorityMode: String, Sendable, CaseIterable { case highest, htp }
+    /// Two Art-Net senders on the universe (B502): the first in control and the other standby (`standby`, B306, the
+    /// safe one for this fixture), or merged per slot: the higher value (`htp`, Art-Net's default merge) or the value of
+    /// the sender that changed the slot last (`ltp`).
+    public enum ArtnetMerge: String, Sendable, CaseIterable { case standby, htp, ltp }
 
     public static let anyInterface = "any"
     public static let defaultLossTimeout: TimeInterval = 2.5
@@ -29,6 +33,7 @@ public struct UniverseSettings: Equatable, Sendable {
     public var holdOnLoss: Loss
     public var lossTimeout: TimeInterval
     public var priorityMode: PriorityMode
+    public var artnetMerge: ArtnetMerge
     /// The universe of the other transport (used when `protocols` is not the id's own).
     public var pair: UniverseID
 
@@ -39,6 +44,7 @@ public struct UniverseSettings: Equatable, Sendable {
         holdOnLoss = .hold
         lossTimeout = Self.defaultLossTimeout
         priorityMode = .highest
+        artnetMerge = .standby
         pair = Self.defaultPair(of: id)
     }
 
@@ -95,13 +101,19 @@ public struct NetworkInterface: Equatable, Sendable {
     public var broadcast: Bool
     /// IFF_LOOPBACK.
     public var loopback: Bool
-    public init(name: String, address: String, netmask: String, multicast: Bool = false, broadcast: Bool = false, loopback: Bool = false) {
+    /// The interface's 6-byte hardware address (its AF_LINK entry), for the ArtPollReply (B166); nil without one.
+    public var mac: [UInt8]?
+    public init(
+        name: String, address: String, netmask: String, multicast: Bool = false, broadcast: Bool = false, loopback: Bool = false,
+        mac: [UInt8]? = nil
+    ) {
         self.name = name
         self.address = address
         self.netmask = netmask
         self.multicast = multicast
         self.broadcast = broadcast
         self.loopback = loopback
+        self.mac = mac
     }
 }
 

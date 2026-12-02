@@ -13,9 +13,11 @@ can play. Every control of the Media screen is in
 [Built-in content](reference/built-in-content.md). Terms are in
 the [glossary](reference/glossary.md).
 
-Creating folders, importing and transcoding need the programmer role; the
-show lock does not stop them. Putting a file on a layer from the UI and
-changing the library root are refused while the show is locked.
+Creating folders, importing and transcoding need the programmer role and
+are refused while the show is locked, as are putting a file on a layer from
+the UI and changing the library root. The lock refuses new jobs; jobs
+already queued or running go on. Cancel and Remove in the ingest queue and
+Rescan keep working under the lock. Show mode, not the lock, pauses ingest.
 
 ## The library and its numbers
 
@@ -97,7 +99,7 @@ stored whole, so the player can jump, scrub, reverse and chase timecode):
 | Plays as it is | Notes |
 |---|---|
 | **ProRes** 422 Proxy, LT, 422, 422 HQ, 4444, 4444 XQ, in a `.mov` | Decoded by the chip's ProRes engine, which is why the base M1 is not supported. A few very small frame sizes (64 × 48, 256 × 64) fall back to the software decoder, which the log notes. 4444 carries alpha |
-| **HAP**, HAP Alpha, HAP Q, HAP Q Alpha, HAP Alpha-only, HAP R, in a `.mov` | Unpacked on the CPU, read by the GPU as texture blocks; files several times the size of ProRes |
+| **HAP**, HAP Alpha, HAP Q, HAP Q Alpha, HAP Alpha-only, HAP R, in a `.mov` | Unpacked on the CPU, read by the GPU as texture blocks; files several times the size of ProRes. HAP HDR (`HapH`) does not play: it shows as needing a transcode, which macOS cannot do for HAP, so convert it to ProRes 4444 on another machine |
 | **Stills**: PNG, JPEG, TIFF, HEIF, GIF (first frame), BMP, WebP, EXR | Loaded once; 16-bit images become 8-bit |
 
 Everything else macOS can open shows a yellow **needs transcode** badge and
@@ -152,11 +154,11 @@ as it is. One file uploads at a time; the list under the toolbar shows each
 as waiting, uploading, queued or failed. A HAP file cannot be imported (macOS
 cannot decode it). A container macOS cannot open at all (a `.webm`, `.mkv`,
 …) uploads, but its job in the ingest queue fails with the same reason the
-library gives, "AVFoundation cannot open .webm files". Nothing is lost and
-nothing is placed in the folder: the uploaded copy stays in `_incoming/` in
-the library root, which the Media screen does not list (as `name-2.ext`
-when that name was taken). **Remove** the job, then delete that copy in
-Finder; convert the file on another machine and import the result.
+library gives, "AVFoundation cannot open .webm files". Nothing is placed in
+the folder: the uploaded copy waits in `_incoming/` in the library root,
+which the Media screen does not list, until you **Remove** the job, which
+moves it to the Trash (the file on your own computer is not touched). Convert
+the file on another machine and import the result.
 
 <img src="images/media-playbar-transcode.png" width="1130" alt="The selected-file bar for a file that needs a transcode: 1 · 001_phone.mp4 and the caption Transcode this file first to play it">
 
@@ -200,8 +202,8 @@ same job a second time (a crash, or a power cut; also while it waits in show mod
 twice during this job". Failing moves or deletes no file: the source is where the job left it, and so is any output it
 already wrote. When the engine stopped after the result was in the folder but before the original was put away, the
 restart moves or deletes nothing: the job is done and reads "the original was left in place: the engine stopped before
-it was put away" until you remove it (an upload's copy then stays in `_incoming/`, as after a failed job; move or delete
-it yourself). If the result was removed in between, the job fails with "the engine stopped before this job was done,
+it was put away" until you remove it (an upload's copy stays in `_incoming/` until then; **Remove** moves it to the Trash, as
+for a failed upload). If the result was removed in between, the job fails with "the engine stopped before this job was done,
 and its output is missing". Jobs can be
 queued in show mode, but they wait until it ends. The status bar shows the
 running job's progress; do it before the show.
@@ -248,7 +250,9 @@ for a movie in a codec Fanous cannot decode, such as H.264) and caches both unde
 then, and a layer pointing at the file shows "no file" until the probe is
 done. The same thumbnails go to a console over CITP and stand in on the
 Layers screen for a layer that shows nothing. A file that changes, moves or
-is renamed is probed again, and a layer whose open of it failed opens it again once it is read. A file that is still being
+is renamed is probed again, and a layer whose open of it failed opens it again once it is read. A file listed as
+unreadable is read again only when it changes or at **Rescan** on the Media screen (after fixing its permissions, or
+when its network volume was slow; in show mode the re-read waits until show mode is left); one the engine stopped on twice (below) only when it changes. A file that is still being
 written (a copy in Finder, an export) is read once neither its size nor its date has
 changed for 2 seconds; until then its tile reads "probing…". A file the engine stopped on while reading it, while a layer opened it or
 while it was decoded as an image mask (a crash, or a power cut) is read once

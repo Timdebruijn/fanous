@@ -20,6 +20,8 @@ public struct DisplayInfo: Sendable, Equatable {
     public var isMain: Bool
     public var isBuiltin: Bool
     public var modes: [DisplayModeConfig]
+    /// In a mirror set (`CGDisplayIsInMirrorSet`): it shows another display's picture, or another shows its (B42).
+    public var mirrored = false
 
     public var mode: DisplayModeConfig { DisplayModeConfig(width: pixelWidth, height: pixelHeight, hz: hz) }
 }
@@ -62,7 +64,8 @@ public final class DisplayManager {
                 id: id, uuid: CFUUIDCreateString(nil, uuid) as String, name: screen?.localizedName ?? "Display \(id)",
                 pixelWidth: mode?.pixelWidth ?? Int(CGDisplayPixelsWide(id)), pixelHeight: mode?.pixelHeight ?? Int(CGDisplayPixelsHigh(id)),
                 scale: Double(screen?.backingScaleFactor ?? 1), hz: hz > 0 ? hz : 60, isMain: CGDisplayIsMain(id) != 0,
-                isBuiltin: CGDisplayIsBuiltin(id) != 0, modes: unique.sorted { ($0.width, $0.height, $0.hz) > ($1.width, $1.height, $1.hz) })
+                isBuiltin: CGDisplayIsBuiltin(id) != 0, modes: unique.sorted { ($0.width, $0.height, $0.hz) > ($1.width, $1.height, $1.hz) },
+                mirrored: CGDisplayIsInMirrorSet(id) != 0)
         }
     }
 
@@ -102,7 +105,7 @@ public final class DisplayManager {
             guard let self else { return }
             let displays = Self.current()
             lastScreens = Self.screenNumbers()
-            logger.info("displays changed", metadata: ["count": "\(displays.count)", "names": "\(displays.map(\.name))"])
+            logger.warning("displays changed", metadata: ["count": "\(displays.count)", "names": "\(displays.map(\.name))"])
             onChange?(displays)
         }
         pending = work

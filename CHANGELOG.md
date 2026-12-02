@@ -10,18 +10,87 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- Docs: ADR-0022 (Proposed) receives Art-Net on one BSD socket read on the DMX queue, so its dmxToPhoton starts at the kernel's receive time as sACN's does (B311) (PR #599)
+- Docs: ADR-0022 accepted: Art-Net on one BSD socket read on the DMX queue, as sACN and sync already are, so that the DMX-to-photon time of Art-Net starts at the kernel's receive time (B311); by the owner's decision of 2026-12-02 it is built after 1.0 (PR #599)
+- Docs: row B148 struck: counted again on a quiet Mac, a dissolve on layers with blur and edge allocates nothing beyond its draws (headless, quiet Mac) (PR #639)
+- Docs: row B252 notes that no test checks order across two new OSC flows since PR #635, and what the held-bundle test showed while it did (PR #637)
+- Tests: `scripts/test.sh` caps the parallel run at the core count (the `SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH` environment variable; `FANOUS_TEST_WIDTH` overrides): the 90 to 180 late `waitUntil` waits of a full local run are gone in seven capped runs, and the run was no slower (51 to 54 s at width 10 in five of six runs, 66 s in the sampled one; 45 to 135 s uncapped) (B556, PR #633)
+- Tests: the held-bundle limit test sends its probes and its burst of five bundles from one socket, so the burst keeps its order (two flows starting together reorder a burst, B252) (PR #635)
+- Engine: OSC feedback lost on a released or replaced path is sent again (B555): after a network change that made the OSC listener fail, a change that went into the target's dead flow just before its release, a value still queued on the engine's own connection when the target's flow replaced it, and every value after a bundle held for its timetag ran late from the released flow no longer leave a stale value at the console until it changes again; the fixed target (or a subscriber answered on its own flow) gets its values once more when its first datagram makes its flow the reply path; the guide says how a console started after the engine gets the current values (a `/get` at start) (PR #632)
+- Tests: the "waitUntil margin" line of a late wait also gives the wall time it ended at and how often it polled, to measure row B556 from the logs of the next full runs (PR #629)
+- Engine: with one client connected and 16 layers the engine uses about 1 % CPU instead of 14 to 22 % (release build): the DMX part of the 10 Hz live document is built directly instead of through JSONEncoder and back, 0.25 ms instead of 39 ms per tick at 16 layers console only and 0.75 ms instead of 111 ms at 32 layers with a UI value on every parameter (optimised build); the document is unchanged (B24) (PR #626)
+- Engine: a second engine that refuses to start because one already runs writes "fanousd is already running (pid n): one engine per user" to the unified log (subsystem `org.fanous`) as well as stderr, so a refused start under launchd, whose stderr goes nowhere, leaves a line in Console (B183) (PR #621)
+- System › Network: a Listeners line per listener the engine started (HTTPS, Art-Net, sACN, OSC, CITP), "listening" or in yellow "not listening: …" while one is down, from the new live key `system.listeners`; CITP reads "not listening" instead of "not running" while its listener is down (B183) (PR #622)
+- Tests: the device-switch, capture-renumber and timecode-swap tests wait for their whole outcome instead of reading it at the first sign: the mixer's error after `isRunning` is false, no "no signal" from a 2 s real clock, and an open MTC input judged by an error or a device (PR #627)
+- An external disk, a share or a cloud folder that does not answer holds at most 4 of the 8 threads that open files, so files elsewhere, the Mac's own disk included, go on opening while an operator steps through clips on it (B365); a layer that took back a stuck open of its file because no fresh open could start opens the file afresh once one can (PR #624)
+- Docs: backlog row B556: in the four full local suite runs read, many waits end after 5 to 9 s of their 10 s, which makes that default deadline marginal on the development Mac (PR #617)
+- Docs: review points of the last merge rounds: the guide says an AcCancelMerge lapses after 3 s without the console's own packet, that the live document is only rebuilt while a client is connected and that "audio output opened" names the device; the decision notes in the backlog start a sentence; one line of AGENTS.md is wrapped (PR #618)
+- Docs: row B391 records the bench PR #537 still owed, against the commit before it: no difference seen in three runs of each build; one run of each drew stale frames at one step (PR #619)
+- Engine: a sync path or CITP beacon that keeps failing and recovering logs its failure line at most once a minute, each
+  with its end line (B42 follow-up) (PR #620)
+- Selecting the clip a layer plays while a newer selection is not answering keeps it playing instead of opening it again from its start (or "is waiting" over it); an open the layer left while it was still running is taken back when its file is selected again, so rolling between that file and what the layer plays keeps one thread on it (a given-up one only while no fresh open can start); and "media open answered after a newer selection, dropped" is a warning only after that file's "not answering" (B514) (PR #623)
+- Readiness: a library volume that answers later than 3 seconds (a slow network mount) fails the free disk and library checks once instead of at every check: a later check shows the last answer, under a minute old, with ", answered N s ago in M s"; turning show mode on still needs an answer within 3 seconds, and a volume whose reads take more than about half a minute can still fail some checks (B231) (PR #595)
+- Readiness: a new item, Project folder writable (`home`; the live `show.readiness` list gains it), fails while the last project save or show-mode state write failed, when `~/Library/Application Support/Fanous` cannot be written, or when the volume of `~/Library/Application Support/Fanous` has less than 1 GB free (B188) (PR #600)
+- After a crash or Engine › Restart Engine in show mode the values the UI, OSC and MIDI set come back, and each layer plays its clip on from where it was, up to a second back (B334) (PR #608)
+- Tests: the stop test waits up to 60 s for the MIDI map id correction, which runs on a background queue, instead of 10 s; it failed at that wait in two full suite runs (PR #614)
+- Docs: backlog row B555 for the OSC feedback datagram that sometimes never arrives in full local suite runs; the mechanism is not measured yet (PR #615)
+- Docs: the owner's decisions of 2026-12-01 on the backlog's decision rows are recorded; rows that only wait for an outside trigger moved to a Watch table and four features to an After 1.0 table (PR #596)
+- Engine: a long drag is one undo step of one op per edited value instead of one op per step, copied whole at each: 10 000 steps take 0.14 s on the control queue instead of about 4 s, and their undo 19 µs instead of 12 ms (B323) (PR #590)
+- Tests: the listener recovery tests wait up to 60 s for the first OSC feedback datagram of a step instead of 5 or 10 s, and check that nothing else comes in a 0.3 s window that starts after it; the timecode swap test waits for the feed thread's second read (PR #609)
+- Engine: a cue GO while the last cue is current, a BACK at the first and a GOTO to a number no cue has are refused with `notFound` ("no next cue", "no previous cue", "no cue 7") instead of answering ok and doing nothing; a refused OSC project load is throttled and shown on the OSC panel like any other refusal (B324) (PR #584)
+- Engine: a WebSocket client that connects while no other is gets the current live document in its `welcome`, not the one of the last client's time (or an empty one after the start) (B377) (PR #594)
+- Engine: the frame-metrics ring is stored as atomic words, so the live document, `/metrics` and the ingest queue no longer race the render thread when they read it (ThreadSanitizer measured the race; no copy of the ring was ever made), and a reader no longer gets the record being written or one overwritten during its copy (B331) (PR #598)
+- The project is saved at least every 10 seconds while changes keep coming (a held fader, a mapping drag), and a save that fails (a full disk, an unwritable folder) is kept and tried again every 10 seconds, so the newest change is written once there is room; the log reads "autosave failed" once a minute while it lasts and "autosave works again" after (B322) (PR #588)
+- Rescan on the Media screen (`POST /api/library/rescan`) reads the files listed as unreadable again, so a file whose read failed once (a permission fixed since, a slow network volume) can become playable without changing it (B216) (PR #591)
+- Engine: the ArtPollReply names the address and MAC of the interface on the poller's subnet instead of the first address and a zero MAC (B166) (PR #592)
+- Web: a browser asks for the role it last logged in as and says "Logged out" when an engine restart or an expired session left it a lower one; a login as operator stays operator while programmer is open (B184) (PR #601)
+- Web: two Art-Net senders on a universe keep its pill green with "2 senders"; only a refused or replaced sACN source or a third Art-Net sender turns it yellow (owner decision 2026-12-01 on PR #538) (PR #603)
+- The show lock covers the library: New folder, Import, upload and Transcode are refused while the show is locked (REST 409 with the WebSocket's text); jobs already queued or running go on, and cancel and remove of an ingest job are not refused (B171) (PR #602)
+- Engine: a watchdog logs a frame loop or control queue that has not moved for 2 s, every 10 s while it lasts and once when it moves again; ending the engine after a stall, so launchd restarts it, is off unless settings.json sets `watchdog.exitAfterSeconds` (B283) (PR #605)
+- App: opening Fanous.app or Start Engine no longer restarts an engine whose process lives when `/healthz` does not answer (port 8443 held by another program, a slow start, a hang); only an engine launchd shows not running (exit 78 included) is registered afresh, and on Start Engine also one whose state it cannot read, never while the engine holds its lock, and the Engine menu and a dialog say "Engine running (pid n) but not answering on port 8443" instead of "Engine not running" (B282, B183) (PR #604)
+- Engine: sync packets with this machine's id from another sender (a copied `install-uuid`) are counted (`sync.sameIdPackets`), logged and shown in red in System › Sync instead of vanishing silently (B179) (PR #586)
+- Engine: a released preview encoder goes to the oldest waiting viewer, also when room appears in the middle of a rebalance (B253) (PR #597)
+- A Syphon server gets a number (folder 0, 150–169) only when it is picked: Number on the Inputs screen (`syphon.number`); numbers a project has are kept (B343) (PR #606)
+- Tests: the OSC feedback server tests wait up to 60 s for a datagram, the mixer sum test sets the host clock it renders on, and the CITP stall tests run on a virtual server clock (`CITPServer.uptime`, default unchanged) instead of a 0.3 s or 2 s real one (PR #611)
+- Art-Net: a universe can merge two consoles, highest value (HTP) or latest change (LTP), in its Two Art-Net senders setting; standby stays the default (B502) (PR #564)
+- Engine: show mode logs warnings and errors only, draws live layer thumbnails once a second, keeps one H.264 preview
+  encoder per canvas, and readiness warns about an output display in a mirror set (B42) (PR #607)
 - Docs: backlog rows B231, B247, B89 and B108 keep the five-cell table layout (a sixth cell, bare or escaped pipes in cells), and the finished rows B19 and B62 are struck (PR #570)
 - Docs: backlog rows B274 and B359 struck as done by PR #560 and PR #532, B276 narrowed to what is still open (PR #571)
 - Docs: DESIGN §4.2 describes the decoder request, the frame selection and the ring depth as the code has them (B374) (PR #572)
 - Docs: the release checklist pins the readiness probes to the macOS release the notes name (B38) (PR #573)
+- Engine: no project change commits after the stop's last flush; a command arriving then (on an open WebSocket or REST connection, a running OSC or MIDI command, an OSC project load) is refused with `stopping`, and an engine correction (the MIDI map ids) is dropped and logged, instead of being lost at the exit (B244) (PR #589)
+- Engine: an upload the engine stopped or crashed during no longer stays in `_incoming` for ever; the next start moves every file there that no ingest job holds to the Trash, unless the ingest queue did not load cleanly (B158) (PR #587)
+- Engine: **Remove** on a failed upload job moves its copy in `_incoming` to the Trash instead of leaving it there, unlisted (B215) (PR #593)
 - Tests: the AVAssetReader frame reads of the ingest tests run off the cooperative pool (B157) (PR #583)
+- Engine: a timecode settings change applied during or after the engine stop no longer starts an LTC or MTC input that
+  nothing stops (B360) (PR #577)
+- Engine: a HAP frame encoded larger than its track (HAP, HAP Alpha-only) is refused with the decoder error instead of
+  drawn sheared or cropped (B362) (PR #576)
+- Engine: a timecode clock held by an MTC locate goes Freewheel and then Lost, counted from the unplug, when its MIDI
+  source is unplugged, and keeps its position until the sender sends again, instead of reading Locked with no source
+  (B409) (PR #579)
+- Engine: an output window stays open through a display change that leaves its display's size, scale and refresh rate as
+  they were, such as the main display moving, so the projector no longer blinks (B313) (PR #580)
+- Engine: a HAP R file with the registered codec type `Hap7` (as Vidvox's tools write it) plays and gets a thumbnail;
+  before, the library listed it as needing a transcode ("Hap7 is not ProRes or HAP"); `HapR` still plays; after the
+  update every library probes its entries that carry a reason (needs transcode, unreadable) once again (B341) (PR #578)
+- Engine: the thumbnail of a ProRes file decoded to packed 4:2:2 (the software decoder's v216, at the few frame sizes
+  the hardware decoder refuses) fills its frame instead of drawing at half width between black bars (B149) (PR #581)
+- Engine: the texture cache for packed ProRes decoder output (4444, XQ, and the software decoder's v216) is bounded at
+  twice the frames a layer holds; the growth the row named was not reproduced (B297) (PR #585)
+- Engine: a render thread that did not stop within 1 s and the driver started after it no longer run the compositor tick at the same time: the new driver's ticks are skipped while the old thread is inside one, a late tick of a stopped display driver no longer steps every clock back about 1 s, and `/metrics` counts both as `overlappingTicks` and `staleTargets` (B276) (PR #582)
 - Engine: each command buffer in flight has its own uniform set, so a headless or offscreen tick under GPU load no longer draws with a later tick's uniforms (B314) (PR #537)
 - Tests: the B405 test in `StaleFrameTests` marks the closures its tick thread calls `@Sendable`, which removes three compiler warnings on Swift 6.4 (PR #569)
 - Tests: the slow-reader and quiet-client checks of `ConnectionLimitTests` drive the HTTPS server's deadlines with a virtual clock (`HTTPSServer.uptime`, test-only) instead of real sleeps, so a starved runner can no longer make them fail (PR #565)
 - Tests: an empty password or an empty salt reaches PBKDF2 without a trap and is refused at login; the B330 suspicion is cleared (PR #566)
 - Engine: a thumbnail is written to a temporary file and renamed into place, so a crash or a full disk part way leaves
   no truncated JPEG that the Media and Layers screens and CITP would serve (PR #568)
+- Engine: a display driver whose `nextDrawable()` times out now ticks the compositor without a drawable instead of skipping the tick, counts it
+  in `/metrics` `drawablesMissed` and logs the first miss of each run, every 60th miss in it and the drawables' return, so the other outputs,
+  previews and sync get a tick about once a second instead of none; the 1 s wait stays (own clock: ADR-0006) (B275) (PR #567)
+- Engine: the show-mode readiness timer is swapped under a lock, so a show-mode change on the control queue and the
+  engine stop no longer race on it (B357) (PR #574)
+- Engine: a hand-edited project that spells one layer or live-input number twice (`"1"` and `"01"`) reads the canonical key every time instead of by hash order, and logs the other at start (B335) (PR #575)
 - Engine: two closures in the audio mixer no longer use `$0` inside a `defer`, which Swift 6.3 on the CI runner does not
   compile (main's CI could not build since PR #528; Swift 6.4 accepts it) (PR #561)
 - Engine: a library file being written settles only 2 s after the listing it is compared with, not at a second scan right after the first; a test baseline race on the hosted VM fixed with it (B430 follow-up) (PR #562)

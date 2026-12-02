@@ -66,6 +66,57 @@ public struct LiveSnapshot: Encodable, Sendable {
     public var universesRefused: UniversesRefusedInfo? = nil
 }
 
+// B24: the live document's `dmx` built directly, equal to `JSONValue(encoding:)` of the same value (keys, nil optionals
+// absent, every number a `.number`) without that encode-then-decode round trip, which cost the 10 Hz feed about 40 ms per tick
+// at 16 layers and more than the 100 ms between ticks at 32 (optimised build). A field added to one of these types must be
+// added here too: `DMXQueueTests.theLiveDocumentIsBuiltDirectly` and `DMXStateBoundsTests.theLiveDocumentSaysWhatTheCapsDid`
+// compare the two and fail until it is (an optional field once their stores fill it).
+extension LiveSnapshot {
+    var json: JSONValue {
+        var object: [String: JSONValue] = [
+            "universes": .array(universes.map(\.json)),
+            "fixtures": .object(fixtures.mapValues { .array($0.map(\.json)) }),
+            "policies": .object(policies.mapValues { .string($0) }),
+            "internalValues": .object(internalValues.mapValues { .array($0.map(\.json)) }),
+            "uiExpiresIn": .object(uiExpiresIn.mapValues { .number($0) }),
+        ]
+        if let refused = universesRefused {
+            object["universesRefused"] = ["packets": .number(Double(refused.packets)), "ageSeconds": .number(refused.ageSeconds)]
+        }
+        return .object(object)
+    }
+}
+
+extension UniverseInfo {
+    var json: JSONValue {
+        var object: [String: JSONValue] = [
+            "id": .string(id), "active": .bool(active), "packets": .number(Double(packets)), "source": .string(source),
+            "ageSeconds": .number(ageSeconds), "conflict": .bool(conflict),
+        ]
+        if let limits {
+            var counts: [String: JSONValue] = [:]
+            for (key, count) in [("sourcesRefused", limits.sourcesRefused), ("sourcesReplaced", limits.sourcesReplaced), ("sendersIgnored", limits.sendersIgnored)] {
+                if let count { counts[key] = ["count": .number(Double(count.count)), "ageSeconds": .number(count.ageSeconds)] }
+            }
+            object["limits"] = .object(counts)
+        }
+        return .object(object)
+    }
+}
+
+extension ResolvedParameterInfo {
+    var json: JSONValue {
+        .object([
+            "key": .string(key), "name": .string(name), "raw": .number(Double(raw)), "physical": .number(physical), "label": .string(label),
+            "unit": .string(unit), "source": .string(source),
+        ])
+    }
+}
+
+extension InternalValueInfo {
+    var json: JSONValue { .object(["key": .string(key), "raw": .number(Double(raw)), "source": .string(source)]) }
+}
+
 /// Owns the universe table and one resolver per fixture that exists, patched or not (DESIGN.md §6.6). Everything
 /// runs on `queue` (the DMX queue of ADR-0002); `snapshot()` is the only
 /// cross-thread read and copies. A packet costs the queue no allocation once its universes are held and its sources
@@ -170,6 +221,11 @@ public final class DMXStore: @unchecked Sendable {
     /// expiry clock.
     func tick(at now: TimeInterval) {
         table.expire(at: now)
+        for notice in table.takeNotices() {
+            // a merge source left: the frame is the survivor's now, not at its next packet (B502)
+            if notice.kind == .mergeLeft { resolve(universe: notice.universe, at: now, receivedAt: 0) }
+            tell(notice, at: now)
+        }
         noteLimits(at: now)
         var expired = false
         for i in shows.indices where shows[i].preset != 0 && now >= shows[i].until { (shows[i], expired) = ((0, 0), true) }
@@ -187,6 +243,9 @@ public final class DMXStore: @unchecked Sendable {
         }
         for notice in table.takeNotices() { tell(notice, at: now) }
     }
+
+    /// GoodOutput "merging" and "LTP" for an Art-Net port-address, for ArtPollReply (B502); on the queue.
+    func artnetMerge(_ address: Int) -> (merging: Bool, ltp: Bool) { table.artnetMerge(address) }
 
     /// ArtAddress AcCancelMerge from `source` (B306): on every universe with two senders the next ArtDmx decides.
     func cancelMerge(from source: String, at now: TimeInterval = DMXStore.now) {
@@ -207,9 +266,19 @@ public final class DMXStore: @unchecked Sendable {
                 "two Art-Net senders on one universe; Art-Net has no priority: the first is in control, the other standby",
                 metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)"])
         case .takenByCancel:
-            logger.info("Art-Net control of a universe taken (AcCancelMerge)", metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)"])
+            logger.warning("Art-Net control of a universe taken (AcCancelMerge)", metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)"])
+        case .mergeJoined:
+            logger.warning("Art-Net sender joined the merge", metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)", "joined": "\(notice.other)"])
+        case .mergeLeft:
+            logger.warning(
+                "Art-Net sender left the merge after \(Int(ArtNetUniverseState.mergeHold)) s of silence; the other's levels alone from now",
+                metadata: ["universe": "\(notice.universe)", "left": "\(notice.other)", "senders": "\(notice.source)"])
+        case .mergeStopped:
+            logger.warning(
+                "both Art-Net senders of a merge stopped; the last merge result holds",
+                metadata: ["universe": "\(notice.universe)", "dropped": "\(notice.other)", "kept": "\(notice.source)"])
         case .takenByTimeout:
-            logger.info(
+            logger.warning(
                 "Art-Net control of a universe passed to the standby: the sender in control was silent for \(String(format: "%.1f", notice.silence)) s",
                 metadata: ["universe": "\(notice.universe)", "senders": "\(notice.source)"])
         }
@@ -233,7 +302,14 @@ public final class DMXStore: @unchecked Sendable {
     /// Per-universe settings (B28): routing, loss timeout and priority mode in the table, interface filters, and the
     /// internal fallback of the fixtures on universes that use it.
     func configure(_ settings: [UniverseID: UniverseSettings], at now: TimeInterval) {
+        let old = table.settings
         table.configure(settings, at: now)
+        // a changed Art-Net merge mode changes what the universe shows at once (B502)
+        // only where something is received: a lost universe's held values stamped now would beat newer UI values (LTP)
+        for id in Set(old.keys).union(settings.keys)
+        where old[id]?.artnetMerge ?? .standby != settings[id]?.artnetMerge ?? .standby && table.status(for: id, at: now).active {
+            resolve(universe: id, at: now, receivedAt: 0)
+        }
         refreshInterfaces()
         applyLossModes()
         _ = applyLoss(at: now, settingsChanged: true)
@@ -447,6 +523,21 @@ public final class DMXStore: @unchecked Sendable {
         if uiClock[fixture] != nil { uiClock[fixture] = (0, now) }
     }
 
+    /// B334, at a start that resumes show mode: the UI, OSC and MIDI values of the last run, each in the one internal slot
+    /// as when it was set, stamped `stamp`: taken before the receivers started, so under ltp every console value of this
+    /// run is later and wins, as a console change after a UI change does, whether its first packet lands before or after
+    /// this. The 10-minute expiry of UI and MIDI values counts from `now`. Run after the resumed cue values (the cue
+    /// runner's `flush`), so a value that had replaced a cue value replaces it again, which a Release gives back.
+    func restore(_ values: [ValueSource: [CueValue]], stamp: TimeInterval, at now: TimeInterval) {
+        for (source, values) in values {
+            for value in values where resolvers[value.fixture] != nil {
+                resolvers[value.fixture]?.setInternal(value.parameter, raw: value.raw, source: source, at: stamp)
+                if Self.isController(source) { uiClock[value.fixture] = (0, now) }
+            }
+        }
+        publish(receivedAt: 0, at: now)
+    }
+
     /// Logs a universe/source pair once (see `announced`) while `lines` has a line left; the text is only built then.
     private func announce(_ universe: UniverseID, source: String, priority: UInt8? = nil) {
         let pair = Announced(universe: universe, source: source, sacn: priority != nil)
@@ -479,12 +570,12 @@ public final class DMXStore: @unchecked Sendable {
         limits.add(table.takeRefused())
         guard lastWarned.map({ now - $0 >= logBudget.warnEvery }) ?? !limits.isEmpty else { return }
         if limits.isEmpty {
-            logger.info("DMX limits: nothing refused for a minute")
+            logger.warning("DMX limits: nothing refused for a minute")  // ends the warnings below (B42)
             lastWarned = nil
             return
         }
         logger.warning(
-            "DMX limits reached in the last minute: \(limits.universes) packets of universes past \(UniverseTable.maxEntries) held refused; \(limits.sources) packets of new sACN sources refused, \(limits.replaced) sACN sources replaced by a higher priority (\(SACNUniverseMerger.maxSources) per universe); \(limits.senders) packets of a third Art-Net sender ignored (an owner and a standby per universe)")
+            "DMX limits reached in the last minute: \(limits.universes) packets of universes past \(UniverseTable.maxEntries) held refused; \(limits.sources) packets of new sACN sources refused, \(limits.replaced) sACN sources replaced by a higher priority (\(SACNUniverseMerger.maxSources) per universe); \(limits.senders) packets of a third Art-Net sender ignored (two senders per universe: in control and standby, or merged)")
         limits = UniverseTable.Refusals()
         lastWarned = now
     }
@@ -608,6 +699,21 @@ public final class DMXStore: @unchecked Sendable {
     /// A value from the MIDI map (B36): the `midi` internal source, a controller like the UI (same expiry, Keep, Release).
     public func setMIDI(_ fixture: FixtureRef, _ parameter: ParameterID, raw: UInt16) {
         queue.async { [self] in applyUI(fixture, parameter, raw: raw, at: Self.now, source: .midi) }
+    }
+
+    /// B334, the show-state sample (once a second in show mode): the values internal sources hold, copied only from
+    /// fixtures that have one (`internalCount`); the caller drops the cue's and formats them off the DMX queue.
+    public func internalValues() -> [(fixture: FixtureRef, values: [(parameter: ParameterID, raw: UInt16, source: ValueSource)])] {
+        queue.sync {
+            var out: [(fixture: FixtureRef, values: [(parameter: ParameterID, raw: UInt16, source: ValueSource)])] = []
+            for (fixture, resolver) in resolvers where resolver.internalCount > 0 { out.append((fixture, resolver.internalValues())) }
+            return out
+        }
+    }
+
+    /// See `restore(_:stamp:at:)`.
+    public func restore(_ values: [ValueSource: [CueValue]], stamp: TimeInterval) {
+        queue.async { [self] in restore(values, stamp: stamp, at: Self.now) }
     }
 
     /// Drops MIDI values whose mapping went away or whose source disconnected.

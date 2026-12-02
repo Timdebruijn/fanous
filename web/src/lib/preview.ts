@@ -69,3 +69,61 @@ export function otherShape(w: number, h: number, aspect: string): boolean {
   const box = aw / ah;
   return w > 0 && h > 0 && box > 0 && Math.abs(h - w / box) >= 2;
 }
+
+/** H.264 access units (`[u8 key][u64 µs][AVCC]`) of a new stream held while its decoder is being configured (B42): the
+ * engine sends the description and its key frame back to back, and the key frame lands during the config check. Holds
+ * from the first key frame on (a delta before it cannot decode), at most `max`; past that it starts again at the next
+ * key frame. `take` hands them over in order, once the decoder is configured. */
+export class ChunkHold {
+  private held: Uint8Array[] = [];
+  constructor(private readonly max = 30) {}
+
+  push(payload: Uint8Array): void {
+    const key = payload[0] === 1;
+    if (this.held.length >= this.max) this.held = [];
+    if (this.held.length === 0 && !key) return;
+    this.held.push(payload);
+  }
+
+  take(): Uint8Array[] {
+    const held = this.held;
+    this.held = [];
+    return held;
+  }
+}
+
+/** The holds of overlapping stream descriptions (B42: a show-mode entry right after a leave sends two within one
+ * config check): frames go to the latest one only, and a description whose check resolves after a newer one began
+ * gets null from `finish` and must not touch the decoder. */
+export class DescriptionHolds {
+  private latest: ChunkHold | null = null;
+
+  /** A description arrived: its hold, now the latest. */
+  begin(): ChunkHold {
+    this.latest = new ChunkHold();
+    return this.latest;
+  }
+
+  /** A description's decoder is being configured: frames go to `push`, not to a decoder. */
+  get active(): boolean {
+    return this.latest !== null;
+  }
+
+  push(payload: Uint8Array): void {
+    this.latest?.push(payload);
+  }
+
+  /** `hold`'s check is done: its frames, or null when a newer description replaced it. */
+  finish(hold: ChunkHold): Uint8Array[] | null {
+    if (hold !== this.latest) return null;
+    this.latest = null;
+    return hold.take();
+  }
+
+  /** `hold`'s description failed or its stream stopped: true when it was the latest (the failure is the stream's). */
+  drop(hold: ChunkHold): boolean {
+    if (hold !== this.latest) return false;
+    this.latest = null;
+    return true;
+  }
+}

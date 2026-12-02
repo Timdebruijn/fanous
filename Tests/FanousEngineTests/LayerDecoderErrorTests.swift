@@ -133,6 +133,7 @@ import VideoToolbox
         #expect(await waitUntil { reports.withLock { $0.last } == .some(nil) }, "a good frame clears the error")
         #expect(await waitUntil { Self.frames(ring).contains(10) }, "the good frame is there to show: \(Self.frames(ring))")
         #expect(Self.decodeLines(lines).filter { $0.hasPrefix("decode recovered") }.count == 1, "\(Self.decodeLines(lines))")
+        #expect(lines.levels.withLock { $0["decode recovered"] } == .warning, "the end of \"decode failing\" (B42)")
     }
 
     /// A VideoToolbox session that went invalid (made so here through the API, as sleep and wake or a GPU reset would,

@@ -23,13 +23,15 @@ public struct MachineSettings: Codable, Sendable, Equatable {
     public var sync: SyncSettings?
     /// The output device (B4) and the A/V offset (B406); `audio.set` or the file. nil = the system default and 0.
     public var audio: AudioOutputSettings?
+    /// What the watchdog may do (B283); edited in the file, read at start. nil = it only logs.
+    public var watchdog: WatchdogSettings?
 
     /// Fields that could not be read, with the reason; never written back.
     public private(set) var problems: [String] = []
     /// The fields among them that did not decode at all.
     private(set) var unreadable: Set<CodingKeys> = []
 
-    enum CodingKeys: String, CodingKey { case passwords, oscFeedback, sync, audio }
+    enum CodingKeys: String, CodingKey { case passwords, oscFeedback, sync, audio, watchdog }
 
     public init() {}
 
@@ -41,6 +43,7 @@ public struct MachineSettings: Codable, Sendable, Equatable {
         do { oscFeedback = try c.decodeIfPresent(OSCFeedbackTarget.self, forKey: .oscFeedback) } catch { fail(.oscFeedback, error) }
         do { sync = try c.decodeIfPresent(SyncSettings.self, forKey: .sync) } catch { fail(.sync, error) }
         do { audio = try c.decodeIfPresent(AudioOutputSettings.self, forKey: .audio) } catch { fail(.audio, error) }
+        do { watchdog = try c.decodeIfPresent(WatchdogSettings.self, forKey: .watchdog) } catch { fail(.watchdog, error) }
         problems += (sync?.problems ?? []).map { "sync.\($0)" }
         problems += (audio?.problems ?? []).map { "audio.\($0)" }
     }
@@ -57,6 +60,7 @@ public struct MachineSettings: Codable, Sendable, Equatable {
         if !file.unreadable.contains(.oscFeedback) { oscFeedback = file.oscFeedback }
         if !file.unreadable.contains(.sync) { sync = file.sync }
         if !file.unreadable.contains(.audio) { audio = file.audio }
+        if !file.unreadable.contains(.watchdog) { watchdog = file.watchdog }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -65,6 +69,7 @@ public struct MachineSettings: Codable, Sendable, Equatable {
         try c.encodeIfPresent(oscFeedback, forKey: .oscFeedback)
         try c.encodeIfPresent(sync, forKey: .sync)
         try c.encodeIfPresent(audio, forKey: .audio)
+        try c.encodeIfPresent(watchdog, forKey: .watchdog)
     }
 
     public static func load(from url: URL, logger: Logger? = nil) -> MachineSettings {

@@ -25,6 +25,11 @@ public final class PreviewStreamer: @unchecked Sendable {
         /// On its canvas's stream instead of its target's at the encoder limit (B70): its `stream` descriptions say
         /// `fallback: true` (B96)
         public var fallback = false
+        /// H.264, set by `subscribe`: no frame until a key frame, which goes with its `stream` description first (B42).
+        /// A frame of this stream before its description would reach the browser's decoder of the stream it came from.
+        var waiting = false
+
+        func same(_ other: Subscriber) -> Bool { connection === other.connection && stream == other.stream }
     }
 
     public let width: Int
@@ -71,6 +76,13 @@ public final class PreviewStreamer: @unchecked Sendable {
     private var creations = 0
     /// Preview queue: the last attempt failed; frames do not retry it, a new H.264 subscriber does.
     private var sessionFailed = false
+    /// Preview queue: a new H.264 subscriber waits for a key frame; the next frame encoded is one, at most one forced
+    /// key frame per `forceKeyEvery` seconds of stream time (a reconnect loop must not make every frame a key frame, B42).
+    private var forceKey = false
+    private var lastForcedKey = -Double.infinity
+    static let forceKeyEvery = 0.25
+    /// Preview queue: "preview encoder not ready after 5 s" was logged, so "ready" ends it at warning (B42).
+    private var slowSession = false
     private let uniforms: MTLBuffer
     private let pass = MTLRenderPassDescriptor()
     private var tickCounter = 0
@@ -187,10 +199,12 @@ public final class PreviewStreamer: @unchecked Sendable {
     /// Anyone who needs canvas frames: a WebSocket subscriber or a CITP console that streams.
     public var wantsFrames: Bool { alwaysEncode || hasSubscribers || externalJPEGWanted?() == true }
 
-    /// Adds a subscriber; H.264 clients get the `stream` description (avcC) right away when one exists, else with the
-    /// first frame of the session their subscription starts making.
+    /// Adds a subscriber; an H.264 one gets its `stream` description (avcC) with its first frame, a key frame: the next
+    /// one encoded, forced (B42), or the first of the session its subscription starts making.
     public func subscribe(_ subscriber: Subscriber) {
-        subscribers.withLock {
+        var subscriber = subscriber
+        subscriber.waiting = !subscriber.jpeg
+        subscribers.withLock { [subscriber] in
             $0.append(subscriber)
             count($0)
         }
@@ -198,7 +212,7 @@ public final class PreviewStreamer: @unchecked Sendable {
             queue.async { [self] in
                 sessionFailed = false  // a new viewer tries again
                 ensureSession()
-                if session != nil, !avcC.isEmpty { sendDescription(to: [subscriber]) }
+                forceKey = true
             }
         }
     }
@@ -349,6 +363,7 @@ public final class PreviewStreamer: @unchecked Sendable {
         let size = "\(width)x\(height)"
         queue.asyncAfter(deadline: .now() + 5) { [weak self] in
             guard let self, creating, creations == mine else { return }
+            slowSession = true
             logger.warning("preview encoder not ready after 5 s", metadata: ["size": "\(size)"])
         }
         // the streamer is not captured: a create that never returns pins one thread, not the streamer's buffers
@@ -371,7 +386,8 @@ public final class PreviewStreamer: @unchecked Sendable {
                     // a frame of a released session can deliver after the release and leave its avcC here; this
                     // session's parameter sets may be byte-identical, so without a reset no description would go out
                     avcC = []
-                    logger.info("preview encoder ready", metadata: ["size": "\(size)", "ms": "\(ms)"])
+                    logger.log(level: slowSession ? .warning : .info, "preview encoder ready", metadata: ["size": "\(size)", "ms": "\(ms)"])  // B42
+                    slowSession = false
                 case .success(let made):
                     VTCompressionSessionInvalidate(made)  // its viewers left meanwhile
                 case .failure(let error):
@@ -441,7 +457,13 @@ public final class PreviewStreamer: @unchecked Sendable {
         }
         guard !h264.isEmpty || alwaysEncode, let session = readySession() else { return }
         let pts = CMTime(value: Int64(target * 1_000_000), timescale: 1_000_000)
-        let status = VTCompressionSessionEncodeFrame(session, imageBuffer: pixelBuffer, presentationTimeStamp: pts, duration: .invalid, frameProperties: nil, infoFlagsOut: nil) {
+        let force = forceKey && target - lastForcedKey >= Self.forceKeyEvery
+        if force {
+            forceKey = false
+            lastForcedKey = target
+        }
+        let properties = force ? [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary : nil
+        let status = VTCompressionSessionEncodeFrame(session, imageBuffer: pixelBuffer, presentationTimeStamp: pts, duration: .invalid, frameProperties: properties, infoFlagsOut: nil) {
             [self] status, _, sampleBuffer in
             guard status == noErr, let sampleBuffer else {
                 skipped.wrappingAdd(1, ordering: .relaxed)
@@ -466,14 +488,27 @@ public final class PreviewStreamer: @unchecked Sendable {
         _ = payload.withUnsafeMutableBufferPointer { CMBlockBufferCopyDataBytes(dataBuffer, atOffset: 0, dataLength: length, destination: $0.baseAddress! + 9) }
         queue.async { [self, payload] in
             let subs = subscribers.withLock { $0.filter { !$0.jpeg } }
-            if !record.isEmpty, record != avcC {
+            let changed = !record.isEmpty && record != avcC
+            if changed {
                 avcC = record
                 sendDescription(to: subs)
             }
+            let (start, send) = Self.route(subs, key: key, description: !avcC.isEmpty)
+            if !start.isEmpty {
+                if !changed { sendDescription(to: start) }  // a changed one went to every subscriber just now
+                subscribers.withLock { list in for i in list.indices where start.contains(where: list[i].same) { list[i].waiting = false } }
+            }
             framesOut.wrappingAdd(1, ordering: .relaxed)
             onFrame?(payload, avcC)
-            for s in subs { _ = s.connection.send(stream: s.stream, kind: .h264, payload: payload) }
+            for s in send { _ = s.connection.send(stream: s.stream, kind: .h264, payload: payload) }
         }
+    }
+
+    /// Who gets this access unit (B42): `send`; a waiting subscriber only a key frame with a description to go first,
+    /// and then it starts (`start`: its description goes before the frame and it waits no more).
+    static func route(_ subs: [Subscriber], key: Bool, description: Bool) -> (start: [Subscriber], send: [Subscriber]) {
+        let start = key && description ? subs.filter(\.waiting) : []
+        return (start, subs.filter { !$0.waiting || start.contains(where: $0.same) })
     }
 
     private func sendDescription(to subs: [Subscriber]) {

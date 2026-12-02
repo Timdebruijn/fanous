@@ -30,8 +30,9 @@
   const progress = $derived(running[0] ? Math.round(running[0].progress * 100) : null);
 
   function universeClass(u: UniverseInfo): string {
-    // a source the limits refused, replaced or ignored, or two Art-Net senders (B347): yellow, also while receiving
-    if (u.active) return universeLimit(u) ? 'pill-yellow' : 'pill-green';
+    // a source the limits refused, replaced or ignored (B347): yellow, also while receiving; two Art-Net senders stay
+    // green with "· 2 senders" (a planned main and backup is not a warning)
+    if (u.active) return universeLimit(u)?.warn ? 'pill-yellow' : 'pill-green';
     // never received = not yet (yellow); lost after having received on a patched universe = look now (red)
     if (u.ageSeconds < 0) return 'pill-yellow';
     return u.ageSeconds > 2.5 && patchedUniverses.has(u.id) ? 'pill-red' : 'pill-yellow';

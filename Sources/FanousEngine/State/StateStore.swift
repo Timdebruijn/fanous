@@ -33,8 +33,9 @@ public struct CommandSpec: Sendable {
     /// could still refuse.
     public var prepare: (@Sendable (JSONValue) throws -> JSONValue)?
     /// B286: `executeUnqueued` runs it on the caller's thread without the control queue: for a command that neither reads
-    /// nor changes the project and is refused by nothing but its role (`cue.go`, `cue.back`, `cue.goto`: OSC and MIDI fire
-    /// them, and a GO must not wait behind a welcome or a project change). Needs `mutatesConfig` false.
+    /// nor changes the project and is refused by nothing but its role, and by its own handler (`cue.go`, `cue.back`,
+    /// `cue.goto`: `notFound` for a cue action that would fire nothing, B324; OSC and MIDI fire them, and a GO must not
+    /// wait behind a welcome or a project change). Needs `mutatesConfig` false.
     public var unqueued = false
     public var run: @Sendable (inout JSONValue, JSONValue) throws -> JSONValue?
 }
@@ -49,6 +50,7 @@ public struct CommandError: Error, Equatable, Sendable {
     public static let showLocked = CommandError("showLocked", "the show is locked; unlock it first (programmer)")
     public static let forbidden = CommandError("forbidden", "your role may not run this command")
     public static let unknownCommand = CommandError("unknownCommand", "no such command")
+    public static let stopping = CommandError("stopping", "the engine is stopping; the command was not applied")
     public static func invalidArgs(_ detail: String) -> CommandError { CommandError("invalidArgs", detail) }
 }
 
@@ -60,10 +62,13 @@ public protocol StateClient: AnyObject, Sendable {
     /// A welcome or snapshot: outside the send-queue limits for what follows it (`WebSocketSession.send(document:)`).
     func send(document text: String) -> Bool
     func disconnect(reason: String)
+    /// What the log lines about this client name it by (the `hello`'s `clientId`); empty when unknown.
+    var logName: String { get }
 }
 
 extension StateClient {
     public func send(document text: String) -> Bool { send(text: text, droppable: false) }
+    public var logName: String { "" }
 }
 
 public struct CommandResult: Sendable, Equatable {
@@ -107,6 +112,11 @@ public final class StateStore: @unchecked Sendable {
     private let unqueuedCommands = Mutex<[String: CommandSpec]>([:])
     /// Called on `queue` after every project change (autosave), before the change goes out to clients.
     public var onProjectChanged: (@Sendable (JSONValue) -> Void)?
+    /// B377: called off the queue before a client's welcome while no client is connected: the engine builds the live
+    /// document only while one is, so without it the welcome would carry the one of the last client's time (or none).
+    public var refreshLive: (@Sendable () -> Void)?
+    /// B244: set by `close()`; from then on no command runs and no correction commits.
+    private var closed = false
 
     public init(project: JSONValue, logger: Logger) {
         projectDocument = project
@@ -137,12 +147,20 @@ public final class StateStore: @unchecked Sendable {
     public var live: JSONValue { queue.sync { liveDocument } }
     public var historyDepth: (undo: Int, redo: Int) { queue.sync { (undoStack.count, redoStack.count) } }
 
+    /// B244: no project change after this returns: every later command is refused (`stopping`) and every correction
+    /// dropped, both logged. A change being committed when it is called finishes first (the queue is serial), so the
+    /// caller's flush after it writes the last change there will be. The engine's stop calls it before its last flush.
+    public func close() { queue.sync { closed = true } }
+
     // MARK: Commands
 
     /// Runs a command synchronously on the control queue; a command's `prepare` runs before, off it.
     public func execute(_ name: String, args: JSONValue = [:], role: Role, from client: AnyObject? = nil) -> Result<CommandResult, CommandError> {
         let client = client.map(ObjectIdentifier.init)
         let (done, prepare) = queue.sync { () -> (Result<CommandResult, CommandError>?, (@Sendable (JSONValue) throws -> JSONValue)?) in
+            // B244: refused before a `prepare` runs its side effects (a version file, show-mode checks) for a command
+            // that could not commit anyway
+            if closed { return (refusedStopping(name), nil) }
             if let spec = commands[name], role >= spec.role, let prepare = spec.prepare { return (nil, prepare) }
             return (executeLocked(name, args: args, role: role, client: client), nil)
         }
@@ -175,6 +193,7 @@ public final class StateStore: @unchecked Sendable {
     }
 
     private func executeLocked(_ name: String, args: JSONValue, role: Role, client: ObjectIdentifier? = nil) -> Result<CommandResult, CommandError> {
+        if closed { return refusedStopping(name) }  // also after a `prepare` that ran while `close()` came
         guard let spec = commands[name] else { return .failure(.unknownCommand) }
         guard role >= spec.role else { return .failure(.forbidden) }
         let locked = projectDocument["showLock"]?.bool ?? false
@@ -204,8 +223,8 @@ public final class StateStore: @unchecked Sendable {
                 let now = ProcessInfo.processInfo.systemUptime
                 if let key, let client, let last = undoStack.last, last.key == key, last.client == client, now - last.at < Self.coalesceWindow {
                     undoStack[undoStack.count - 1] = HistoryEntry(
-                        name: name, forward: JSONPatch(operations: last.forward.operations + forward.operations),
-                        inverse: JSONPatch(operations: inverse.operations + last.inverse.operations), key: key, client: client, at: now)
+                        name: name, forward: JSONPatch(operations: Self.folded(last.forward.operations, forward.operations)),
+                        inverse: JSONPatch(operations: Self.folded(inverse.operations, last.inverse.operations)), key: key, client: client, at: now)
                 } else {
                     undoStack.append(HistoryEntry(name: name, forward: forward, inverse: inverse, key: key, client: client, at: now))
                 }
@@ -215,6 +234,48 @@ public final class StateStore: @unchecked Sendable {
         }
         logger.debug("command \(name)", metadata: ["role": "\(role)", "rev": "\(revision)", "ops": "\(forward.operations.count)"])
         return .success(CommandResult(rev: revision, value: value))
+    }
+
+    /// `ops` then `more` as one list, for a coalesced step (B323), at most one op per path: an op of `more` drops the
+    /// earlier ops below its path and folds into an earlier op on its path, back to the last op on a parent (which it
+    /// cannot pass). A drag then stays one op instead of growing by one per step (and being copied whole at each).
+    /// Sound for `JSONPatch.diff`'s ops: they add and remove only object keys, so an op commutes with ops on unrelated
+    /// paths and no array index shifts; an op on a path sets its whole subtree, whatever the dropped ops did there.
+    static func folded(_ ops: [JSONPatch.Operation], _ more: [JSONPatch.Operation]) -> [JSONPatch.Operation] {
+        var out = ops
+        for op in more {
+            let path = op.path.tokens
+            var below: [Int] = []
+            var same: Int?
+            for k in out.indices.reversed() {
+                let other = out[k].path.tokens
+                if other.count > path.count, other.starts(with: path) {
+                    below.append(k)
+                } else if path.starts(with: other) {
+                    if other.count == path.count { same = k }
+                    break
+                }
+            }
+            for k in below { out.remove(at: k) }  // descending, and all after `same`
+            guard let i = same else {
+                out.append(op)
+                continue
+            }
+            switch (out[i], op) {
+            case (.add, .remove): out.remove(at: i)
+            case (.add, .add(_, let value)), (.add, .replace(_, let value)): out[i] = .add(op.path, value)
+            case (.replace, .remove): out[i] = op
+            case (.replace, .add(_, let value)), (.replace, .replace(_, let value)), (.remove, .add(_, let value)): out[i] = .replace(op.path, value)
+            case (.remove, .remove), (.remove, .replace): out.append(op)  // cannot follow a remove: kept as it came
+            }
+        }
+        return out
+    }
+
+    /// Queue only: a command after `close()` (B244), logged.
+    private func refusedStopping(_ name: String) -> Result<CommandResult, CommandError> {
+        logger.info("project change refused: the engine stopped", metadata: ["command": "\(name)"])
+        return .failure(.stopping)
     }
 
     private func step(from source: inout [HistoryEntry], to target: inout [HistoryEntry]) -> Result<CommandResult, CommandError> {
@@ -259,6 +320,7 @@ public final class StateStore: @unchecked Sendable {
     /// it (the engine's Syphon numbering against `syphon.forget`, B69).
     public func correct(at pointer: JSONPointer, _ make: () -> JSONValue) {
         queue.sync {
+            if closed { return logger.info("project change refused: the engine stopped", metadata: ["path": "\(pointer)"]) }
             var next = projectDocument
             guard (try? next.set(make(), at: pointer)) != nil else { return }
             let patch = JSONPatch.diff(from: projectDocument, to: next)
@@ -338,6 +400,7 @@ public final class StateStore: @unchecked Sendable {
 
     /// Makes `client` a member at `role` and sends its welcome before any broadcast (built for the new role) reaches it.
     public func admit(_ client: StateClient, role: Role, caps: JSONValue, setRole: () -> Void) {
+        if clientCount == 0 { refreshLive?() }
         send(to: client, setup: {
             setRole()
             let id = ObjectIdentifier(client)
@@ -348,7 +411,11 @@ public final class StateStore: @unchecked Sendable {
     /// A client's `snapshot` request (a gap, or lagging): clears its lagging flag and sends the snapshot before any
     /// patch with a later revision.
     public func resnapshot(_ client: StateClient, role: Role) {
-        send(to: client, setup: { clients[ObjectIdentifier(client)]?.lagging = false }) { Self.snapshotMessage($0, role: role) }
+        send(to: client, setup: {
+            // the end of "client lagging", whose start is a warning: show mode writes warnings only (B42)
+            if clients[ObjectIdentifier(client)]?.lagging == true { logger.warning("client caught up; snapshot sent", metadata: ["client": "\(client.logName)"]) }
+            clients[ObjectIdentifier(client)]?.lagging = false
+        }) { Self.snapshotMessage($0, role: role) }
     }
 
     /// B286: a welcome or snapshot is redacted and encoded off the control queue, from the documents copied in the turn
@@ -421,7 +488,7 @@ public final class StateStore: @unchecked Sendable {
     private func deliver(_ text: String, droppable: Bool, to id: ObjectIdentifier) {
         guard let entry = clients[id], !entry.client.send(text: text, droppable: droppable) else { return }
         if droppable {
-            if !entry.lagging { logger.warning("client lagging; live patches dropped") }
+            if !entry.lagging { logger.warning("client lagging; live patches dropped", metadata: ["client": "\(entry.client.logName)"]) }
             clients[id]?.lagging = true
         } else {
             entry.client.disconnect(reason: "cannot keep up with project changes")

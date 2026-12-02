@@ -374,7 +374,9 @@ struct CaptureInputTests {
         let opened = Mutex<[String]>([])
         loader.captureFactory = { uid in
             opened.withLock { $0.append(uid) }
-            return Self.input(device)
+            // no frame is ever delivered here: with the default 2 s of real time an input turns "no signal" on its own, which a
+            // starved first poll would take for the layer's state
+            return Self.input(device, noSignalAfter: 3600)
         }
         loader.start()
         defer { loader.stop() }
@@ -446,7 +448,9 @@ struct CaptureInputTests {
         catalog.update(running: cams)
         let inputs = Mutex<[String: CaptureInput]>([:])
         loader.captureFactory = { uid in
-            let input = Self.input(device)
+            // no frame is ever delivered here: with the default 2 s of real time an input turns "no signal" (the layer's error)
+            // on its own, and the wait for the error to clear after the swap would fail on a Mac that took 2 s to get there
+            let input = Self.input(device, noSignalAfter: 3600)
             inputs.withLock { $0[uid] = input }
             return input
         }
