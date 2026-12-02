@@ -119,27 +119,36 @@ import Testing
         #expect(engine.current?.number == 1)
     }
 
-    /// B332: a source that changes from 25 to 30 fps keeping its time reads a frame earlier at the new rate (10:21 at 25 is
-    /// 10.84 s, 10:25 at 30 is 10.833 s); the cue at 10.84 s fired once, not again when 30 fps passes 10.84 s. A jump
-    /// back at one rate still re-arms it.
-    @Test func aRateChangeDoesNotFireATimecodeCueTwice() {
-        let cue = Cue(number: 1, timecodeTrigger: Timecode(hours: 0, minutes: 0, seconds: 10, frames: 21, rate: .fps25))
+    /// B332: a source that changes its rate keeping its time reads the same moment up to a frame earlier at the new rate
+    /// (10:21 at 25 is 10.840 s, 10:25 at 30 is 10.833 s). A cue in that gap fires once, from 25 to 30 and from 30 to 25.
+    @Test(arguments: [(TimecodeRate.fps25, 21, TimecodeRate.fps30, 25), (.fps30, 25, .fps25, 20)])
+    func aRateChangeAtTheSameTimeDoesNotFireATimecodeCueTwice(_ from: TimecodeRate, _ cueFrame: Int, _ to: TimecodeRate, _ firstFrame: Int) {
+        let cue = Cue(number: 1, timecodeTrigger: Timecode(hours: 0, minutes: 0, seconds: 10, frames: cueFrame, rate: from))
         var engine = CueEngine(list: CueList(cues: [cue]))
         var fires = 0
-        func feed(_ s: Int, _ f: Int, _ rate: TimecodeRate, at t: Double) {
+        func feed(_ f: Int, _ rate: TimecodeRate, at t: Double) {
             let before = engine.revision
-            engine.timecode(Timecode(hours: 0, minutes: 0, seconds: s, frames: f, rate: rate), at: t)
+            engine.timecode(Timecode(hours: 0, minutes: 0, seconds: 10, frames: f, rate: rate), at: t)
             if engine.revision != before { fires += 1 }
         }
-        feed(10, 19, .fps25, at: 0)
-        feed(10, 20, .fps25, at: 0.04)
-        feed(10, 21, .fps25, at: 0.08)
+        for f in (cueFrame - 2)...cueFrame { feed(f, from, at: Double(f) / 100) }
         #expect(fires == 1)
-        for (i, f) in (25...29).enumerated() { feed(10, f, .fps30, at: 0.12 + Double(i) / 30) }
-        #expect(fires == 1, "fired again at 30 fps")
-        feed(10, 0, .fps30, at: 0.4)  // a jump back
-        for f in 1...29 { feed(10, f, .fps30, at: 0.4 + Double(f) / 30) }
-        #expect(fires == 2, "a jump back re-arms the cue")
+        for (i, f) in (firstFrame...(firstFrame + 4)).enumerated() { feed(f, to, at: 1 + Double(i) / 100) }
+        #expect(fires == 1, "fired again at the new rate")
+    }
+
+    /// B332: a rate change with a real jump back re-arms at once: stopped at 25 fps at one minute, restarted at 30 fps from
+    /// 10 s, the cue at 10 s + 1 frame fires on the second frame (a hold on the first frame at the new rate kept the old,
+    /// later time, and the cue never fired).
+    @Test func aRateChangeWithAJumpBackFiresTheNextCue() {
+        let cue = Cue(number: 1, timecodeTrigger: Timecode(hours: 0, minutes: 0, seconds: 10, frames: 1, rate: .fps30))
+        var engine = CueEngine(list: CueList(cues: [cue]))
+        engine.timecode(Timecode(hours: 0, minutes: 0, seconds: 59, frames: 24, rate: .fps25), at: 0)
+        engine.timecode(Timecode(hours: 0, minutes: 1, seconds: 0, frames: 0, rate: .fps25), at: 0.04)
+        engine.timecode(Timecode(hours: 0, minutes: 0, seconds: 10, frames: 0, rate: .fps30), at: 5)
+        #expect(engine.current == nil)
+        engine.timecode(Timecode(hours: 0, minutes: 0, seconds: 10, frames: 1, rate: .fps30), at: 5.033)
+        #expect(engine.current?.number == 1)
     }
 
     @Test func listEditsKeepCurrentCueAndReleaseRemovedValues() {
