@@ -329,6 +329,9 @@ export interface LiveDoc {
     port: number;
     tlsFingerprint: string;
     bonjour: string;
+    /** B183: every listener the engine started (HTTPS, Art-Net, sACN, OSC, CITP; HTTPS alone with --no-network); error:
+     * why it does not listen ("…, trying again"), null while it does. Absent from an older engine. */
+    listeners?: { name: string; error: string | null }[];
   };
   /** refused (B210): the last OSC or MIDI command the engine refused, as its OSC message, replaced by a newer one; null
    * once that command is accepted from OSC/MIDI, 60 s after its last logged refusal, or (show.mode) once show mode is on. */

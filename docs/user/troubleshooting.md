@@ -118,7 +118,8 @@ port is held. A port held by another program
 again", "sACN port not bound: …; trying again" or "OSC UDP failed; trying again", the engine runs without that
 listener and tries again every 5 s at most, so it listens again within 5 s
 of that program quitting; the readiness items **Art-Net port 6454
-available**, **sACN port 5568 available** and **OSC port 8000 available** warn meanwhile ([known limitations](reference/known-limitations.md#show-mode-and-the-machine)).
+available**, **sACN port 5568 available** and **OSC port 8000 available** warn meanwhile, and System › Network › Listeners
+reads "not listening: …" for it ([known limitations](reference/known-limitations.md#show-mode-and-the-machine)).
 The OSC item covers TCP 8000 too: a program that holds only TCP 8000 (a
 development web server, say) keeps it on a warning while OSC over UDP
 works; "OSC TCP listening" in the log says when TCP is back.

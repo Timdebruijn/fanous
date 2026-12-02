@@ -30,6 +30,7 @@
       uptimeSeconds: app.live.engine.uptimeSeconds,
     }),
   );
+  const citpDown = $derived(sys.listeners?.some((l) => l.name === 'CITP' && l.error !== null) ?? false);
   const outputName = (id: number) => app.project.outputs.find((o) => o.id === id)?.name ?? `Output ${id}`;
 
   let readinessPanel: HTMLElement | undefined = $state();
@@ -200,6 +201,12 @@
       </dd>
       <dt>Port</dt>
       <dd class="mono">{sys.port}</dd>
+      <dt>Listeners</dt>
+      <dd class="mono wrap">
+        {#each sys.listeners ?? [] as listener (listener.name)}
+          <div class:yellow={listener.error !== null}>{listener.name} {listener.error === null ? 'listening' : `not listening: ${listener.error}`}</div>
+        {:else}—{/each}
+      </dd>
       <dt>Bonjour</dt>
       <dd class="mono wrap">{sys.bonjour || '—'}</dd>
       <dt>TLS fingerprint</dt>
@@ -217,7 +224,7 @@
           TCP {app.live.citp.port} · {plural(app.live.citp.clients.length, 'console')} · {plural(app.live.citp.streams, 'stream')}
           {#each app.live.citp.clients as client (client)}<div>{client}</div>{/each}
         {:else}
-          not running
+          {citpDown ? 'not listening' : 'not running'}
         {/if}
       </dd>
     </dl>
