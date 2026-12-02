@@ -83,19 +83,6 @@ struct GeneratorTests {
         #expect(Self.pixel(first, flag.x, flag.y).g != Self.pixel(second, flag.x, flag.y).g, "frame flag did not alternate")
     }
 
-    /// B332: the generators' clock keeps 60 fps steps even 20 hours in: every step between 16.6 and 16.8 ms. Wrapped at a
-    /// day it stepped by 3.9 ms grains after 9.1 h (15.6 or 19.5 ms), the test card's motion bar judders.
-    @Test func generatorClockStepsEvenlyAfterHours() {
-        for start: Double in [0, 9.2 * 3600, 20 * 3600] {
-            for i in 0..<120 {
-                let (a, b) = (start + Double(i) / 60, start + Double(i + 1) / 60)
-                var step = Double(Compositor.generatorTime(b)) - Double(Compositor.generatorTime(a))
-                if step < 0 { step += 60 }  // across the wrap
-                #expect(abs(step - 1.0 / 60) < 0.0001, "at \(a) s: a step of \(step * 1000) ms")
-            }
-        }
-    }
-
     @Test func timeDigitsAreLaidOutAsHoursMinutesSecondsFrames() {
         var u = GeneratorUniforms()
         u.putTime(h: 12, m: 34, s: 56, f: 7, at: 0)
@@ -150,5 +137,35 @@ struct GeneratorTests {
         let (_, id) = try Self.render(nil, pattern: TestPattern.outputID.rawValue, context: context)
         #expect(Self.pixel(id, 480, 270).r > 240 && Self.pixel(id, 480, 270).g > 240, "\(Self.pixel(id, 480, 270))")
         #expect(Self.pixel(id, 300, 270).r < 200, "background is the output colour, not white")
+    }
+}
+
+/// B332: the generators' clock, arithmetic only (on the `--hosted` list, unlike the GPU suite above).
+struct GeneratorClockTests {
+    /// 60 fps steps stay even after hours: every step between 16.6 and 16.8 ms, also across the wrap (9.2 h + 59 s steps
+    /// over a multiple of 60 s). Wrapped at a day it stepped by 3.9 ms grains after 9.1 h (15.6 or 19.5 ms), and the test
+    /// card's motion bar juddered.
+    @Test func generatorClockStepsEvenlyAfterHours() {
+        for start: Double in [0, 9.2 * 3600, 9.2 * 3600 + 59, 20 * 3600] {
+            for i in 0..<120 {
+                let (a, b) = (start + Double(i) / 60, start + Double(i + 1) / 60)
+                var step = Double(Compositor.generatorTime(b)) - Double(Compositor.generatorTime(a))
+                if step < 0 { step += Compositor.generatorTimeWrap }  // across the wrap
+                #expect(abs(step - 1.0 / 60) < 0.0001, "at \(a) s: a step of \(step * 1000) ms")
+            }
+        }
+    }
+
+    /// Every use of `g.time` in the generator shader is one whose period divides the wrap: the colour sweep (`* 0.05`,
+    /// 20 s) and the test card's bar (`fract`, 1 s). A new use fails here until its period is checked against the wrap.
+    @Test func theWrapIsAWholeNumberOfEveryShaderPeriod() {
+        let uses = ShaderSource.metal.components(separatedBy: "\n").filter { $0.contains("g.time") }
+        let periods: [(expression: String, seconds: Double)] = [("g.time * 0.05", 20), ("fract(g.time)", 1)]
+        #expect(uses.count == periods.count, "\(uses)")
+        for line in uses { #expect(periods.contains { line.contains($0.expression) }, "unchecked use of g.time: \(line)") }
+        for period in periods {
+            let cycles = Compositor.generatorTimeWrap / period.seconds
+            #expect(cycles == cycles.rounded(), "\(period.expression): \(cycles) cycles per wrap")
+        }
     }
 }
