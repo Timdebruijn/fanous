@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- Engine: a preview encoder session the system invalidates is made again on the next frame; before, the H.264 preview stayed frozen while any H.264 viewer was left (B332) (PR #660)
+- Engine: a preview encoder session the system invalidates, or whose encode call refuses a frame as invalid, is made again (at once, then at most once a second while new ones keep failing, the loss logged once); before, the H.264 preview stayed frozen while any H.264 viewer was left (B332) (PR #660)
 - Engine and web UI: in show mode the watchdog can be turned off (`watchdog.set` with null; System › Machine › Watchdog greys every other choice there), so an engine it keeps ending can be stopped from doing so without leaving show mode; a bound is still refused in show mode, and the show lock refuses both; Off holds for the run even when `settings.json` cannot be written (PR #649)
 - Docs: retake the Outputs screen pictures for the fourth tab (Audio): getting-started output, canvases, outputs, wall wizard, wall panel, corner pin, masks, screens-warp, README outputs-warp and the tour.gif warp frame; also the readiness list (30 items), the System screen and Machine panel pictures (with the Watchdog row) and the tour.gif System frame, and the Universes settings picture (Two Art-Net senders) (PR #640)
 - Docs: DESIGN §12 says the Outputs screen has four tabs and that the audio device sits on its Audio tab, not on System: the tab (output device and offset) is built, the output pair per layer is not (B76) (PR #648)
