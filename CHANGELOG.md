@@ -10,6 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- Live feed: the DMX part of the live document is built directly instead of through JSONEncoder and back, 0.25 ms instead of 39 ms per 10 Hz tick at 16 layers and 0.75 ms instead of 111 ms at 32 (which took longer than the 100 ms between ticks); the document is unchanged (B24) (PR #626)
 - Readiness: a library volume that answers later than 3 seconds (a slow network mount) fails the free disk and library checks once instead of at every check: a later check shows the last answer, under a minute old, with ", answered N s ago in M s"; turning show mode on still needs an answer within 3 seconds, and a volume whose reads take more than about half a minute can still fail some checks (B231) (PR #595)
 - Readiness: a new item, Project folder writable (`home`; the live `show.readiness` list gains it), fails while the last project save or show-mode state write failed, when `~/Library/Application Support/Fanous` cannot be written, or when the volume of `~/Library/Application Support/Fanous` has less than 1 GB free (B188) (PR #600)
 - After a crash or Engine › Restart Engine in show mode the values the UI, OSC and MIDI set come back, and each layer plays its clip on from where it was, up to a second back (B334) (PR #608)
