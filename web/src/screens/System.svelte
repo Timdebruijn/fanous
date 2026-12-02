@@ -12,7 +12,7 @@
   import { modeText } from '../lib/outputs';
   import { LOCKED_TITLE } from '../lib/patch-screen';
   import { app, can, cmd } from '../lib/state.svelte';
-  import { OPERATOR_TITLE, ageText, headerCaption, memoryText, outputTone, plural, readinessBadge, readinessSummary, resumedDetail, resumedText, stampText, thermalTone } from '../lib/system';
+  import { OPERATOR_TITLE, ageText, citpIdleText, listenerLines, headerCaption, memoryText, outputTone, plural, readinessBadge, readinessSummary, resumedDetail, resumedText, stampText, thermalTone } from '../lib/system';
 
   const show = $derived(app.live.show);
   const sys = $derived(app.live.system);
@@ -30,7 +30,6 @@
       uptimeSeconds: app.live.engine.uptimeSeconds,
     }),
   );
-  const citpDown = $derived(sys.listeners?.some((l) => l.name === 'CITP' && l.error !== null) ?? false);
   const outputName = (id: number) => app.project.outputs.find((o) => o.id === id)?.name ?? `Output ${id}`;
 
   let readinessPanel: HTMLElement | undefined = $state();
@@ -203,9 +202,7 @@
       <dd class="mono">{sys.port}</dd>
       <dt>Listeners</dt>
       <dd class="mono wrap">
-        {#each sys.listeners ?? [] as listener (listener.name)}
-          <div class:yellow={listener.error !== null}>{listener.name} {listener.error === null ? 'listening' : `not listening: ${listener.error}`}</div>
-        {:else}—{/each}
+        {#each listenerLines(sys.listeners) as line (line.text)}<div class={line.tone}>{line.text}</div>{/each}
       </dd>
       <dt>Bonjour</dt>
       <dd class="mono wrap">{sys.bonjour || '—'}</dd>
@@ -224,7 +221,7 @@
           TCP {app.live.citp.port} · {plural(app.live.citp.clients.length, 'console')} · {plural(app.live.citp.streams, 'stream')}
           {#each app.live.citp.clients as client (client)}<div>{client}</div>{/each}
         {:else}
-          {citpDown ? 'not listening' : 'not running'}
+          {citpIdleText(sys.listeners)}
         {/if}
       </dd>
     </dl>

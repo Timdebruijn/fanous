@@ -519,11 +519,12 @@ enable a network MIDI session, then choose it under Device or All sources.
 ## A CITP console does not see Fanous
 
 - System › Network, CITP line: "not running" means the CITP server did not
-  start (the log says "CITP start failed"), or its listener is down for the
-  moment ("CITP listener failed; trying again"): then consoles already
-  connected stay connected and may keep streaming, although the line hides
-  them until "CITP listening". Otherwise it shows the TCP port, the
-  consoles and the open streams.
+  start (the log says "CITP start failed"). "not listening" means its
+  listener is down for the moment ("CITP listener failed; trying again"),
+  and the Listeners line says why: consoles already connected stay
+  connected and may keep streaming, although the line hides them until
+  "CITP listening". Otherwise it shows the TCP port, the consoles and the
+  open streams.
 - Same subnet as the console, and multicast must pass the network (managed
   switches: check multicast settings); not with `--no-network`.
 - Firewall: `fanousd` needs outgoing UDP to 224.0.0.180 and 239.224.0.180

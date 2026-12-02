@@ -115,6 +115,23 @@ import Testing
         #expect(listeners() == [["name": "Art-Net", "error": .null], ["name": "OSC", "error": .null]])
     }
 
+    /// B183: the HTTPS server forwards its listener's failure (a TCP socket holds its port), and `live.system` carries
+    /// the list: empty for an engine that started no listener.
+    @Test func httpsReportsAHeldPortAndSystemCarriesTheListeners() async throws {
+        let holder = socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(holder) }
+        try #require(withSockaddr { bind(holder, $0, $1) } == 0 && listen(holder, 1) == 0)
+        let port = try #require(UDPSend.localPort(holder))
+        let server = try HTTPSServer(port: port, identity: try StateServerTests.makeIdentity(), webRoot: URL(fileURLWithPath: "/nonexistent"), logger: testLogger) { _ in
+            .text(200, "ok")
+        }
+        server.start()
+        defer { server.stop() }
+        #expect(await waitUntil { server.failure?.contains("Address already in use") == true }, "\(server.failure ?? "no failure")")
+        let engine = Engine(options: EngineOptions(webRoot: URL(fileURLWithPath: "/")), logger: testLogger)
+        #expect(engine.systemLive(addresses: [], interfaces: [])["listeners"] == .array([]))
+    }
+
     /// Failures in a row wait 10, 20, 40, 40 … ms (at least: a timer never fires early) and log one line; once a listener
     /// was ready, the next failure logs again, also with the same text. `make` counts the attempts.
     @Test func repeatedFailuresBackOffAndLogOncePerChange() async throws {

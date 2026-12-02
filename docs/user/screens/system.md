@@ -110,7 +110,7 @@ badge appears when a poll fails.
 |---|---|
 | Yellow banner | "Web UI open: the programmer role has no password, so anyone who can reach this address has full control. Set one under Roles and passwords." |
 | Host, Addresses, Port | Where the UI is: `https://<host>:<port>` |
-| Listeners | One line per listener the engine started (HTTPS, Art-Net, sACN, OSC, CITP; HTTPS alone with `--no-network`): "Art-Net listening", or in yellow "Art-Net not listening: …, trying again" while another program holds its port or the network is gone; the engine listens again by itself within 5 s ([Troubleshooting](../troubleshooting.md)) |
+| Listeners | One line per listener the engine started (HTTPS, Art-Net, sACN, OSC, CITP; HTTPS alone with `--no-network`): "Art-Net listening", or in yellow "Art-Net not listening: <error>, trying again" when the listener failed (another program holds its port, the network dropped): the engine makes it again by itself within 5 s; or "Art-Net not listening: waiting for a usable network: <error>" while macOS holds it until a network is up: it goes on by itself then ([Troubleshooting](../troubleshooting.md)). Without a list from the engine the line reads "—" |
 | Bonjour | The name the Mac announces, or "—" |
 | TLS fingerprint | The certificate's SHA-256 with **Copy**, to confirm a browser's warning |
 | Clients | "N connected · N lagging" |

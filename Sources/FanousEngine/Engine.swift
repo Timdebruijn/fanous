@@ -1354,7 +1354,7 @@ public final class Engine: @unchecked Sendable {
         ]
     }
 
-    private func systemLive(addresses: [String], interfaces: [NetworkInterface]) -> JSONValue {
+    func systemLive(addresses: [String], interfaces: [NetworkInterface]) -> JSONValue {  // internal: a test reads it (B183)
         let power = Readiness.powerState()
         let memory = Readiness.memoryHeadroom()
         let thermal = ProcessInfo.processInfo.thermalState
