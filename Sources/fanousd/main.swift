@@ -26,7 +26,7 @@ func usage() -> String {
                        directory (tests; next to another engine)
       --version        print the version and exit
     environment:
-      FANOUS_HOME=DIR  use DIR (absolute) instead of the home directory for Application Support, logs, cache, TLS
+      FANOUS_HOME=DIR  use DIR (absolute; anything else stops fanousd) instead of the home directory for Application Support, logs, cache, TLS
                        (keychain tag included) and the default library (DIR/Library/..., DIR/Movies/Fanous Library)
       FANOUS_LOG=debug debug logging
     """
@@ -110,6 +110,10 @@ while let argument = arguments.next() {
     }
 }
 
+// Before anything under the home is opened (directories, engine.lock, the log, TLS, settings, project): a FANOUS_HOME
+// that cannot be used would otherwise run this engine on the user's real home
+if let problem = AppPaths.homeOverrideProblem { die("\(problem); fanousd not started") }
+
 // B268: launchd starts agents with a soft open-file limit of 256, a shell with a far higher one. Every start gets the
 // same, so a test instance sees what the installed engine sees: OPEN_MAX (10240), or the hard limit if that is lower.
 // NSFileHandle's +initialize raises the soft limit by a rule of its own (measured: 256 to 2560, 10240 to 12544), so
@@ -146,7 +150,6 @@ let logger = Logging.Logger(label: "fanousd")
 getrlimit(RLIMIT_NOFILE, &files)
 logger.info("open files limit", metadata: ["limit": "\(files.rlim_cur)", "at launch": "\(launchFiles)"])
 if let filesError { logger.warning("open files limit not raised", metadata: ["error": "\(filesError)"]) }
-if let problem = AppPaths.homeOverrideProblem { logger.warning("\(problem)") }
 if let home = AppPaths.homeOverride { logger.notice("FANOUS_HOME: data, logs, TLS and the default library under \(home.path)") }
 var scene: SceneConfig?
 if let sceneFile {

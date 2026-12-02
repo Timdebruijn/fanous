@@ -170,7 +170,7 @@ fanousd ingest DIR OUT.mov [--fps N] [--codec prores4444|prores422hq|prores422|h
 | `--foreground` | Accepted for scripts; the engine runs attached to the terminal either way when started by hand |
 | `--no-network` | No Art-Net, sACN, OSC, CITP or Bonjour; HTTPS on 127.0.0.1 only; sync only on a port other than 8002 named in `settings.json`, on 127.0.0.1 (one that differs from the installed engine's port, if that was changed, is up to you); the Syphon canvas is not announced, so no other app (and no other engine) can list it. For tests and a second engine on one Mac |
 | `--scene FILE` | A JSON scene whose canvas size, frame rate, layer count, media, Who controls and library win over the project for this run (developers; see `docs/DEVELOPMENT.md`) |
-| `FANOUS_HOME=DIR` | Every path above under `DIR` instead of `~` (absolute path, else ignored with a warning) |
+| `FANOUS_HOME=DIR` | Every path above under `DIR` instead of `~` (an absolute path; with anything else the engine does not start and says why) |
 | `FANOUS_LOG=debug` | Debug logging; in show mode warnings and errors only, as without it |
 
 Exit codes: 0 after SIGTERM or SIGINT, 64 for a wrong argument, 75 when

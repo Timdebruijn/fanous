@@ -34,8 +34,8 @@ scripts/bundle.sh                # dist/Fanous.app (ad-hoc signed; CODESIGN_IDEN
 ```
 
 An isolated engine (tests, a second engine next to a running one):
-`FANOUS_HOME=DIR` (an absolute path; anything else is ignored with a warning,
-and `reset-tls` then refuses) puts everything the engine keeps under `DIR`
+`FANOUS_HOME=DIR` (an absolute path; with anything else `fanousd`, `reset-tls`
+and `fanous-bench` stop before they touch a file, exit status 64) puts everything the engine keeps under `DIR`
 instead of the home directory (`DIR/Library/Application Support/Fanous`,
 `DIR/Library/Logs/Fanous`, the TLS identity, the cache and the default library
 `DIR/Movies/Fanous Library`); a keychain-stored TLS key gets a tag of its own
