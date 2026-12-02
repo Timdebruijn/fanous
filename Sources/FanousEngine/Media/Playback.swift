@@ -596,6 +596,12 @@ public final class MediaLoader: @unchecked Sendable {
     /// never more, and with that many on volumes that do not answer, further file opens wait until one does.
     var maxOpens = 4
     var maxOpenThreads = 8
+    /// B365: open threads alive on one named root at most (`volume(of:)`: an external volume, a share, a cloud folder),
+    /// given-up ones included, so the threads stuck on one that went away leave the rest of `maxOpenThreads` to the
+    /// others: an operator who steps through clips on it does not stop every layer's file opens, a healthy local disk's
+    /// included. The boot disk is held by `maxOpenThreads` alone, as before. 4: half the total, and `maxOpens`, so one
+    /// healthy root keeps the concurrency measured for B277 (reasoning, not a measurement of its own).
+    var maxOpenThreadsPerVolume = 4
     /// B440: the open's marker stays until the decoder has decoded this many frames: its first ring fill, the frames a
     /// selection decodes back to back (a frozen or paused clip decodes exactly these and then sleeps); the ring's capacity.
     var markedFrames: Int
@@ -618,6 +624,9 @@ public final class MediaLoader: @unchecked Sendable {
     /// second thread on it: a selection rolled back and forth between the clip a layer plays and a file on a slow volume
     /// would otherwise start a thread at every return and take all `maxOpenThreads` in a few rolls.
     private var left: [(layer: Int, open: Open)] = []
+    /// Loader thread (B514): the given-up opens in `left` a layer took back because no fresh open could start; a fresh
+    /// one starts for it once one can.
+    private var tookBack = Set<Int>()
     /// Loader thread: the id of each layer's newest open (file or not). An answer is played only when its id is the
     /// newest and the layer still wants its key, so neither an older open nor one the layer has moved away from (a
     /// selection still waiting for a slot) replaces the last selection.
@@ -625,6 +634,8 @@ public final class MediaLoader: @unchecked Sendable {
     private var lastID = 0
     /// Loader thread: open threads started whose answer has not been taken. Tests only read it, between `pass()` calls.
     private(set) var openThreads = 0
+    /// Loader thread (B365): `openThreads` by `volume(of:)` (named roots only); a root with none has no entry.
+    private var volumeThreads: [String: Int] = [:]
     /// Loader thread (B42): the opens `giveUpLateOpens` logged "media open not answering" for, until their answer is
     /// taken: its line ends that one at warning. An open the layer left for another selection logged nothing.
     private var notAnswering = Set<Int>()
@@ -917,6 +928,14 @@ public final class MediaLoader: @unchecked Sendable {
                 if failed, opening[i] == nil, loaded[i] == shown[i], blank[i] { loaded[i] = .max }  // never a packed key: opened again below
             }
             let want = layer.wanted.load(ordering: .relaxed)
+            // B514 residual: a given-up open taken back while no fresh open could start gives way to a fresh one once
+            // one can (its thread may never return); as on main, where the selection waited for that free open
+            if want == loaded[i], opening[i] == nil, tookBack.contains(newest[i]),
+                let url = left.last(where: { $0.open.id == newest[i] })?.open.url, canStartOpen(url)
+            {
+                tookBack.remove(newest[i])
+                loaded[i] = .max  // never a packed key: opened afresh below
+            }
             guard want != loaded[i] else {
                 // back to what it has while a selection waited for a free open (B366): its "is waiting" goes; a
                 // selection given up before (loaded, not shown) says again that it has not come
@@ -955,6 +974,7 @@ public final class MediaLoader: @unchecked Sendable {
                     let open = left[k].open
                     (loaded[i], newest[i], waiting[i]) = (want, open.id, nil)
                     if notAnswering.contains(open.id) {
+                        tookBack.insert(open.id)
                         notCome(i, open.key, "\(open.url.lastPathComponent) is not answering: the volume is slow or gone")
                     } else {
                         left.remove(at: k)
@@ -1006,9 +1026,11 @@ public final class MediaLoader: @unchecked Sendable {
         }
     }
 
-    /// Loader thread: a fresh open of `file` could start now: an in-deadline slot and a thread are free.
+    /// Loader thread: a fresh open of `file` could start now: an in-deadline slot and a thread are free, and its named
+    /// root (B365) has a thread to spare.
     private func canStartOpen(_ file: URL) -> Bool {
         opening.count(where: { $0 != nil }) < maxOpens && openThreads < maxOpenThreads
+            && Self.volume(of: file).map({ volumeThreads[$0, default: 0] < maxOpenThreadsPerVolume }) ?? true
     }
 
     /// Loader thread (B514): the layer stops waiting for its open in flight, which `left` keeps until it answers.
@@ -1018,6 +1040,30 @@ public final class MediaLoader: @unchecked Sendable {
         left.append((layer, open))
     }
 
+    /// B365: the named root a file is on for the open budget, by its path alone (a `stat` or a volume lookup on a share
+    /// that went away blocks the loader thread like the open does): `/volumes/<name>` (external disks, shares mounted
+    /// by the Finder), `/users/<user>/library/cloudstorage/<name>` (File Provider folders: OneDrive, Dropbox, Google
+    /// Drive) or `/net/<host>` (autofs), lowercased (these names are on the case-insensitive boot disk); nil for
+    /// everything else, the boot disk.
+    /// ponytail: two named roots that both stop answering still take all 8 threads, as one did before; a mount
+    /// elsewhere (a mount point in a home folder), iCloud Drive and Desktop & Documents placeholders, or a library root
+    /// that is a symlink to another disk count as the boot disk (no cap of their own); `/Volumes/Macintosh HD` is the
+    /// boot disk but counts as a named root; a live but slow named root that is the show's primary storage (an external
+    /// SSD) has at most 4 open threads alive where it had 8 (opens within their deadline were 4 at a time already); `.`
+    /// and `..` are not folded (`/Volumes/A/../B` counts as A). Resolve the root once at the library's scan (it already
+    /// calls `realpath` there) if that bites.
+    static func volume(of url: URL) -> String? {
+        let parts = url.path.lowercased().split(separator: "/")
+        let named =
+            switch parts.first {
+            case "volumes", "net": 2
+            case "users" where parts.count > 3 && parts[2] == "library" && parts[3] == "cloudstorage": 5
+            default: 0
+            }
+        guard named > 0, parts.count >= named else { return nil }
+        return "/" + parts.prefix(named).joined(separator: "/")
+    }
+
     /// Loader thread (B277): opens `url` for `layer` on a thread of its own; `takeAnswers` finishes it.
     private func startOpen(_ key: MediaKey, url: URL, layer: Int) {
         lastID += 1
@@ -1025,6 +1071,7 @@ public final class MediaLoader: @unchecked Sendable {
         newest[layer] = id
         opening[layer] = (id, key, url, .now + openDeadline, fileStamp?(key))
         openThreads += 1
+        if let volume = Self.volume(of: url) { volumeThreads[volume, default: 0] += 1 }
         let audio = mixer.map { layer * 2 + 1 < $0.channels.count } ?? false
         let openFile = openFile, answers = answers, wake = wake, marking = marking
         let thread = Thread {
@@ -1065,11 +1112,15 @@ public final class MediaLoader: @unchecked Sendable {
         for answer in taken {
             let i = answer.layer
             openThreads -= 1
+            if let volume = Self.volume(of: answer.url) {
+                volumeThreads[volume] = volumeThreads[volume].flatMap { $0 > 1 ? $0 - 1 : nil }
+            }
             let givenUp = opening[i]?.id != answer.id  // given up, or left for another selection
             let logged = notAnswering.remove(answer.id) != nil  // "not answering" was logged for it
             let stamp = givenUp ? nil : opening[i]?.stamp
             if !givenUp { opening[i] = nil }
             left.removeAll { $0.open.id == answer.id }
+            tookBack.remove(answer.id)
             guard answer.id == newest[i], layers[i].wanted.load(ordering: .relaxed) == answer.key.packed else {
                 // the layer wants something else, read again by the layers' loop below (it can move back to this key
                 // meanwhile). B514: `loaded` becomes what the layer shows, so a selection of that keeps it playing and any
