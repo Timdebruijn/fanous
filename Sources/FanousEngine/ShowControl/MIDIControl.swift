@@ -505,8 +505,8 @@ final class MIDISourceListener: @unchecked Sendable {
         }
     }
 
-    /// On the main thread. A refusal that comes once `stop()` has run (CoreMIDI can take a while to refuse) reports and
-    /// logs nothing: the stopped input's status stays cleared. Checked on `queue`, so `stop()` comes wholly before or after.
+    /// On the main thread. A refusal that comes once `stop()` has run (stopped while CoreMIDI was making the client) reports
+    /// and logs nothing. Checked on `queue`, so `stop()` comes wholly before or after.
     private func fail(_ error: String) {
         guard queue.sync(execute: { () -> Bool in
             if stopped { return false }

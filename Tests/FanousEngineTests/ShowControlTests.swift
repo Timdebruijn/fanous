@@ -831,8 +831,8 @@ struct ShowControlTests {
         #expect(engine.mtc == nil, "an input was started after the stop")
     }
 
-    /// A client CoreMIDI refuses once `stop()` has run (the refusal can take a while on a loaded Mac) wrote its error on
-    /// the stopped input and logged it after the stop; `noTimecodeInputStartsAfterTheEngineStopped` failed on that twice in
+    /// A client CoreMIDI refuses once `stop()` has run (stopped while the client was being made) wrote its error on the
+    /// stopped input and logged it after the stop; `noTimecodeInputStartsAfterTheEngineStopped` failed on that twice in
     /// four full runs. A refusal while the input runs is still its status. Started on the main thread, so the listener's
     /// open, and the refusal, have run when `start` returns.
     @Test(arguments: [false, true])
