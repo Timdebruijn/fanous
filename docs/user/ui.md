@@ -152,12 +152,21 @@ On an iPad in either orientation everything is there.
     values and redo the edit by hand." (another browser changed the same thing
     after your edit)
   - "The value was not accepted — check it and try again."
+  - "The last cue in the list is current — Back or Go to fires another one."
+    (under "no next cue": GO at the last cue)
+  - "No cue before the current one — GO fires the next cue, Go to any other."
+    (under "no previous cue": Back at the first cue, or before any)
+  - "No cue has that number — check it against the cue list." (under "no
+    cue 7": a go-to of a number no cue has, from Go to this cue after the
+    cue was removed elsewhere, or a script)
   - "The engine does not know this command — the UI and the engine may be
     different versions; reload the page."
 
   "Top bar" in these texts is the status bar. The banner goes after 10
-  seconds, or with **Dismiss**. **Recent messages** lists the last 20 with
-  their time, so a refusal you missed can be read back.
+  seconds after the last refusal, or with **Dismiss**. **Recent messages**
+  lists the last 20 with their time, so a refusal you missed can be read
+  back; the same refusal again (GO pressed again at the last cue) keeps one
+  row and renews its time.
 - **Yellow banner "Connecting to the engine…"** on the first load, or
   "Engine unreachable: …; retrying". **Red "Connection lost · … · values shown
   are stale"** when the connection dropped after it was up: the numbers on

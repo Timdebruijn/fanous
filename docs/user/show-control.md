@@ -34,10 +34,15 @@ are the programmer's and are refused while the show is locked
   second line says which ("Next: 3 Band walk-in", or "Next: no further
   cue"). Before the first GO the next cue is the first in the list. Space
   also fires GO, except while you type in a field or a dialog is open;
-  after a click on a button Space still means GO.
+  after a click on a button Space still means GO. At the last cue GO fires
+  nothing and the yellow banner says so ("no next cue"); pressing GO
+  again keeps that one banner up, it does not stack.
 - **Back** fires the cue before the current one, by its own values only: it
   does not undo what later cues set. The next GO then continues after it.
-  It sits at the far right so it is not hit by mistake.
+  It sits at the far right so it is not hit by mistake. At the first cue
+  (or before any) the banner says "no previous cue".
+- A Go to a number no cue has shows the banner "no cue 7" (the Go to
+  button itself stays off until the number is a cue's).
 - **Cue no.** and **Go to** fire the cue with that number, in any
   direction, and make it current; the caption names the cue or says "no
   such cue".
