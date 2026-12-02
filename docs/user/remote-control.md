@@ -198,6 +198,10 @@ simplest route, a fixed target:
    change under the prefix, and the answer to every `/get`, goes to that
    port for as long as the engine runs. There is no field for it on the
    System screen.
+4. A value goes out when it changes: if Companion starts after the
+   engine, its variables stay empty until each value changes. Let a
+   trigger at Companion's startup send `/fanous/cue/get`; the answer fills
+   them.
 
 Or subscribe, when you cannot edit the file: a trigger that runs every 30
 seconds sends *Send message* `/fanous/subscribe` with the arguments

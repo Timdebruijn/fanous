@@ -114,6 +114,13 @@ an optional `prefix`, read at engine start) gets every change under its
 prefix for as long as the engine runs, plus the answers to every `/get`
 from anyone; it is not counted in the 16 and never expires. A prefix
 outside `/fanous` makes the target ignored, with a warning in the log.
+A value goes out when it changes: a console that starts after the engine
+has nothing for a value until it changes, unless it asks with a `/get`
+at start (`/fanous/cue/get` answers with every `/fanous/cue` address).
+A target given by its address also gets everything under its prefix once
+at the first message it sends from its feedback port after the engine
+started (any message, `/fanous/ping` for example); a console that restarts
+later on the same port does not, so `/get` is the dependable way.
 
 Readable addresses:
 
