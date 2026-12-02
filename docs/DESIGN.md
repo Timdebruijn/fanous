@@ -371,11 +371,13 @@ display link's `targetTimestamp`:
 - File opens (B277): the media loader thread resolves every selection; a
   movie or still file is opened on a thread of its own
   (`org.fanous.media.open`), normally 4 at a time (a layer that leaves its
-  open for a clear or a live input frees its slot while that thread may still
-  run) and never more than 8 threads, so a file on a slow or gone volume holds
-  up only its layer. A selection that is not a file (clear, a generator, a
-  live input) is handed over at once, also while a file opens; a further file
-  selection waits for the layer's open in flight. Until a file's playback is
+  open for a clear, a live input or the clip it plays frees its slot while
+  that thread may still run) and never more than 8 threads, so a file on a
+  slow or gone volume holds up only its layer. A selection that is not a file
+  (clear, a generator, a live input) is handed over at once, also while a file
+  opens, and so is a selection of what the layer plays while a newer file has
+  not come: the layer goes back to it without opening it again (B514); a
+  further file selection waits for the layer's open in flight. Until a file's playback is
   handed over, the loader's books (the live input a layer shows, its status)
   stay on what the layer shows, and a library change reopens a missing
   number or a failed open only on a layer whose selection is what it shows
