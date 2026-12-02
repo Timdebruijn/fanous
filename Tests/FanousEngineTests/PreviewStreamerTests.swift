@@ -8,6 +8,7 @@ import Logging
 import Metal
 import Synchronization
 import Testing
+import VideoToolbox
 
 @testable import FanousEngine
 
@@ -47,31 +48,78 @@ struct PreviewStreamerTests {
         #expect(streamer.framesIn.load(ordering: .relaxed) == 1 + 4)
     }
 
-    /// B332: a session the system invalidates (its encoder service went away) refuses every frame; the streamer drops it
-    /// and makes a new one, whose first frame is a key frame with its description. Before, H.264 stayed dead while any
-    /// H.264 viewer was left.
-    @Test func anInvalidatedEncoderIsMadeAgain() async throws {
-        let context = try MetalContext()
-        let (compositor, parameters) = try makeCompositor(context, size: (320, 180))
-        let streamer = try PreviewStreamer(context: context, width: 320, height: 180, fps: 30, canvasFPS: 60, parameters: parameters, logger: testLogger)
-        let frames = Mutex<[(key: Bool, avcC: Bool)]>([])
-        streamer.onFrame = { payload, avcC in frames.withLock { $0.append((payload[0] == 1, !avcC.isEmpty)) } }
-        streamer.alwaysEncode = true
-        compositor.previewTap = { canvas, buffer, target, _ in streamer.tap(canvas: canvas, commandBuffer: buffer, target: target) }
-        var ticks = 0
+    /// The real compositor and tap with a streamer that always encodes; `frames` holds each delivered frame's key flag.
+    final class EncoderRig: @unchecked Sendable {
+        let compositor: Compositor
+        let streamer: PreviewStreamer
+        let frames = Mutex<[Bool]>([])
+        let clock = Mutex(ContinuousClock.now)
+        let ticks = Mutex(0)
+
+        init() throws {
+            let context = try MetalContext()
+            let (compositor, parameters) = try makeCompositor(context, size: (320, 180))
+            let streamer = try PreviewStreamer(context: context, width: 320, height: 180, fps: 30, canvasFPS: 60, parameters: parameters, logger: testLogger)
+            (self.compositor, self.streamer) = (compositor, streamer)
+            streamer.onFrame = { [weak self] payload, _ in self?.frames.withLock { $0.append(payload[0] == 1) } }
+            streamer.alwaysEncode = true
+            streamer.now = { [weak self] in self?.clock.withLock { $0 } ?? .now }
+            compositor.previewTap = { canvas, buffer, target, _ in streamer.tap(canvas: canvas, commandBuffer: buffer, target: target) }
+        }
+
+        /// One tick at 60 fps (every second one is a preview frame).
+        func tick() {
+            let n = ticks.withLock { n in defer { n += 1 }; return n }
+            compositor.tick(target: 1 + Double(n) / 60, drawable: nil)
+        }
+
+        /// Ticks until `done` holds (at most 60 s).
         func run(until done: () -> Bool) async -> Bool {
             await waitUntil(.seconds(60)) {
-                compositor.tick(target: 1 + Double(ticks) / 60, drawable: nil)
-                ticks += 1
+                tick()
                 return done()
             }
         }
-        #expect(await run { streamer.hasEncoder && frames.withLock { $0.count } >= 2 }, "no frames from the first session")
-        streamer.invalidateSessionAsTheSystemWould()
-        let before = frames.withLock { $0.count }
-        #expect(await run { frames.withLock { $0.count } > before }, "no frame after the session was invalidated")
-        let next = try #require(frames.withLock { $0.dropFirst(before).first })
-        #expect(next.key && next.avcC, "the new session starts at a key frame with its description")
+
+        /// Ticks until `count` more frames went through the preview queue: a window counted in frames, not in time.
+        func run(previewFrames count: Int) async {
+            let target = streamer.framesIn.load(ordering: .relaxed) + count
+            _ = await run { streamer.framesIn.load(ordering: .relaxed) >= target && streamer.framesInFlight == 0 }
+        }
+    }
+
+    /// B332: a session invalidated from outside refuses every frame through its callback (-12903); the streamer drops it
+    /// and makes a new one at once (the first remake is not held), whose frames arrive again from a key frame. Before,
+    /// H.264 stayed dead while any H.264 viewer was left.
+    @Test func anInvalidatedEncoderIsMadeAgain() async throws {
+        let rig = try EncoderRig()
+        #expect(await rig.run { rig.streamer.hasEncoder && rig.frames.withLock { $0.count } >= 2 }, "no frames from the first session")
+        rig.streamer.invalidateSessionAsTheSystemWould()
+        // a frame the old session finished just before may still arrive: wait for a key frame after this point
+        let before = rig.frames.withLock { $0.count }
+        #expect(await rig.run { rig.frames.withLock { $0.dropFirst(before).contains(true) } }, "no key frame after the session was invalidated")
+        #expect(rig.streamer.recovery == (1, 1))
+    }
+
+    /// B332: an encode call that itself returns -12903 (its callback never runs) drops the session too. Sessions made again
+    /// are at most one per `remakeEvery` on the streamer's clock, so sessions that keep going invalid are not made per
+    /// frame, and the loss is logged once until a frame is delivered again.
+    @Test func aRefusedEncodeDropsTheSessionAndRemakesAreBounded() async throws {
+        let rig = try EncoderRig()
+        #expect(await rig.run { rig.streamer.hasEncoder && rig.frames.withLock { $0.count } >= 2 })
+        rig.streamer.refuseEncodes(kVTInvalidSessionErr)
+        // dropped, made again at once (the first remake), refused again, dropped: then held on a clock that stands still
+        #expect(await rig.run { rig.streamer.recovery.remakes == 1 && !rig.streamer.hasEncoder })
+        await rig.run(previewFrames: 20)
+        #expect(rig.streamer.recovery == (1, 1), "a remake within the bound, or a second loss line")
+        #expect(!rig.streamer.hasEncoder)
+        rig.clock.withLock { $0 += .seconds(1) }
+        #expect(await rig.run { rig.streamer.recovery.remakes == 2 }, "no remake once the bound passed")
+        rig.streamer.refuseEncodes(nil)
+        rig.clock.withLock { $0 += .seconds(1) }
+        let before = rig.frames.withLock { $0.count }
+        #expect(await rig.run { rig.frames.withLock { $0.dropFirst(before).contains(true) } }, "no key frame once the encoder takes frames again")
+        #expect(rig.streamer.recovery.lossesLogged == 1)
     }
 
     /// B42: a subscriber that joins a running stream (a viewer moved at a show-mode entry or leave, a rebalance) gets no
