@@ -260,7 +260,8 @@ import Testing
     /// the subscriber's among them, are cancelled; its feedback goes on from a port of its own before it sends anything
     /// (B352: the connection took the OSC listener's port and waited with EADDRINUSE, 19 of 20 runs got nothing); the
     /// new listener takes datagrams on the same port, and once the controller sends again its feedback comes from the
-    /// OSC port, on its new flow.
+    /// OSC port, on its new flow. Each switch of the path also sends its values once more (B555): the value current at
+    /// that tick may come before the change, and nothing else.
     @Test func aSubscriberGetsFeedbackAgainAfterARecreate() async throws {
         let picked = try holdUDP()  // a free port, picked by the kernel
         close(picked.fd)
@@ -291,32 +292,46 @@ import Testing
         #expect(await waitUntil { store.queue.sync { osc.flows.flows.isEmpty } }, "flows of the failed listener left")
         #expect(await waitUntil { osc.failure == nil && osc.udp.listener !== old && osc.boundUDPPort == port }, "\(osc.failure ?? "no failure")")
         box.state.withLock { $0["/fanous/cue/current"] = [.float32(3)] }
+        let one = OSCMessage("/fanous/cue/current", [.float32(1)])
+        let three = OSCMessage("/fanous/cue/current", [.float32(3)])
+        let two = OSCMessage("/fanous/cue/current", [.float32(2)])
+        let pong = OSCMessage("/fanous/pong")
+        /// What comes at P until `wanted` has, with the port each message came from (pongs of earlier probes left out).
+        func messages(after seen: [(OSCMessage, UInt16)] = [], until wanted: OSCMessage) -> [(OSCMessage, UInt16)] {
+            var seen = seen
+            while !seen.contains(where: { entry in entry.0 == wanted }), let datagram = Self.receive(p, timeout: Self.first) {
+                let messages = datagram.0.map(OSCFeedbackServerTests.Client.flatten) ?? []
+                seen += messages.filter { message in message != pong }.map { message in (message, datagram.1) }
+            }
+            return seen
+        }
         // a send before the new connection is ready is queued and sent at ready, not lost (30 of 30 runs under 8 busy
         // processes: sent at `setup`, completed without error at `ready`), and a loaded Mac (load 60 to 100) took more than
-        // 10 s to get there: wait for the first datagram as long as `first` allows. Anything else that arrives first fails it.
-        let silent = try await offPool { Self.receive(p, timeout: Self.first) }
-        #expect(silent?.0.map(OSCFeedbackServerTests.Client.flatten) == [OSCMessage("/fanous/cue/current", [.float32(3)])], "no feedback before the controller sent again")
-        #expect(silent.map { $0.1 != port } == true)
+        // 10 s to get there: wait for the change as long as `first` allows. The release resyncs P first (B555): the value
+        // of that tick may come before the change; anything else fails it.
+        let silent = try await offPool { messages(until: three) }
+        #expect(silent.map(\.0) == [three] || silent.map(\.0) == [one, three], "feedback before the controller sent again: \(silent.map(\.0))")
+        #expect(silent.allSatisfy { entry in entry.1 != port })
 
-        let (pong, from) = try await offPool { () -> (OSCPacket?, UInt16) in
+        // P sends again: the pong from the OSC port; its new flow replaced the connection of our own, so its values
+        // come once more over the flow (B555), before or after the pong
+        let (pongFrom, early) = try await offPool { () -> (UInt16?, [(OSCMessage, UInt16)]) in
+            var early: [(OSCMessage, UInt16)] = []
             for _ in 0..<(Int(Self.first) * 10) {
                 p.send(OSCMessage("/fanous/ping"), to: port)
-                if let reply = Self.receive(p, timeout: 0.1) { return reply }
+                while let datagram = Self.receive(p, timeout: 0.1) {
+                    let messages = datagram.0.map(OSCFeedbackServerTests.Client.flatten) ?? []
+                    if messages == [pong] { return (datagram.1, early) }
+                    early += messages.map { message in (message, datagram.1) }
+                }
             }
-            return (nil, 0)
+            return (nil, early)
         }
-        #expect(pong == .message(OSCMessage("/fanous/pong")) && from == port)
+        #expect(pongFrom == port)
         box.state.withLock { $0["/fanous/cue/current"] = [.float32(2)] }
-        let change = try await offPool { () -> (OSCPacket?, UInt16) in
-            // the pongs of the probes before the first answered one may still come
-            for _ in 0..<(Int(Self.first) * 10) {
-                let next = Self.receive(p, timeout: 0.1)
-                if let next, next.0 != .message(OSCMessage("/fanous/pong")) { return next }
-            }
-            return (nil, 0)
-        }
-        #expect(change.0.map(OSCFeedbackServerTests.Client.flatten) == [OSCMessage("/fanous/cue/current", [.float32(2)])])
-        #expect(change.1 == port, "feedback came from \(change.1), not from the OSC port \(port)")
+        let change = try await offPool { messages(after: early, until: two) }
+        #expect(change.map(\.0) == [two] || change.map(\.0) == [three, two], "\(change.map(\.0))")
+        #expect(change.allSatisfy { entry in entry.1 == port }, "feedback came from \(change.map(\.1)), not from the OSC port \(port)")
     }
 
     /// The fixed feedback target (`settings.json`) that sent once and then only listens: after the listener's flows went
@@ -428,6 +443,9 @@ import Testing
         _ = try await listeningPort { osc.boundUDPPort }
         #expect(try await offPool { changes(window: 0.3) } == [OSCMessage("/fanous/show/mode", [.int32(0)])])
         send(OSCMessage("/fanous/ping"), to: port)  // its flow becomes its reply path, stored under "localhost"
+        let mode0 = OSCMessage("/fanous/show/mode", [.int32(0)])
+        // its values once more: its flow replaced the connection of our own (B555)
+        #expect(try await offPool { changes(window: 0, wanted: mode0) } == [mode0])
         #expect(await waitUntil { store.queue.sync { !osc.flows.flows.isEmpty } })
         try await Task.sleep(for: .milliseconds(200))
 
@@ -436,7 +454,9 @@ import Testing
         #expect(await waitUntil { osc.failure == nil && osc.udp.listener !== old && osc.boundUDPPort == port })
         box.state.withLock { $0["/fanous/show/mode"] = [.int32(1)] }
         let mode1 = OSCMessage("/fanous/show/mode", [.int32(1)])
-        #expect(try await offPool { changes(window: 0.3, wanted: mode1) }.contains(mode1))
+        // the release resyncs the target (B555): the value of that tick may come before the change
+        let after = try await offPool { changes(window: 0, wanted: mode1) }
+        #expect(after == [mode1] || after == [mode0, mode1], "\(after)")
     }
 
     /// The next datagram at `client` and the port it came from.
