@@ -1354,7 +1354,7 @@ public final class Engine: @unchecked Sendable {
         ]
     }
 
-    private func systemLive(addresses: [String], interfaces: [NetworkInterface]) -> JSONValue {
+    func systemLive(addresses: [String], interfaces: [NetworkInterface]) -> JSONValue {  // internal: a test reads it (B183)
         let power = Readiness.powerState()
         let memory = Readiness.memoryHeadroom()
         let thermal = ProcessInfo.processInfo.thermalState
@@ -1365,7 +1365,19 @@ public final class Engine: @unchecked Sendable {
             "addresses": .array(addresses.map { .string($0) }),
             "interfaces": .array(interfaces.map { ["name": .string($0.name), "address": .string($0.address), "broadcast": .bool($0.broadcast), "multicast": .bool($0.multicast)] }), "port": .number(Double(options.port)),
             "tlsFingerprint": .string(tlsFingerprint), "bonjour": .string((server?.advertisedServices ?? []).map { "\($0.name ?? "").\($0.type)" }.joined(separator: ", ")),
+            "listeners": Self.listenersLive(https: server, artnet: artnet, sacn: sacn, osc: osc, citp: citp),
         ]
+    }
+
+    /// `live.system.listeners` (B183): every listener this engine started, in this order (HTTPS alone with
+    /// `--no-network`), each with why it does not listen: null while it does, else the text readiness shows after "not
+    /// listening: " ("Address already in use, trying again"; OSC "UDP: …; TCP: …").
+    static func listenersLive(https: HTTPSServer?, artnet: ArtNetReceiver?, sacn: SACNReceiver?, osc: OSCReceiver?, citp: CITPServer?) -> JSONValue {
+        let started: [(name: String, failure: String?)?] = [
+            https.map { server in ("HTTPS", server.failure) }, artnet.map { receiver in ("Art-Net", receiver.failure) },
+            sacn.map { receiver in ("sACN", receiver.failure) }, osc.map { receiver in ("OSC", receiver.failure) }, citp.map { server in ("CITP", server.failure) },
+        ]
+        return .array(started.compactMap { $0 }.map { listener in ["name": .string(listener.name), "error": listener.failure.map { .string($0) } ?? .null] })
     }
     private var tlsFingerprint = ""
 

@@ -104,16 +104,17 @@ badge appears when a poll fails.
 
 ## Network
 
-<img src="../images/network.png" width="692" alt="System › Network: the web UI open warning, host, addresses, port, Bonjour, TLS fingerprint with Copy, clients and CITP; Bonjour and CITP are empty on a Mac without network">
+<img src="../images/network.png" width="692" alt="System › Network: the web UI open warning, host, addresses, port, listeners, Bonjour, TLS fingerprint with Copy, clients and CITP; on a Mac without network Listeners reads HTTPS listening only, Bonjour — and CITP not running">
 
 | Part | Shows |
 |---|---|
 | Yellow banner | "Web UI open: the programmer role has no password, so anyone who can reach this address has full control. Set one under Roles and passwords." |
 | Host, Addresses, Port | Where the UI is: `https://<host>:<port>` |
+| Listeners | One line per listener the engine started (HTTPS, Art-Net, sACN, OSC, CITP; HTTPS alone with `--no-network`): "Art-Net listening", or in yellow "Art-Net not listening: <error>, trying again" when the listener failed (another program holds its port, the network dropped): the engine makes it again by itself within 5 s; or "Art-Net not listening: waiting for a usable network: <error>" while macOS holds it until a network is up: it goes on by itself then ([Troubleshooting](../troubleshooting.md)). Without a list from the engine the line reads "—" |
 | Bonjour | The name the Mac announces, or "—" |
 | TLS fingerprint | The certificate's SHA-256 with **Copy**, to confirm a browser's warning |
 | Clients | "N connected · N lagging" |
-| CITP | `TCP <port> · N consoles · N streams` with one line per console, or "not running" |
+| CITP | `TCP <port> · N consoles · N streams` with one line per console, "not listening" while its listener is down (Listeners says why), or "not running" |
 
 ## Sync
 

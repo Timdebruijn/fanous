@@ -192,7 +192,7 @@ Bonjour); the Mac also announces itself as an HTTPS service, so a Bonjour
 browser on the network lists it with the right port. On the Mac itself a
 browser can use `https://localhost:8443`.
 
-<img src="images/network.png" width="692" alt="System › Network: the web UI open warning, host, addresses, port, Bonjour, TLS fingerprint with Copy, clients and CITP; Bonjour and CITP read — and not running on this test engine, which ran without network">
+<img src="images/network.png" width="692" alt="System › Network: the web UI open warning, host, addresses, port, listeners, Bonjour, TLS fingerprint with Copy, clients and CITP; Listeners reads HTTPS listening only, Bonjour — and CITP not running on this test engine, which ran without network">
 
 The engine makes its own certificate the first time it runs, so every browser
 warns once:

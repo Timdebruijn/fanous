@@ -290,7 +290,7 @@ while the show is locked. A fixture is written `Layer n`, `Master`,
 | Login attempts | 5 a minute per address |
 | Session | 24 hours, in memory |
 | WebSocket clients | 64 connections per address together with every other HTTPS connection, this Mac not counted; `/metrics` counts the clients and the lagging ones |
-| Live patches | Every 50 ms, latest value per path; the live document is rebuilt every 100 ms |
+| Live patches | Every 50 ms, latest value per path; the live document is rebuilt every 100 ms while a client is connected |
 | DMX stream | One 512-byte frame per subscription every 50 ms; at most 16 per connection, the next `sub` gets the error `tooManyStreams` (with `id` and `stream`, as a refused preview) |
 | H.264 preview encoders | 4 in total, shared per target and size, one per canvas in show mode; the preview width is 160–1280 in four classes |
 | Preview streams | 8 in total, H.264 and JPEG, the canvas one counted; past it a new target and size shares the nearest stream of its target or its canvas, else the `sub` gets the error `tooManyStreams` (with `id` and `stream`) |

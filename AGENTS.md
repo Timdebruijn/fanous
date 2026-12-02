@@ -9,8 +9,8 @@ the rules for humans and `docs/DEVELOPMENT.md` the build details.
 - `docs/DESIGN.md` and `docs/adr/`: the design and its decisions. A change that contradicts an ADR needs a new ADR.
 - `docs/BACKLOG.md`: every deferred item as a row `| Bnnn | item | origin | trigger | owner |`. A row that lands is
   struck through in place: `| B123 | ~~…~~ **Done YYYY-MM-DD** (PR #N): one sentence |`. New findings get a new
-  row with the next free id; the id must appear exactly once. Rows that only wait for an outside trigger sit in the Watch table and features
-  for later in the After 1.0 table of the same file; ids stay unique across all three.
+  row with the next free id; the id must appear exactly once. Rows that only wait for an outside trigger sit in the
+  Watch table and features for later in the After 1.0 table of the same file; ids stay unique across all three.
 - `CHANGELOG.md`: one line per PR under `## Unreleased`, ending `(PR #N)`.
 - `docs/user/`: the user guide. It quotes UI texts and shows screenshots; a change in behaviour or wording changes
   the guide in the same PR, and a screenshot that no longer matches is retaken, not left.

@@ -66,9 +66,10 @@ public final class CITPServer: @unchecked Sendable {
     /// Made again when it fails (B272), on a port of its own again: the beacon announces the new one.
     private var listener: RecoveringListener?
     private var multicastSocket: Int32 = -1
-    /// The beacon's last outcome: nil before the first, then whether it failed; a change is logged, the way back to
-    /// sent as a warning (it ends "PLoc beacon failed", B42).
-    private var beaconFailed: Bool?
+    /// The beacon's lines (B42): "every 5 s" at the first beacon sent, as info; "failed" and its end, "every 5 s" again as a
+    /// warning, each at most once a minute (`FlapLines`), so a flapping interface or firewall does not log every round.
+    private var beaconReported = false
+    private var beaconLines = FlapLines()
     private var lastDropLog = -Double.infinity
     /// `sendto` for the PLoc beacon; tests inject a full send buffer. Set before `start()`.
     var sendDatagram: UDPSend.Function = Darwin.sendto
@@ -94,6 +95,8 @@ public final class CITPServer: @unchecked Sendable {
     public let wantsFrames = Atomic<Bool>(false)
     /// Set while any client streams a layer, so the live thumbnails (B29) are drawn.
     public let wantsLayerFrames = Atomic<Bool>(false)
+    /// Why the listener is down ("…, trying again"), for System › Network (B183); nil while it listens.
+    public var failure: String? { listener?.failure }
 
     /// Stream source ids (as `VSrc` lists them): n in 1…`layerCount` is layer n (the 0-based index is returned); 0 and
     /// anything else is the canvas, also for a console that streams without asking for the sources.
@@ -131,7 +134,7 @@ public final class CITPServer: @unchecked Sendable {
                 status.withLock { $0.port = port }
                 logger.log(level: level, "CITP listening", metadata: ["tcp": "\(port)"])
                 if multicastSocket < 0 { startMulticast() }
-            case .failed: status.withLock { $0.port = 0 }  // no beacon for a dead port; System › Network reads "not running"
+            case .failed: status.withLock { $0.port = 0 }  // no beacon for a dead port; System › Network shows `failure`
             default: break
             }
         }
@@ -227,16 +230,19 @@ public final class CITPServer: @unchecked Sendable {
             }
         }
         // one outcome for both groups: sent when either went, failed when one failed and none went
-        if sent, beaconFailed != false {
-            logger.log(
-                level: beaconFailed == true ? .warning : .info, "CITP PLoc beacon every 5 s",
-                metadata: ["groups": "\(CITPMulticast.address), \(CITPMulticast.addressSince2014)", "tcp": "\(port)"])
-            beaconFailed = false
-        } else if !sent, let failure, beaconFailed != true {
+        let now = uptime()
+        if sent {
+            let back = beaconLines.sent()
+            if back || !beaconReported {
+                logger.log(
+                    level: back ? .warning : .info, "CITP PLoc beacon every 5 s",
+                    metadata: ["groups": "\(CITPMulticast.address), \(CITPMulticast.addressSince2014)", "tcp": "\(port)"])
+            }
+            beaconReported = true
+        } else if let failure, beaconLines.failed(now: now) {
             logger.warning(
                 "CITP PLoc beacon failed (firewall?)",
                 metadata: ["to": "\(failure.0):\(CITPMulticast.port)", "errno": "\(failure.1)", "error": "\(String(cString: strerror(failure.1)))"])
-            beaconFailed = true
         }
     }
 

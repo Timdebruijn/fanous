@@ -169,7 +169,8 @@ on every display link. Budgets are measured, not assumed (§13).
 
 - One engine per user: `fanousd` holds an `flock` on
   `~/Library/Application Support/Fanous/engine.lock` (pid inside) for its
-  whole run; a second start prints "already running (pid n)" and exits 75.
+  whole run; a second start prints "already running (pid n)" to stderr and
+  the unified log (not the running engine's log file) and exits 75.
   Under launchd that means the KeepAlive retry every 10 s is refused as long
   as a foreground engine owns the ports, which is the intended outcome.
 - Soak test (`scripts/soak.sh HOURS LAYERS`): `fanous-bench dmx` sends
