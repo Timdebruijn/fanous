@@ -83,6 +83,19 @@ struct GeneratorTests {
         #expect(Self.pixel(first, flag.x, flag.y).g != Self.pixel(second, flag.x, flag.y).g, "frame flag did not alternate")
     }
 
+    /// B332: the generators' clock keeps 60 fps steps even 20 hours in: every step between 16.6 and 16.8 ms. Wrapped at a
+    /// day it stepped by 3.9 ms grains after 9.1 h (15.6 or 19.5 ms), the test card's motion bar judders.
+    @Test func generatorClockStepsEvenlyAfterHours() {
+        for start: Double in [0, 9.2 * 3600, 20 * 3600] {
+            for i in 0..<120 {
+                let (a, b) = (start + Double(i) / 60, start + Double(i + 1) / 60)
+                var step = Double(Compositor.generatorTime(b)) - Double(Compositor.generatorTime(a))
+                if step < 0 { step += 60 }  // across the wrap
+                #expect(abs(step - 1.0 / 60) < 0.0001, "at \(a) s: a step of \(step * 1000) ms")
+            }
+        }
+    }
+
     @Test func timeDigitsAreLaidOutAsHoursMinutesSecondsFrames() {
         var u = GeneratorUniforms()
         u.putTime(h: 12, m: 34, s: 56, f: 7, at: 0)
