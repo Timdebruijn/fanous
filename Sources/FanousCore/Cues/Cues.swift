@@ -100,6 +100,7 @@ public struct CueEngine: Sendable {
     private var owner: [Key: UUID] = [:]  // the cue that last set each key
     private var follow: (from: UUID, fireAt: TimeInterval)?  // fires the cue after `from`
     private var lastTimecodeSeconds: Double?
+    private var lastTimecodeRate: TimecodeRate?
     /// Keys a fire or a resume set since the last `tick`: changed even when the value is the one already held (B288).
     private var fired: Set<Key> = []
     /// What the last `tick` returned, to tell a fade step that moved a value from one that did not.
@@ -201,7 +202,17 @@ public struct CueEngine: Sendable {
         // an LTC park: the last running frame R went in as R + 1 (B290), the still frame as R; the last time stays, so the
         // cue at R + 1 is not armed again to fire a second time on play
         let park = !running && lastTimecodeSeconds.map { seconds < $0 && $0 - seconds <= 2.01 / timecode.rate.exactFrameRate } == true
-        defer { if !park { lastTimecodeSeconds = seconds } }
+        // B332: a source that changes its rate keeps its time, but the same moment can read up to a frame earlier at the
+        // new rate (10:21 at 25 is 10.840 s, 10:25 at 30 is 10.833 s). On the first frame at another rate a step back of at
+        // most two frames of the slower rate (as the park rule: a frame of quantisation and one of delivery) keeps the last
+        // time, so a cue in that gap does not fire again; a longer step back is a real jump and re-arms as at one rate.
+        let held = lastTimecodeRate.flatMap { rate in
+            lastTimecodeSeconds.map { last in
+                rate != timecode.rate && seconds < last && last - seconds <= 2.01 / min(rate.exactFrameRate, timecode.rate.exactFrameRate)
+            }
+        } == true
+        lastTimecodeRate = timecode.rate
+        defer { if !park && !held { lastTimecodeSeconds = seconds } }
         // compare in seconds: the trigger may be written at another rate than the incoming clock
         guard running, let last = lastTimecodeSeconds, seconds > last, seconds - last < 5 else { return }
         let eps = 1e-6
