@@ -187,9 +187,13 @@ struct ReferenceSwapTests {
         }
         try await feed
         #expect(reads.load(ordering: .relaxed) > 1)
-        // the swapped input reaches the feed: an open MTC input reports its missing source, none reports nothing
+        // the swapped input reaches the feed: an open MTC input reports its missing source, none reports nothing. The input
+        // is made inside `projectChanged` and says "no MIDI source connected" at once (`MTCInput.start`), but its listener
+        // connects on the main thread afterwards and replaces that by what it finds: the sources it listens to (no error
+        // then), or a failed client. So an open input is one that reports an error or a device, whatever the Mac has.
         engine.projectChanged(documents[0])
-        #expect(engine.timecodeLive()["error"] == .string(MTCInput.missing(nil)))
+        let open = engine.timecodeLive()
+        #expect(open["error"] != .null || open["device"] != .string(""), "an open MTC input reports an error or its sources: \(open)")
         engine.projectChanged(documents[1])
         #expect(engine.timecodeLive()["error"] == .null)
     }
