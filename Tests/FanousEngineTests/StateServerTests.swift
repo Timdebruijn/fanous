@@ -255,6 +255,22 @@ import Testing
         programmer.cancel(with: .normalClosure, reason: nil)
     }
 
+    /// B332: JSON nested 480 deep, sent before authentication to `/api/login` and as a WebSocket message before `hello`,
+    /// overflowed the 512 KB stack of the connection's queue while it was decoded and took the engine down (a debug build
+    /// from about 300 levels, a release build from about 450). Now both are refused and the server lives.
+    @Test func deeplyNestedJSONBeforeAuthIsRefused() async throws {
+        let f = try await Self.start()
+        defer { f.server.stop() }
+        let deep = String(repeating: "[", count: 480) + String(repeating: "]", count: 480)
+        #expect(try await f.post("/api/login", #"{"role":"# + deep + "}").statusCode == 400)
+        let task = f.socket()
+        try await task.send(.string(#"{"t":"hello","a":"# + deep + "}"))
+        #expect(try await Self.receive(task, until: "error")["code"]?.string == "badMessage")
+        try await task.send(.string(#"{"t":"hello","clientId":"x","schema":1}"#))
+        #expect(try await Self.receive(task, until: "welcome")["t"]?.string == "welcome", "the connection lives")
+        task.cancel(with: .normalClosure, reason: nil)
+    }
+
     @Test func wrongSchemaAndUnknownPathAreRefused() async throws {
         let f = try await Self.start()
         defer { f.server.stop() }
