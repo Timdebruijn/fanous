@@ -147,14 +147,23 @@ public final class OSCFeedbackServer: @unchecked Sendable {
     /// An inbound UDP flow was cancelled (B268): its reply closure is dead, so it is no longer the way to that host:port.
     /// A confirmed subscriber's flow is not cancelled while it is subscribed (`onPins`); a failed listener's flows are
     /// (B272). Then `send` opens a connection of its own (`outbound`, from a port the kernel picks) until the host:port
-    /// sends again and `adopt` binds its new flow.
+    /// sends again and `adopt` binds its new flow. Called on the DMX queue; the work runs on this queue.
+    ///
+    /// The flow is cancelled before this block runs, and a notify in between still sent through it: that datagram was
+    /// lost while the table marked it sent, so the target kept the old value until the next change (B555, seen with a
+    /// probe: the change sent through the flow after the listener failed, the release after it). Whatever went over a
+    /// released flow is sent again at the next tick, over the connection of our own.
     func release(_ source: OSCSource) {
         let isFixed = fixed.map { $0.port == source.port && Self.sameHost($0.host, source.host) } ?? false
         queue.async { [self] in
-            flows[.init(host: source.host, port: source.port)] = nil
+            let key = OSCSubscriptions.Key(host: source.host, port: source.port)
+            if flows.removeValue(forKey: key) != nil { table.resend(key) }
             // the fixed target's flow is kept under its own spelling too (`adopt`: "localhost" for 127.0.0.1); a dead reply
             // left there took every notification after a listener recreate, also while the target sent (B352, measured)
-            if isFixed, let fixed { flows[.init(host: fixed.host, port: fixed.port)] = nil }
+            if isFixed, let fixed {
+                let key = OSCSubscriptions.Key(host: fixed.host, port: fixed.port)
+                if flows.removeValue(forKey: key) != nil { table.resend(key) }
+            }
         }
     }
 

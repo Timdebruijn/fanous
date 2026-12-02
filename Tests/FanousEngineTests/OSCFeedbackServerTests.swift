@@ -257,6 +257,35 @@ import Testing
         #expect(client.messages(for: 0.3) == [OSCMessage("/fanous/show/mode", [.int32(1)])])
     }
 
+    /// B555: a change sent through the fixed target's flow after that flow was cancelled (a failed listener) and before
+    /// its release reached the feedback queue was lost, and marked sent: the target kept the old value until the next
+    /// change. Driven by hand here: the dead flow takes the change (its reply drops it, as a cancelled connection does),
+    /// then the release comes. The value now arrives over the connection of our own; before, nothing came (60 s).
+    @Test(.offPool) func aChangeLostOnAReleasedFlowIsSentAgain() async throws {
+        let box = StateBox()
+        box.state.withLock { $0 = ["/fanous/show/mode": [.int32(0)]] }
+        let client = try Client()
+        defer { client.close() }
+        let feedback = OSCFeedbackServer(
+            fixed: OSCFeedbackTarget(host: "127.0.0.1", port: client.port), logger: testLogger, fixtures: { [:] },
+            engine: { box.state.withLock { $0 } })
+        feedback.start()
+        defer { feedback.stop() }
+        #expect(client.messages(for: 0.3) == [OSCMessage("/fanous/show/mode", [.int32(0)])])
+
+        let dropped = Mutex<[[UInt8]]>([])
+        let dead = OSCSource(host: "127.0.0.1", port: client.port) { bytes in dropped.withLock { $0.append(bytes) } }
+        #expect(feedback.adopt(dead), "the fixed target's flow")
+        // the pong comes after the adoption on the feedback queue: from here on the flow is the way to the target
+        feedback.handle(.ping, from: dead)
+        #expect(await waitUntil { !dropped.withLock(\.isEmpty) }, "the pong")
+        dropped.withLock { $0 = [] }
+        box.state.withLock { $0["/fanous/show/mode"] = [.int32(1)] }
+        #expect(await waitUntil { !dropped.withLock(\.isEmpty) }, "the change went into the dead flow")
+        feedback.release(dead)
+        #expect(client.messages(for: 0.3) == [OSCMessage("/fanous/show/mode", [.int32(1)])])
+    }
+
     /// B352: a controller that sent from its feedback port before it subscribed from another one. Network.framework
     /// gave the connection of our own to that host:port the OSC listener's port as its local port, which the bind
     /// refused (EADDRINUSE, `waiting`): the cookie never came (20 of 20 runs). It now comes, and so do the values.
