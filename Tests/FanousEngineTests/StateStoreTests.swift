@@ -973,6 +973,14 @@ extension StateStoreTests {
         #expect(store.clientCount == 0)
         Engine.recordLiveNumbers(catalog, into: store, applied: store.project["syphon"] ?? [:])
         #expect(store.project["syphon"]?["150"]?["app"]?.string == "Resolume")
+        // B332: the 10 Hz feed records again only on a change: an unchanged catalog commits nothing, also against a stale
+        // `applied` (the document hook not yet run)
+        let rev = store.rev
+        for _ in 0..<10 {
+            Engine.recordLiveNumbers(catalog, into: store, applied: store.project["syphon"] ?? [:])
+            Engine.recordLiveNumbers(catalog, into: store, applied: [:])
+        }
+        #expect(store.rev == rev)
     }
 }
 

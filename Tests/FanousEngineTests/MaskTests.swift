@@ -326,6 +326,35 @@ struct MaskTests {
         #expect(StillSource.image(unreadable) == nil)
     }
 
+    /// B332: the in-place merge reads every mask's raster over the slice raster's indices, so all must have its length.
+    /// Every mix of a sharp path, a feathered one (a coarser grid of its own), a present and a missing image, add and
+    /// subtract, at odd sizes, gives cols × rows bytes: no raster of another length reaches the merge.
+    @Test func everyMaskMixMergesRastersOfOneLength() throws {
+        let url = tempFile("fanous-mask", ext: "png")
+        try Self.writeGrey((0..<(16 * 8)).map { UInt8($0 % 256) }, width: 16, height: 8, to: url)
+        let picture = try #require(StillSource.image(url))
+        let present = MaskImage(folder: 1, file: 1), missing = MaskImage(folder: 1, file: 2)
+        let kinds: [(MaskShape.Mode) -> MaskShape] = [
+            { MaskShape(mode: $0, path: Self.square(0.2, 0.2, 0.7, 0.8)) },
+            { MaskShape(mode: $0, feather: 40, path: Self.square(0.1, 0.3, 0.9, 0.6)) },
+            { MaskShape(mode: $0, feather: 3, path: Self.square(0.3, 0.1, 0.6, 0.9)) },
+            { MaskShape(mode: $0, image: present) },
+            { MaskShape(mode: $0, image: missing) },
+        ]
+        for (w, h) in [(63, 17), (101, 33), (7, 5)] {
+            for a in kinds.indices {
+                for b in kinds.indices {
+                    for modes in [(MaskShape.Mode.add, MaskShape.Mode.add), (.add, .subtract), (.subtract, .subtract)] {
+                        let raster = OutputCompiler.maskRaster([kinds[a](modes.0), kinds[b](modes.1)], width: w, height: h) { image in
+                            image == present ? OutputCompiler.draw(picture, width: w, height: h) : nil
+                        }
+                        #expect(raster.bytes.count == raster.width * raster.height, "\(w)x\(h) masks \(a), \(b)")
+                    }
+                }
+            }
+        }
+    }
+
     /// The compile cache keys an image mask by its file as it is now: the same file hits, a changed one (the library's
     /// change compiles again) gives a new raster with the new picture, also for the slice plan that holds it. The picture
     /// is decoded once per file: an edit of another mask of the slice finds it in the cache.

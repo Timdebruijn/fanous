@@ -28,6 +28,17 @@ struct UDPSendTests {
         }
     }
 
+    /// B332: the receivers' 4 MB `SO_RCVBUF` (sACN) is granted by a stock macOS (`kern.ipc.maxsockbuf` 8 MB), so the
+    /// unchecked `setsockopt` does not fail silently there; with a lowered limit the socket keeps the default buffer.
+    @Test func theReceiveBufferIsGranted() throws {
+        let fd = try UDPSend.bound(port: 0, address: inet_addr("127.0.0.1"), receiveBuffer: 4 << 20)
+        defer { close(fd) }
+        var size: Int32 = 0
+        var length = socklen_t(MemoryLayout<Int32>.size)
+        #expect(getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, &length) == 0)
+        #expect(size == 4 << 20)
+    }
+
     @Test func socketIsNonBlocking() {
         let fd = UDPSend.socket()
         #expect(fd >= 0)

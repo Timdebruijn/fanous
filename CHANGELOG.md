@@ -10,6 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- Docs: B332, the stability review's leftover suspicions, measured: four fixed in their own PRs, nine done by earlier ones, eight cleared (three with a new test), sixteen left with what each measurement needs (PR #ROWPR)
 - A `FANOUS_HOME` that is set but empty or not an absolute path stops `fanousd` and `fanousd reset-tls` (exit status 64, the reason on stderr, the engine's also in the unified log) before they open anything under a home folder, instead of running on the user's real home; `fanous-bench` does the same, and `scripts/test.sh` refuses a relative one before any test runs (PR #656)
 - Engine and web UI: in show mode the watchdog can be turned off (`watchdog.set` with null; System › Machine › Watchdog greys every other choice there), so an engine it keeps ending can be stopped from doing so without leaving show mode; a bound is still refused in show mode, and the show lock refuses both; Off holds for the run even when `settings.json` cannot be written (PR #649)
 - Docs: more of the owner's decisions of 2026-12-02 are recorded: row B38 closed (the probe pinning is the recurring checkbox in RELEASE §6), B74 and B407 moved to After 1.0, and B10, B30, B196, B252, B298, B392 and B518 moved to the Watch table, which now also holds rows that wait for a defect or a need to show itself in use, or for the next work in their area (PR #651)
