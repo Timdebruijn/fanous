@@ -98,14 +98,14 @@ final class Watchdog: @unchecked Sendable {
             case .warn(let age):
                 logger.warning("watchdog: the \(name) has not moved for \(String(format: "%.1f", age)) s", metadata: ["exitAfter": "\(exitAfter.map { "\($0) s" } ?? "off")"])
             case .recovered(let age): logger.warning("watchdog: the \(name) moves again after \(String(format: "%.1f", age)) s")
-            case .exit:
-                Self.writeExitLine(exitPrefixes[i], seconds: Int(min(exitAfter ?? 0, 1e9)), logPath: logPath)
+            case .exit(let age):
+                Self.writeExitLine(exitPrefixes[i], seconds: Int(min(age, 1e9)), logPath: logPath)
                 exit(name)
             }
         }
     }
 
-    /// `prefix`, the seconds and " s: abort" as one line on stderr and appended to the log file, composed in a temporary
+    /// `prefix`, the stall's age in whole seconds and " s: abort" as one line on stderr and appended to the log file, composed in a temporary
     /// buffer (on the stack at this size): no lock, no heap.
     private static func writeExitLine(_ prefix: [UInt8], seconds: Int, logPath: [CChar]?) {
         let suffix: StaticString = " s: abort\n"

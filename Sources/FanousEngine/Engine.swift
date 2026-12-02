@@ -428,6 +428,7 @@ public final class Engine: @unchecked Sendable {
         let auth = RoleAuth(settingsURL: AppPaths.settingsFile, shellTokenURL: AppPaths.shellTokenFile, logger: logger)
         let project = loadedProject ?? ProjectDocument.initial(patch: patch, layerCount: layerCount, libraryRoot: libraryRoot.path, policy: policy, canvas: startCanvas)
         let store = StateStore(project: project, logger: logger)
+        loadWatchdogBound()
         ProjectDocument.registerCommands(
             on: store, auth: auth, showModeOn: { [weak self] in self?.showMode.isOn ?? false },
             checkLibraryRoot: { [weak self] root in if let refusal = self?.libraryRootRefusal(root) { throw refusal } },
@@ -827,16 +828,21 @@ public final class Engine: @unchecked Sendable {
         showMode.quietLog()  // a resumed show mode: warnings and errors only from here (B42)
     }
 
-    /// B283: logs a frame loop or control queue that stopped moving; ends the engine only when settings.json sets
-    /// `watchdog.exitAfterSeconds` (`Watchdog.exitBounds`; also `watchdog.set`, read at every look). Armed until `stop()`
-    /// begins, which ends its thread.
-    private func startWatchdog(compositor: Compositor?, control: DispatchQueue) {
+    /// B283: the exit bound from settings.json, stored before any command can run, so a `watchdog.set` is never
+    /// overwritten by the file's older value.
+    private func loadWatchdogBound() {
         var exitAfter = MachineSettings.load(from: AppPaths.settingsFile).watchdog?.exitAfterSeconds  // RoleAuth logs the file's problems
         if let seconds = exitAfter, !Watchdog.exitBounds.contains(seconds) {
             logger.warning("settings.json: watchdog.exitAfterSeconds outside 5–3600 s ignored; the watchdog only logs", metadata: ["value": "\(seconds)"])
             exitAfter = nil
         }
         watchdogExitAfter.store(exitAfter?.bitPattern ?? 0, ordering: .relaxed)
+    }
+
+    /// B283: logs a frame loop or control queue that stopped moving; ends the engine only when settings.json sets
+    /// `watchdog.exitAfterSeconds` (`Watchdog.exitBounds`; also `watchdog.set`, read at every look). Armed until `stop()`
+    /// begins, which ends its thread.
+    private func startWatchdog(compositor: Compositor?, control: DispatchQueue) {
         var loops: [(name: String, beat: () -> UInt64?)] = [("control queue", Watchdog.beat(of: control))]
         // While a driver runs it ticks at least once a second, also with no bound output (headless) and on a display that
         // gives no drawable (B275), so a still tick count is a stuck loop. Not watched before the first tick (the drivers
@@ -853,7 +859,7 @@ public final class Engine: @unchecked Sendable {
             loops: loops, exitAfter: { [weak self] in self?.watchdogExitSeconds }, armed: { [weak self] in self?.commandsStopped.load(ordering: .relaxed) == false }, logger: logger,
             logFile: AppPaths.logs.appending(path: "fanousd.log")
         ).start()
-        logger.info("watchdog", metadata: ["exitAfter": "\(exitAfter.map { "\($0) s" } ?? "off")"])
+        logger.info("watchdog", metadata: ["exitAfter": "\(watchdogExitSeconds.map { "\($0) s" } ?? "off")"])
     }
 
     /// An output's pixels: its region, else its display's size, else 1920×1080 (the UI's `outputSize`).

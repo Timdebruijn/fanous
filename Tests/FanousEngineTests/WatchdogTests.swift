@@ -155,7 +155,7 @@ struct WatchdogTests {
         rig.state.exitAfter.withLock { $0 = 120 }
         rig.watchdog.poll(now: 200.5)
         #expect(rig.state.exits.withLock { $0 } == ["frame loop"], "set to 120 s during a 190 s stall: the next look ends it")
-        #expect(try String(contentsOf: log, encoding: .utf8) == "fanousd watchdog: the frame loop has not moved for 120 s: abort\n")
+        #expect(try String(contentsOf: log, encoding: .utf8) == "fanousd watchdog: the frame loop has not moved for 190 s: abort\n", "the stall's age, not the bound")
     }
 
     /// The frame loop before its first tick, and while the coordinator stops and starts its drivers (nil), is not

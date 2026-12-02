@@ -583,6 +583,12 @@ extension StateStoreTests {
         #expect(store.execute("watchdog.set", args: ["exitAfterSeconds": 30], role: .programmer).failureCode == "showLocked")
         #expect(try stored() == ["exitAfterSeconds": .null])
         #expect(applied.withLock { $0.count } == 4)
+        // a settings.json that does not read: refused, nothing applied, the file left as it is
+        _ = try store.execute("show.unlock", args: [:], role: .programmer).get()
+        try Data("{ not json".utf8).write(to: file)
+        #expect(store.execute("watchdog.set", args: ["exitAfterSeconds": 30], role: .programmer).failureCode == "failed")
+        #expect(try String(contentsOf: file, encoding: .utf8) == "{ not json")
+        #expect(applied.withLock { $0.count } == 4)
     }
 
     /// B4: settings.json `audio.device` read by hand: a string is the UID, absent or null the system default, and an

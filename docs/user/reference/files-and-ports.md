@@ -65,31 +65,6 @@ use until the next start, which would leave every role open. A hand edit of
 }
 ```
 
-**The watchdog.** While the engine runs it logs a warning when its frame
-loop or its control queue has not moved for 2 seconds, again every 10
-seconds while it stays stuck, and once when it moves again ([the picture is
-frozen](../troubleshooting.md#the-picture-is-frozen)). The frame loop is
-watched from its first frame on, and not while outputs are rebound or the
-canvases change. It does nothing else unless a bound is set, on System ›
-Machine › **Watchdog** (Off, 30 s, 1 min, 2 min or 5 min; applies at once,
-programmer, not in show mode nor under the show lock) or as
-`watchdog.exitAfterSeconds` in this file (5 to 3600 seconds, read at
-start; another value is ignored with a warning in the log): then a loop
-stuck that long ends the engine, like a crash. The log then
-ends with the warnings and the line `fanousd watchdog: the frame loop has
-not moved for 30 s: abort` (or `the control queue`, and your number; this
-line has no time stamp), and macOS keeps a crash report of `fanousd` in
-`~/Library/Logs/DiagnosticReports`. It loses what a
-crash loses: changes made in the last 2 seconds before the autosave,
-playback positions (clips start from their first frame, except layers that
-chase timecode) and the iPad logins; show mode comes back on. macOS starts
-the engine again at once, or 10 seconds after its last start if it had run
-for less than that. A long but healthy hold of the control queue counts as
-a stall too: loading a big project or restoring a version holds it, and the
-warning lines during such a load show how long. Set the bound well above
-the longest of those on your machine; 30 seconds or more, since a stall
-shorter than that is better waited out than turned into a restart.
-
 **Backing up a show.** Copy `project.json`, `versions/` and `settings.json`
 (passwords, sync, OSC feedback and the audio offset), and the library: the project and the
 console only know folder and file numbers, so the spare Mac needs a library
@@ -98,6 +73,42 @@ engine runs is safe. Do not copy `install-uuid` to another Mac (two Macs
 with one id ignore each other's sync packets), nor `engine.lock`,
 `show-state.json` or `shell-token` (the app window's programmer credential).
 A restored Mac makes a new certificate, so every iPad warns once again.
+
+### The watchdog
+
+While the engine runs it logs a warning when its frame loop or its control
+queue has not moved for 2 seconds, again every 10 seconds while it stays
+stuck, and once when it moves again ([the picture is
+frozen](../troubleshooting.md#the-picture-is-frozen)). It watches for a
+stuck engine, not an idle one: an engine that nobody sends anything does
+not trip it. The frame loop is watched from its first frame on, and not
+while outputs are rebound or the canvases change. It does nothing else
+unless a bound is set, on System › Machine › **Watchdog** (Off, 30 s,
+1 min, 2 min or 5 min; applies at once, programmer, not in show mode nor
+under the show lock) or as `watchdog.exitAfterSeconds` in `settings.json`
+(5 to 3600 seconds, read at start; another value is ignored with a warning
+in the log): then a loop stuck that long ends the engine, like a crash. A
+bound chosen while a stall has already lasted longer ends the engine at the
+next look, within half a second. The log then ends with the warnings and
+the line `fanousd watchdog: the frame loop has not moved for 30 s: abort`
+(or `the control queue`; the number is how long it was stuck, at least the
+bound; this line has no time stamp), and macOS keeps a crash report of
+`fanousd` in `~/Library/Logs/DiagnosticReports`. macOS starts the engine
+again at once, or 10 seconds after its last start if it had run for less
+than that. What comes back is what comes back after a crash: in show mode,
+show mode itself, the current cue, the values the cues and the UI, OSC and
+MIDI held, and each clip at most a second back (a layer that chases
+timecode or follows sync follows its clock) ([what comes
+back](../show-day-checklist.md#what-comes-back-after-the-engine-stops));
+outside show mode nothing of the running show is restored: no cue is
+current and clips start again from their in point. Not back: changes made
+in the last 2 seconds before the autosave, the console's values until its
+next packet, the iPad logins and the acknowledgements of readiness items.
+A long but healthy hold of the control queue counts as
+a stall too: loading a big project or restoring a version holds it, and the
+warning lines during such a load show how long. Set the bound well above
+the longest of those on your machine; 30 seconds or more, since a stall
+shorter than that is better waited out than turned into a restart.
 
 ## Ports
 

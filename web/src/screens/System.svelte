@@ -139,7 +139,7 @@
           <select class="select" aria-label="Watchdog: stop a stuck engine" value={String(watchdog.exitAfterSeconds ?? 'off')} disabled={watchdogLocked !== undefined} title={watchdogLocked} onchange={setWatchdog}>
             {#each watchdogChoices(watchdog.exitAfterSeconds) as choice (choice.value)}<option value={choice.value}>{choice.label}</option>{/each}
           </select>
-          <div class="caption">Stop the engine after this long without a frame or a command, so macOS starts it again; a stop loses what a crash loses. Off: a stall is only logged. Applies at once; refused in show mode.</div>
+          <div class="caption">Stop the engine after the picture or its command queue has been stuck this long, so macOS starts it again, as after a crash. Off: a stall is only logged. Applies at once; refused in show mode.</div>
         </dd>
       {/if}
       <dt>Library</dt>

@@ -1069,7 +1069,7 @@ public enum ProjectDocument {
         store.register(
             CommandSpec(
                 name: "watchdog.set", role: .programmer, undoable: false,
-                summary: "Watchdog: exitAfterSeconds (\(Int(Watchdog.exitBounds.lowerBound))–\(Int(Watchdog.exitBounds.upperBound)), or null for off, the default): end the engine after that many seconds without a frame or a command, so macOS starts it again; machine setting, not part of the project; applies live; refused in show mode.",
+                summary: "Watchdog: exitAfterSeconds (\(Int(Watchdog.exitBounds.lowerBound))–\(Int(Watchdog.exitBounds.upperBound)), or null for off, the default): stop the engine after the picture or its command queue has been stuck that long, so macOS starts it again; machine setting, not part of the project; applies live; refused in show mode.",
                 argsType: "{ exitAfterSeconds: number | null }"
             ) { _, args in
                 guard let value = args["exitAfterSeconds"] else { throw CommandError.invalidArgs("args: { exitAfterSeconds: number | null }") }
