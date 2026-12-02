@@ -164,4 +164,70 @@ import VideoToolbox
         #expect(throws: MovieError.self) { try source.decode(frame: 2, into: frame) }
         #expect(source.sessionRebuilds == 1, "at most one new session per interval")
     }
+
+    /// B440: a damaged frame after the first ones (its bytes, its header, a span, all 0x00 or 0xFF, another frame's bytes
+    /// shifted in, its size in the sample table, its chunk's offset) came back as a decode error, with no stop of the process,
+    /// in every case measured: ProRes decodes in VideoToolbox's decoder service (a fault there returns -12911), HAP in hap.c
+    /// with B265's bounds checks. Measured 2026-12-02 with 600 files per codec (the 4444 and software ProRes decoders and
+    /// HAP Q and Q Alpha too): no fault. Fixed seed; asserted: no stop, the frames before the damage decode, and at least
+    /// half the damaged files fail a frame. The floor (24 of 48) checks that the decoders really saw bad data. Some damage
+    /// decodes without an error: VideoToolbox decodes a few flipped bytes in the picture data to a slightly wrong picture.
+    /// The probe saw 60–78 % of ProRes files and 95–97 % of HAP files fail a frame, so the floor leaves room. It may move
+    /// with the OS's decoder.
+    @Test(arguments: [MovieWriter.Codec.proRes422HQ, .hap(.hap)])
+    func aDamagedLaterFrameIsAnErrorNotAStop(_ codec: MovieWriter.Codec) async throws {
+        let directory = try tempDir("fanous-decode-errors")
+        let clean = directory.appending(path: "clean.mov")
+        let frames = 16
+        try await writePatternMovie(to: clean, size: (320, 176), fps: 25, frames: frames, codec: codec)
+        let original = try Data(contentsOf: clean), samples = try await Self.sampleRanges(clean)
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        var state: UInt64 = 0x2026_1202
+        func next() -> Int {  // SplitMix64
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ z >> 30) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ z >> 27) &* 0x94D0_49BB_1331_11EB
+            return Int(truncatingIfNeeded: (z ^ z >> 31) >> 1)
+        }
+        func put(_ value: UInt32, _ data: inout Data, at offset: Int) { withUnsafeBytes(of: value) { data.replaceSubrange(offset..<offset + 4, with: $0) } }
+        var damaged = 0
+        for round in 0..<48 {
+            var data = original
+            let bad = 8 + next() % (frames - 8), sample = samples[bad]
+            var firstHit = bad  // the first frame the damage reaches
+            switch round % 8 {
+            case 0: for _ in 0...(next() % 8) { data[sample.lowerBound + next() % sample.count] = UInt8(truncatingIfNeeded: next()) }
+            case 1: for _ in 0...(next() % 4) { data[sample.lowerBound + next() % min(64, sample.count)] = UInt8(truncatingIfNeeded: next()) }
+            case 2:
+                let start = sample.lowerBound + next() % sample.count
+                for i in start..<min(sample.upperBound, start + 1 + next() % 256) { data[i] = UInt8(truncatingIfNeeded: next()) }
+            case 3: data.replaceSubrange(sample, with: repeatElement(next() % 2 == 0 ? 0xFF : 0, count: sample.count))
+            case 4: data.replaceSubrange(sample, with: original[(samples[(bad + 1) % frames].lowerBound + 1 + next() % 64)...].prefix(sample.count))
+            case 5: put(UInt32(truncatingIfNeeded: next()), &data, at: sample.lowerBound)
+            case 6:  // stsz: the frame's size, often past the end of the file
+                let box = try #require(data.range(of: Data("stsz".utf8), options: .backwards)).lowerBound - 4
+                put(UInt32(truncatingIfNeeded: sample.count * (2 + next() % 100)).bigEndian, &data, at: box + 20 + 4 * bad)
+            default:  // stco: the offset of the frame's chunk, past the end of the file or anywhere
+                let box = try #require(data.range(of: Data("stco".utf8), options: .backwards)).lowerBound - 4
+                func be32(_ at: Int) -> Int { data[at..<at + 4].reduce(0) { $0 << 8 | Int($1) } }
+                let offsets = (0..<be32(box + 12)).map { be32(box + 16 + 4 * $0) }
+                let chunk = try #require(offsets.lastIndex { $0 <= sample.lowerBound })
+                firstHit = try #require(samples.firstIndex { $0.lowerBound >= offsets[chunk] })
+                let value = next() % 2 == 0 ? data.count + next() % 1_000_000 : next()
+                put(UInt32(truncatingIfNeeded: value).bigEndian, &data, at: box + 16 + 4 * chunk)
+            }
+            let url = directory.appending(path: "damaged.mov")
+            try data.write(to: url)
+            let source = try await MovieSource.open(url: url, device: device, poolSize: 2)
+            let slots = [DecodedFrame(poolIndex: 0), DecodedFrame(poolIndex: 1)]
+            var failed: [Int] = []
+            for frame in 0..<source.info.frameCount {
+                do { try autoreleasepool { try source.decode(frame: frame, into: slots[frame % 2]) } } catch { failed.append(frame) }
+            }
+            #expect(failed.allSatisfy { $0 >= firstHit }, "round \(round): the frames before the damage decode: \(failed)")
+            if !failed.isEmpty { damaged += 1 }
+        }
+        #expect(damaged >= 24, "most damaged frames are refused (\(damaged) of 48), so the decoders did see bad data")
+    }
 }
