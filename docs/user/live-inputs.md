@@ -13,8 +13,10 @@ in [Built-in content](reference/built-in-content.md). Terms are
 in the [glossary](reference/glossary.md).
 
 Authorize, Number, Forget and Use for timecode need the programmer role and
-are refused while the show is locked; Authorize and Number (and their Undo)
-are also refused in show mode. Putting an input on a layer from the UI is
+are refused while the show is locked. Authorize and renumbering an input
+(Number and Apply in its detail, and their Undo) are also refused in show
+mode; the Number button that gives a Syphon server its first number is not
+([Syphon servers](#syphon-servers-150169)). Putting an input on a layer from the UI is
 refused while the show is locked.
 
 ## Slides from a laptop through a capture card
