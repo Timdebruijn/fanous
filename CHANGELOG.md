@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- Tests: the "waitUntil margin" line of a late wait also gives the wall time it ended at and how often it polled, to measure row B556 from the logs of the next full runs (PR #NNN)
+- Tests: the "waitUntil margin" line of a late wait also gives the wall time it ended at and how often it polled, to measure row B556 from the logs of the next full runs (PR #629)
 - Engine: with one client connected and 16 layers the engine uses about 1 % CPU instead of 14 to 22 % (release build): the DMX part of the 10 Hz live document is built directly instead of through JSONEncoder and back, 0.25 ms instead of 39 ms per tick at 16 layers console only and 0.75 ms instead of 111 ms at 32 layers with a UI value on every parameter (optimised build); the document is unchanged (B24) (PR #626)
 - Engine: a second engine that refuses to start because one already runs writes "fanousd is already running (pid n): one engine per user" to the unified log (subsystem `org.fanous`) as well as stderr, so a refused start under launchd, whose stderr goes nowhere, leaves a line in Console (B183) (PR #621)
 - System › Network: a Listeners line per listener the engine started (HTTPS, Art-Net, sACN, OSC, CITP), "listening" or in yellow "not listening: …" while one is down, from the new live key `system.listeners`; CITP reads "not listening" instead of "not running" while its listener is down (B183) (PR #622)
