@@ -299,3 +299,4 @@ while the show is locked. A fixture is written `Layer n`, `Master`,
 | Layers | 32 exist (`caps.maxLayers`); `layers.setCount` accepts up to 64, but 33 to 64 are not rendered |
 | Canvases | 4, together at most 4 × 3840 × 2160 pixels |
 | Library folders and file numbers | 1–255 |
+| JSON nesting | 64 levels of arrays and objects in a WebSocket message or a REST body; deeper is refused before it is read (`badMessage`, or 400) |

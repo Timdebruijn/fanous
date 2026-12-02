@@ -29,6 +29,35 @@ public enum JSONValue: Equatable, Sendable, Codable {
         }
     }
 
+    /// The nesting a peer may send, far over the protocol's own: a mask point of a slice in a mapping preset is 11 deep in
+    /// the project.
+    public static let networkDepthLimit = 64
+
+    /// A document from the network (a WebSocket message, a REST body), refused when its arrays and objects nest deeper
+    /// than `networkDepthLimit`. Decoding recurses once per level, and on a connection's queue (a 512 KB GCD thread) about
+    /// 300 levels overflowed the stack in a debug build, before authentication (B332). `JSONDecoder` itself refused 600 levels
+    /// but not 300.
+    public static func network(_ data: Data) throws -> JSONValue {
+        var depth = 0, inString = false, escaped = false
+        for byte in data {
+            if inString {
+                if escaped { escaped = false } else if byte == UInt8(ascii: "\\") { escaped = true } else if byte == UInt8(ascii: "\"") { inString = false }
+                continue
+            }
+            switch byte {
+            case UInt8(ascii: "\""): inString = true
+            case UInt8(ascii: "["), UInt8(ascii: "{"):
+                depth += 1
+                guard depth <= networkDepthLimit else {
+                    throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "nested deeper than \(networkDepthLimit)"))
+                }
+            case UInt8(ascii: "]"), UInt8(ascii: "}"): depth -= 1
+            default: break
+            }
+        }
+        return try JSONDecoder().decode(JSONValue.self, from: data)
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.singleValueContainer()
         if let v = try? c.decode(Bool.self) {

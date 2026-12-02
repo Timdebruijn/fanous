@@ -409,4 +409,16 @@ struct RFCExample: Sendable, CustomTestStringConvertible {
         #expect(JSONPatch.diff(from: ["a": 1], to: ["a": 1]).operations == [])
         #expect(JSONPatch.diff(from: ["a/b": 1], to: [:]).operations == [.remove("/a~1b")])
     }
+
+    /// B332: network JSON is refused past 64 levels before it is decoded; brackets inside a string (escaped quotes too)
+    /// are not nesting.
+    @Test func networkJSONIsRefusedPastTheDepthLimit() throws {
+        func nested(_ n: Int) -> Data { Data((String(repeating: "[", count: n) + String(repeating: "]", count: n)).utf8) }
+        #expect(try JSONValue.network(nested(JSONValue.networkDepthLimit)) != .null)
+        #expect(throws: DecodingError.self) { try JSONValue.network(nested(JSONValue.networkDepthLimit + 1)) }
+        #expect(throws: DecodingError.self) { try JSONValue.network(nested(100_000)) }
+        let brackets = String(repeating: "{[", count: 80)
+        let text = #"{"a": "x\"[[[[\\", "b": ""# + brackets + #""}"#  // an escaped quote, then an escaped backslash before the quote
+        #expect(try JSONValue.network(Data(text.utf8)) == ["a": #"x"[[[[\"#, "b": .string(brackets)])
+    }
 }
