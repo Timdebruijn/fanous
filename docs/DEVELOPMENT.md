@@ -37,8 +37,8 @@ An isolated engine (tests, a second engine next to a running one):
 `FANOUS_HOME=DIR` (an absolute path; set but empty or relative, the engine,
 `fanousd reset-tls` and `fanous-bench` stop before they touch a file, exit
 status 64, while `channel-map`, `protocol-dts`, `gdtf` and `ingest`, which touch
-nothing under the home, still run; only an unset variable means the home
-directory) puts everything the engine keeps under `DIR`
+nothing under the home, still run; for those three only an unset variable
+means the home directory) puts everything the engine keeps under `DIR`
 instead of the home directory (`DIR/Library/Application Support/Fanous`,
 `DIR/Library/Logs/Fanous`, the TLS identity, the cache and the default library
 `DIR/Movies/Fanous Library`); a keychain-stored TLS key gets a tag of its own

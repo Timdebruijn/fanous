@@ -9,8 +9,9 @@ public enum AppPaths {
     /// `FANOUS_HOME` when it is an absolute path (B47): every path below (Application Support, logs, cache, TLS, the
     /// default library) and the keychain tag of the TLS key then belong to that directory, so a test engine never
     /// touches the user's data. Only an absent variable is no override; set but empty (`FANOUS_HOME="$DIR"` with `DIR`
-    /// unset, a failed `mktemp`) or relative is no home at all: `homeOverrideProblem` says why, and `fanousd` (the engine
-    /// and `reset-tls`) and `fanous-bench` refuse to start on it rather than fall back to the user's home.
+    /// unset, a failed `mktemp`) or relative is a problem: `homeOverrideProblem` says why, and `fanousd` (the engine and
+    /// `reset-tls`) and `fanous-bench` refuse to start on it. `home` itself still falls back to the user's home then, so
+    /// a process that does not check the problem (the shell app, `swift test` without `scripts/test.sh`) runs there.
     public static let homeOverride: URL? = parseHome(ProcessInfo.processInfo.environment["FANOUS_HOME"]).url
     public static let homeOverrideProblem: String? = parseHome(ProcessInfo.processInfo.environment["FANOUS_HOME"]).problem
     public static var home: URL { homeOverride ?? FileManager.default.homeDirectoryForCurrentUser }
