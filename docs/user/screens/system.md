@@ -90,7 +90,7 @@ badge appears when a poll fails.
 
 ## Machine
 
-<img src="../images/system-machine.png" width="690" alt="The Machine panel: Thermal nominal, Power on AC, Memory, the library root with its status and the Apply field, Displays, Outputs and DMX universes">
+<img src="../images/system-machine.png" width="690" alt="The Machine panel: Thermal nominal, Power on AC, Memory, the Watchdog menu on Off, the library root with its status and the Apply field, Displays, Outputs and DMX universes">
 
 | Part | Does |
 |---|---|
