@@ -72,7 +72,8 @@ struct DMXQueueTests {
             let store = Self.full(layers: layers, ui: ui)
             let snapshot = Self.median(200) { _ = store.snapshot(at: 2) }
             let first = store.snapshot(at: 2)
-            let encode = Self.median(200) { _ = try? JSONValue(encoding: first) }
+            // 21 runs, not 200: at 32 layers one takes about 110 ms, and this suite runs on CI
+            let encode = Self.median(21) { _ = try? JSONValue(encoding: first) }
             let direct = Self.median(200) { _ = first.json }
             let before = try JSONValue(encoding: first), same = try JSONValue(encoding: store.snapshot(at: 2))
             let unchanged = Self.median(200) { _ = JSONPatch.diff(from: before, to: same) }
