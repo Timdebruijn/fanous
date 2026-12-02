@@ -75,7 +75,18 @@ the pool frees a pool thread, not CPU, so a heavy test is better made cheaper
 lives in the engine test target only: the Core run takes about a second and its
 heaviest test (`aSelfCrossingPathFeathersOnlyAtTheFilledRegionsEdge`, 0.7 s) does
 not justify a copy. A `waitUntil` that held only after more than half its
-deadline prints a "waitUntil margin" line: on CI, grep the log for it.
+deadline prints a "waitUntil margin" line (with its polls and the time it ended): on
+CI, grep the log for it. A margin line with few polls (2 to 4 where hundreds were
+due) is not a slow condition but a waiter that was not resumed. On this Mac such
+lines were a stretch of 90 to 180 waits ending together about 10 s into a full run (B556).
+The late waits are gone with the cap below and stayed with `.offPool` on the longest
+tests (measured); the stack samples fit continuations queueing behind tests not yet
+started. `scripts/test.sh` caps the tests in flight at the core count through
+`SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH` (`FANOUS_TEST_WIDTH` overrides): no
+margin lines in seven runs, and no slower (51 to 54 s at width 10 in five of six
+runs, 66 s in the sampled one; 45 to 135 s uncapped). A new test that waits needs
+nothing more locally; when margin lines with few polls come back, look at how many
+tests start at once before looking at any single test.
 `scripts/test.sh` ends with the ten slowest tests and the run's median duration,
 the queue wait every duration includes. To see the stall on this Mac, run it with
 `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1` (a pool one thread wide).
