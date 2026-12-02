@@ -104,7 +104,9 @@ import Testing
         #expect(await waitUntil { mixer.isRunning })
         #expect(counts.starts.load(ordering: .relaxed) == 1 && mixer.lastError == nil)
         mixer.use(device: uid)  // while running: closed, and the missing device plays nowhere
-        #expect(await waitUntil { !mixer.isRunning })
+        // one block on the control queue: stop (the count, then `isRunning` false), clear the error, try the missing device
+        // (the error). `isRunning` is false before the error is set, so wait for the whole outcome
+        #expect(await waitUntil { !mixer.isRunning && mixer.lastError != nil })
         #expect(counts.stops.load(ordering: .relaxed) == 1 && mixer.lastError != nil)
         mixer.stop()
     }
