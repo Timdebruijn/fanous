@@ -676,8 +676,8 @@ static inline char* EmitCopyAtMost64(char* op, size_t offset, size_t len) {
   assert(len_less_than_12 == (len < 12));
 
   if (len_less_than_12) {
-    uint32_t u = (len << 2) + (offset << 8);
-    uint32_t copy1 = COPY_1_BYTE_OFFSET - (4 << 2) + ((offset >> 3) & 0xe0);
+    uint32_t u = static_cast<uint32_t>((len << 2) + (offset << 8));
+    uint32_t copy1 = static_cast<uint32_t>(COPY_1_BYTE_OFFSET - (4 << 2) + ((offset >> 3) & 0xe0));
     uint32_t copy2 = COPY_2_BYTE_OFFSET - (1 << 2);
     // It turns out that offset < 2048 is a difficult to predict branch.
     // `perf record` shows this is the highest percentage of branch misses in
@@ -690,7 +690,7 @@ static inline char* EmitCopyAtMost64(char* op, size_t offset, size_t len) {
   } else {
     // Write 4 bytes, though we only care about 3 of them.  The output buffer
     // is required to have some slack, so the extra byte won't overrun it.
-    uint32_t u = COPY_2_BYTE_OFFSET + ((len - 1) << 2) + (offset << 8);
+    uint32_t u = static_cast<uint32_t>(COPY_2_BYTE_OFFSET + ((len - 1) << 2) + (offset << 8));
     LittleEndian::Store32(op, u);
     op += 3;
   }
@@ -759,7 +759,7 @@ uint32_t CalculateTableSize(uint32_t input_size) {
 namespace internal {
 size_t WorkingMemory::RequiredSize(size_t input_size) {
   const size_t max_fragment_size = std::min(input_size, kBlockSize);
-  const size_t table_size = CalculateTableSize(max_fragment_size);
+  const size_t table_size = CalculateTableSize(static_cast<uint32_t>(max_fragment_size));
   return table_size * sizeof(uint16_t) + max_fragment_size +
          MaxCompressedLength(max_fragment_size);
 }
@@ -774,7 +774,7 @@ WorkingMemory::WorkingMemory(size_t input_size, char* buffer) {
   assert(buffer != nullptr);
   assert(reinterpret_cast<uintptr_t>(buffer) % alignof(uint16_t) == 0);
   const size_t max_fragment_size = std::min(input_size, kBlockSize);
-  const size_t table_size = CalculateTableSize(max_fragment_size);
+  const size_t table_size = CalculateTableSize(static_cast<uint32_t>(max_fragment_size));
   mem_ = buffer;
   size_ = RequiredSize(input_size);
   owns_mem_ = false;
@@ -791,9 +791,9 @@ WorkingMemory::~WorkingMemory() {
 
 uint16_t* WorkingMemory::GetHashTable(size_t fragment_size,
                                       int* table_size) const {
-  const size_t htsize = CalculateTableSize(fragment_size);
+  const size_t htsize = CalculateTableSize(static_cast<uint32_t>(fragment_size));
   memset(table_, 0, htsize * sizeof(*table_));
-  *table_size = htsize;
+  *table_size = static_cast<int>(htsize);
   return table_;
 }
 }  // end namespace internal
@@ -888,7 +888,7 @@ char* CompressFragment(const char* input, size_t input_size, char* op,
       }
       while (true) {
         assert(static_cast<uint32_t>(data) == LittleEndian::Load32(ip));
-        uint16_t* table_entry = TableEntry(table, data, mask);
+        uint16_t* table_entry = TableEntry(table, static_cast<uint32_t>(data), mask);
         uint32_t bytes_between_hash_lookups = skip >> 5;
         skip += bytes_between_hash_lookups;
         const char* next_ip = ip + bytes_between_hash_lookups;
@@ -913,7 +913,7 @@ char* CompressFragment(const char* input, size_t input_size, char* op,
       // than 4 bytes match.  But, prior to the match, input
       // bytes [next_emit, ip) are unmatched.  Emit them as "literal bytes."
       assert(next_emit + 16 <= ip_end);
-      op = EmitLiteral</*allow_fast_path=*/true>(op, next_emit, ip - next_emit);
+      op = EmitLiteral</*allow_fast_path=*/true>(op, next_emit, static_cast<int>(ip - next_emit));
 
       // Step 3: Call EmitCopy, and then see if another EmitCopy could
       // be our next move.  Repeat until we find no match for the
@@ -950,7 +950,7 @@ char* CompressFragment(const char* input, size_t input_size, char* op,
         // we also update table[Hash(ip - 1, mask)] and table[Hash(ip, mask)].
         *TableEntry(table, LittleEndian::Load32(ip - 1), mask) =
             ip - base_ip - 1;
-        uint16_t* table_entry = TableEntry(table, data, mask);
+        uint16_t* table_entry = TableEntry(table, static_cast<uint32_t>(data), mask);
         candidate = base_ip + *table_entry;
         *table_entry = ip - base_ip;
         // Measurements on the benchmarks have shown the following probabilities
@@ -966,14 +966,14 @@ char* CompressFragment(const char* input, size_t input_size, char* op,
       } while (static_cast<uint32_t>(data) == LittleEndian::Load32(candidate));
       // Because the least significant 5 bytes matched, we can utilize data
       // for the next iteration.
-      preload = data >> 8;
+      preload = static_cast<uint32_t>(data >> 8);
     }
   }
 
 emit_remainder:
   // Emit the remaining bytes as a literal
   if (ip < ip_end) {
-    op = EmitLiteral</*allow_fast_path=*/false>(op, ip, ip_end - ip);
+    op = EmitLiteral</*allow_fast_path=*/false>(op, ip, static_cast<int>(ip_end - ip));
   }
 
   return op;
@@ -1021,11 +1021,11 @@ char* CompressFragmentDoubleHash(const char* input, size_t input_size, char* op,
         if (SNAPPY_PREDICT_FALSE(static_cast<uint32_t>(data) ==
                                 LittleEndian::Load32(candidate))) {
           candidate_length =
-              FindMatchLengthPlain(candidate + 4, ip + 4, ip_end) + 4;
+              static_cast<uint32_t>(FindMatchLengthPlain(candidate + 4, ip + 4, ip_end) + 4);
           break;
         }
 
-        uint16_t* table_entry = TableEntry4ByteMatch(table, data, mask);
+        uint16_t* table_entry = TableEntry4ByteMatch(table, static_cast<uint32_t>(data), mask);
         candidate = base_ip + *table_entry;
         assert(candidate >= base_ip);
         assert(candidate < ip);
@@ -1034,7 +1034,7 @@ char* CompressFragmentDoubleHash(const char* input, size_t input_size, char* op,
         if (SNAPPY_PREDICT_FALSE(static_cast<uint32_t>(data) ==
                                 LittleEndian::Load32(candidate))) {
           candidate_length =
-              FindMatchLengthPlain(candidate + 4, ip + 4, ip_end) + 4;
+              static_cast<uint32_t>(FindMatchLengthPlain(candidate + 4, ip + 4, ip_end) + 4);
           table_entry2 =
               TableEntry8ByteMatch(table2, LittleEndian::Load64(ip + 1), mask);
           auto candidate2 = base_ip + *table_entry2;
@@ -1043,7 +1043,7 @@ char* CompressFragmentDoubleHash(const char* input, size_t input_size, char* op,
           if (candidate_length2 > candidate_length) {
             *table_entry2 = ip - base_ip;
             candidate = candidate2;
-            candidate_length = candidate_length2;
+            candidate_length = static_cast<uint32_t>(candidate_length2);
             ++ip;
           }
           break;
@@ -1071,7 +1071,7 @@ char* CompressFragmentDoubleHash(const char* input, size_t input_size, char* op,
       assert(next_emit + 16 <= ip_end);
       if (ip - next_emit > 0) {
         op = EmitLiteral</*allow_fast_path=*/true>(op, next_emit,
-                                                   ip - next_emit);
+                                                   static_cast<int>(ip - next_emit));
       }
       // Step 3: Call EmitCopy, and then see if another EmitCopy could
       // be our next move.  Repeat until we find no match for the
@@ -1121,7 +1121,7 @@ char* CompressFragmentDoubleHash(const char* input, size_t input_size, char* op,
         *table_entry = ip - base_ip;
         if (LittleEndian::Load32(ip) == LittleEndian::Load32(candidate)) {
           candidate_length =
-              FindMatchLengthPlain(candidate + 4, ip + 4, ip_end) + 4;
+              static_cast<uint32_t>(FindMatchLengthPlain(candidate + 4, ip + 4, ip_end) + 4);
           continue;
         }
         table_entry =
@@ -1130,7 +1130,7 @@ char* CompressFragmentDoubleHash(const char* input, size_t input_size, char* op,
         *table_entry = ip - base_ip;
         if (LittleEndian::Load32(ip) == LittleEndian::Load32(candidate)) {
           candidate_length =
-              FindMatchLengthPlain(candidate + 4, ip + 4, ip_end) + 4;
+              static_cast<uint32_t>(FindMatchLengthPlain(candidate + 4, ip + 4, ip_end) + 4);
           continue;
         }
         break;
@@ -1141,7 +1141,7 @@ char* CompressFragmentDoubleHash(const char* input, size_t input_size, char* op,
 emit_remainder:
   // Emit the remaining bytes as a literal
   if (ip < ip_end) {
-    op = EmitLiteral</*allow_fast_path=*/false>(op, ip, ip_end - ip);
+    op = EmitLiteral</*allow_fast_path=*/false>(op, ip, static_cast<int>(ip_end - ip));
   }
 
   return op;
@@ -1709,7 +1709,7 @@ class SnappyDecompressor {
           // uncompressed length is capped with 0xFFFFFFFF); for performance we
           // do not check for this case here.
           literal_length =
-              ExtractLowBytes(LittleEndian::Load32(ip), literal_length_length) +
+              ExtractLowBytes(LittleEndian::Load32(ip), static_cast<int>(literal_length_length)) +
               size_t{1};
           ip += literal_length_length;
         }
@@ -1747,7 +1747,7 @@ class SnappyDecompressor {
           // copy_offset/256 is encoded in bits 8..10.  By just fetching
           // those bits, we get copy_offset (since the bit-field starts at
           // bit 8).
-          const uint32_t copy_offset = trailer - entry + length;
+          const uint32_t copy_offset = static_cast<uint32_t>(trailer - entry + length);
           if (!writer->AppendFromSelf(copy_offset, length, &op)) goto exit;
 
           ip += (c & 3);
@@ -1854,7 +1854,7 @@ static bool InternalUncompress(Source* r, Writer* writer) {
   uint32_t uncompressed_len = 0;
   if (!decompressor.ReadUncompressedLength(&uncompressed_len)) return false;
 
-  return InternalUncompressAllTags(&decompressor, writer, r->Available(),
+  return InternalUncompressAllTags(&decompressor, writer, static_cast<uint32_t>(r->Available()),
                                    uncompressed_len);
 }
 
@@ -1893,7 +1893,7 @@ static size_t InternalCompress(Source* reader, Sink* writer,
     return 0;
   }
   char ulength[Varint::kMax32];
-  char* p = Varint::Encode32(ulength, N);
+  char* p = Varint::Encode32(ulength, static_cast<uint32_t>(N));
   writer->Append(ulength, p - ulength);
   written += (p - ulength);
 
@@ -1933,7 +1933,7 @@ static size_t InternalCompress(Source* reader, Sink* writer,
     uint16_t* table = wmem->GetHashTable(num_to_read, &table_size);
 
     // Compress input_fragment and append to dest
-    int max_output = MaxCompressedLength(num_to_read);
+    int max_output = static_cast<int>(MaxCompressedLength(num_to_read));
 
     // Since we encode kBlockSize regions followed by a region
     // which is <= kBlockSize in length, a previously allocated
@@ -2614,7 +2614,7 @@ class SnappyScatteredWriter {
   inline bool TryFastAppend(const char* ip, size_t available, size_t length,
                             char** op_p) {
     char* op = *op_p;
-    const int space_left = op_limit_ - op;
+    const int space_left = static_cast<int>(op_limit_ - op);
     if (length <= 16 && available >= 16 + kMaximumTagLength &&
         space_left >= 16) {
       // Fast path, used for the majority (about 95%) of invocations.
@@ -2673,7 +2673,7 @@ bool SnappyScatteredWriter<Allocator>::SlowAppend(const char* ip, size_t len) {
 
     // Make new block
     size_t bsize = std::min<size_t>(kBlockSize, expected_ - full_size_);
-    op_base_ = allocator_.Allocate(bsize);
+    op_base_ = allocator_.Allocate(static_cast<int>(bsize));
     op_ptr_ = op_base_;
     op_limit_ = op_base_ + bsize;
     op_limit_min_slop_ = op_limit_ - std::min<size_t>(kSlopBytes - 1, bsize);
@@ -2792,13 +2792,13 @@ bool Uncompress(Source* compressed, Sink* uncompressed) {
   if (allocated_size >= uncompressed_len) {
     SnappyArrayWriter writer(buf);
     bool result = InternalUncompressAllTags(&decompressor, &writer,
-                                            compressed_len, uncompressed_len);
+                                            static_cast<uint32_t>(compressed_len), uncompressed_len);
     uncompressed->Append(buf, writer.Produced());
     return result;
   } else {
     SnappySinkAllocator allocator(uncompressed);
     SnappyScatteredWriter<SnappySinkAllocator> writer(allocator);
-    return InternalUncompressAllTags(&decompressor, &writer, compressed_len,
+    return InternalUncompressAllTags(&decompressor, &writer, static_cast<uint32_t>(compressed_len),
                                      uncompressed_len);
   }
 }
