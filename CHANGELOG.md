@@ -10,6 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- Docs: row B252 notes that no test checks order across two new OSC flows since PR #635, and what the held-bundle test showed while it did (PR #637)
 - Tests: `scripts/test.sh` caps the parallel run at the core count (the `SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH` environment variable; `FANOUS_TEST_WIDTH` overrides): the 90 to 180 late `waitUntil` waits of a full local run are gone in seven capped runs, and the run was no slower (51 to 54 s at width 10 in five of six runs, 66 s in the sampled one; 45 to 135 s uncapped) (B556, PR #633)
 - Tests: the held-bundle limit test sends its probes and its burst of five bundles from one socket, so the burst keeps its order (two flows starting together reorder a burst, B252) (PR #635)
 - Engine: OSC feedback lost on a released or replaced path is sent again (B555): after a network change that made the OSC listener fail, a change that went into the target's dead flow just before its release, a value still queued on the engine's own connection when the target's flow replaced it, and every value after a bundle held for its timetag ran late from the released flow no longer leave a stale value at the console until it changes again; the fixed target (or a subscriber answered on its own flow) gets its values once more when its first datagram makes its flow the reply path; the guide says how a console started after the engine gets the current values (a `/get` at start) (PR #632)
