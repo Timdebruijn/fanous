@@ -591,8 +591,9 @@ public final class MediaLoader: @unchecked Sendable {
     public var warmsDecoders = false
     /// B277: file opens that normally run at once within their deadline (measured: 4 at a time opens 8 ProRes files about
     /// twice as fast as one at a time, 8 at a time no faster; a layer that leaves its open for a clear, a live input or the
-    /// clip it plays (B514) frees its slot while that thread may still run), and open threads alive at most, given-up ones
-    /// included: never more, and with that many on volumes that do not answer, further file opens wait until one does.
+    /// clip it plays (B514) frees its slot while that thread may still run; one taken back fills a slot again, so `opening`
+    /// can briefly hold more than this, with no extra thread), and open threads alive at most, given-up ones included:
+    /// never more, and with that many on volumes that do not answer, further file opens wait until one does.
     var maxOpens = 4
     var maxOpenThreads = 8
     /// B440: the open's marker stays until the decoder has decoded this many frames: its first ring fill, the frames a
@@ -751,7 +752,7 @@ public final class MediaLoader: @unchecked Sendable {
     private func liveSourcesChanged(_ kind: LiveCatalog.Kind) {
         let catalog = kind == .screens ? screensCatalog : captureCatalog
         let runningElsewhere = Set((catalog?.entries ?? []).filter(\.running).map(\.source))
-        for i in shown.indices where isNumbered(MediaKey(packed: shown[i]), kind) {
+        for i in shown.indices where shownKey(i).map({ isNumbered($0, kind) }) == true {
             let source = catalog?.entry(file: MediaKey(packed: shown[i]).file)
             let open = captureOpen[i]
             if let source, source.running, let open, open.uid == source.source, open.input.alive {
@@ -770,6 +771,10 @@ public final class MediaLoader: @unchecked Sendable {
             }
         }
     }
+
+    /// Loader thread: the key the layer shows; nil while it carries the root switch's marker (`.max` unpacks to 255/255, a
+    /// number a scene entry can have).
+    private func shownKey(_ layer: Int) -> MediaKey? { shown[layer] == .max ? nil : MediaKey(packed: shown[layer]) }
 
     /// Folder 0 files of `kind` (Syphon: 150–169) that no scene entry claims (scene entries win on the same number).
     private func isNumbered(_ key: MediaKey, _ kind: LiveCatalog.Kind) -> Bool {
@@ -839,7 +844,7 @@ public final class MediaLoader: @unchecked Sendable {
             }
         }
         if changes.contains(.syphonServers) {
-            for i in shown.indices where isNumbered(MediaKey(packed: shown[i]), .syphon) {
+            for i in shown.indices where shownKey(i).map({ isNumbered($0, .syphon) }) == true {
                 let server = syphonCatalog?.entry(file: MediaKey(packed: shown[i]).file)
                 if server?.runtimeID == syphonOpen[i] {
                     // same connection (or still gone): only a rename (SyphonServerUpdate) can have changed
@@ -857,8 +862,8 @@ public final class MediaLoader: @unchecked Sendable {
         if changes.contains(.screens) { liveSourcesChanged(.screens) }
         if changes.contains(.capturePermission) {
             // the camera the layer shows, also while its file selection has not come or waits (B366)
-            for i in shown.indices where captureOpen[i] == nil && shown[i] != .max {  // `.max` unpacks to 255/255
-                let key = MediaKey(packed: shown[i])
+            for i in shown.indices where captureOpen[i] == nil {
+                guard let key = shownKey(i) else { continue }
                 if media[key]?.capture != nil || isNumbered(key, .capture) { reopenShown(i) }
             }
         }
@@ -938,9 +943,15 @@ public final class MediaLoader: @unchecked Sendable {
             let playback = autoreleasepool { open(MediaKey(packed: want), layer: i, file: &file) }
             if let file {
                 // B514 review: an open of this file the layer left and that has not answered is taken back, also past the
-                // open limits (no thread starts): one in time is waited for again until its own deadline, a given-up one
-                // says again that it is not answering and plays when it answers
-                if opening[i] == nil, let k = left.lastIndex(where: { $0.layer == i && $0.open.url == file && $0.open.key.packed == want }) {
+                // open limits (no thread starts). One in time is always taken back and waited for again until its own
+                // deadline, so rolling between this file and the clip the layer plays keeps one thread on it. A given-up
+                // one only while no fresh open can start: it says again that it is not answering and plays when it
+                // answers; otherwise a fresh open starts, as it would without the old one (a volume that came back opens
+                // the file; a new thread on a stuck file still needs a give-up first). An answer of an open left in time
+                // that comes in the pass that selects its file again is taken first and dropped, and a fresh open starts.
+                if opening[i] == nil, let k = left.lastIndex(where: { $0.layer == i && $0.open.url == file && $0.open.key.packed == want }),
+                    !notAnswering.contains(left[k].open.id) || !canStartOpen(file)
+                {
                     let open = left[k].open
                     (loaded[i], newest[i], waiting[i]) = (want, open.id, nil)
                     if notAnswering.contains(open.id) {
@@ -955,7 +966,7 @@ public final class MediaLoader: @unchecked Sendable {
                 // B277: the layer's open in flight answers or is given up first, and with all open slots taken the
                 // layer keeps its picture and asks again on the next pass; one that has waited a whole deadline says so
                 // (B366: all open threads stuck on volumes that do not answer)
-                guard opening[i] == nil, opening.count(where: { $0 != nil }) < maxOpens, openThreads < maxOpenThreads else {
+                guard opening[i] == nil, canStartOpen(file) else {
                     var wait = waiting[i] ?? Waiting(since: .now)
                     if wait.since.duration(to: .now) >= openDeadline {
                         if !wait.written { (wait.written, wait.before) = (true, layer.mediaStatus.withLock { $0.notCome }) }
@@ -993,6 +1004,11 @@ public final class MediaLoader: @unchecked Sendable {
             box.set = true
             box.playback = playback
         }
+    }
+
+    /// Loader thread: a fresh open of `file` could start now: an in-deadline slot and a thread are free.
+    private func canStartOpen(_ file: URL) -> Bool {
+        opening.count(where: { $0 != nil }) < maxOpens && openThreads < maxOpenThreads
     }
 
     /// Loader thread (B514): the layer stops waiting for its open in flight, which `left` keeps until it answers.
