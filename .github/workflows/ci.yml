@@ -40,7 +40,8 @@ jobs:
       - run: scripts/check-generated.sh
 
   tsan:
-    # B361: the thread sanitizer over the hosted suites written for races (B273's reference swaps, the triple buffer).
+    # B361: the thread sanitizer over the hosted suites written for races (B273's reference swaps, the triple buffer, B331's
+    # metrics ring).
     # Pushes to main only, so it never holds up a pull request on the one macOS runner and blocks no merge; a race
     # report turns the job red (the sanitizer aborts the test process at exit and `scripts/test.sh` exits 1: checked with
     # `Engine.mtc` unguarded, 2026-12-01). The sanitized build and the run took about 1.5 min plus a few seconds on an
@@ -50,7 +51,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - run: scripts/test.sh --sanitize=thread --no-parallel --filter 'FanousEngineTests\.(ReferenceSwapTests|TripleBufferTests)/'
+      - run: scripts/test.sh --sanitize=thread --no-parallel --filter 'FanousEngineTests\.(ReferenceSwapTests|TripleBufferTests|MetricsRingTests)/'
 
   web:
     if: ${{ !github.event.pull_request.draft }}
