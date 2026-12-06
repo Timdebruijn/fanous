@@ -28,6 +28,7 @@ import Testing
                 _ = AppPaths.applicationSupport
             })
         #expect(String(decoding: relative.standardErrorContent, as: UTF8.self).hasPrefix("FANOUS_HOME relative/dir is not an absolute path; "))
+        #expect(String(decoding: relative.standardErrorContent, as: UTF8.self).hasSuffix(" stopped before touching any home\n"))
         let empty = try #require(
             await #expect(processExitsWith: .exitCode(64), observing: [\.standardErrorContent]) {
                 setenv("FANOUS_HOME", "", 1)

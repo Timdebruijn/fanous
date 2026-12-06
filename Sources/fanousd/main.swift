@@ -118,8 +118,8 @@ while let argument = arguments.next() {
 }
 
 // AppPaths stops the process on a FANOUS_HOME it cannot use at the first path read (directories, engine.lock, the log,
-// TLS, settings, project); this says it in the unified log too, first
-if let problem = AppPaths.homeOverrideProblem { refuse("\(problem); fanousd not started") }
+// TLS, settings, project); this says the same line in the unified log too, first
+if let refusal = AppPaths.homeOverrideRefusal { refuse(refusal) }
 
 // B268: launchd starts agents with a soft open-file limit of 256, a shell with a far higher one. Every start gets the
 // same, so a test instance sees what the installed engine sees: OPEN_MAX (10240), or the hard limit if that is lower.
