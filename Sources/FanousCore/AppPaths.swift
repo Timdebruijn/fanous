@@ -9,11 +9,18 @@ public enum AppPaths {
     /// `FANOUS_HOME` when it is an absolute path (B47): every path below (Application Support, logs, cache, TLS, the
     /// default library) and the keychain tag of the TLS key then belong to that directory, so a test engine never
     /// touches the user's data. Only an absent variable is no override; set but empty (`FANOUS_HOME="$DIR"` with `DIR`
-    /// unset, a failed `mktemp`) or relative is a problem: `homeOverrideProblem` says why, and `fanousd` (the engine and
-    /// `reset-tls`) and `fanous-bench` refuse to start on it. `home` itself still falls back to the user's home then, so
-    /// a process that does not check the problem (the shell app, `swift test` without `scripts/test.sh`) runs there.
-    public static let homeOverride: URL? = parseHome(ProcessInfo.processInfo.environment["FANOUS_HOME"]).url
+    /// unset, a failed `mktemp`) or relative is a problem (`homeOverrideProblem`), and the first read of `homeOverride`
+    /// (every path below and the keychain tag go through it) then ends the process with exit status 64, the problem on
+    /// stderr: no process reaches the user's home, or any other, with a value it cannot use. Not `fatalError`: launchd
+    /// (KeepAlive) would get a crash report every 10 s.
     public static let homeOverrideProblem: String? = parseHome(ProcessInfo.processInfo.environment["FANOUS_HOME"]).problem
+    public static let homeOverride: URL? = {
+        if let problem = homeOverrideProblem {
+            FileHandle.standardError.write(Data("\(problem); \(ProcessInfo.processInfo.processName) not started\n".utf8))
+            exit(64)
+        }
+        return parseHome(ProcessInfo.processInfo.environment["FANOUS_HOME"]).url
+    }()
     public static var home: URL { homeOverride ?? FileManager.default.homeDirectoryForCurrentUser }
     /// Keychain application tag of the TLS key: the production one, or one of this `FANOUS_HOME` only.
     public static var tlsKeychainTag: String { tlsKeychainTag(home: homeOverride) }

@@ -28,8 +28,8 @@ func usage() -> String {
     environment:
       FANOUS_HOME=DIR  use DIR (absolute) instead of the home directory for Application Support, logs, cache, TLS
                        (keychain tag included) and the default library (DIR/Library/..., DIR/Movies/Fanous Library);
-                       set but empty or relative, the engine and reset-tls exit (64) before touching a file
-                       (channel-map, protocol-dts, gdtf and ingest touch nothing there and still run)
+                       set but empty or relative, the engine, reset-tls and protocol-dts exit (64) before touching
+                       a file (channel-map, gdtf and ingest read no path from it and still run)
       FANOUS_LOG=debug debug logging
     """
 }
@@ -40,6 +40,13 @@ func die(_ message: String, _ code: Int32 = 64) -> Never {
     exit(code)
 }
 
+/// `die`, with the same line in the unified log (Console, subsystem org.fanous): launchd sends stderr nowhere (B183).
+/// Not to fanousd.log: that file belongs to a running engine, or to a home this process must not touch.
+func refuse(_ message: String, _ code: Int32 = 64) -> Never {
+    os.Logger(subsystem: "org.fanous", category: "fanousd").notice("\(message, privacy: .public)")
+    die(message, code)
+}
+
 switch CommandLine.arguments.dropFirst().first {
 case "channel-map":
     print(ChannelMapDocument.markdown(), terminator: "")
@@ -48,8 +55,6 @@ case "protocol-dts":
     print(ProtocolTypes.typescript(commands: Engine.commandSpecs()), terminator: "")
     exit(0)
 case "reset-tls":
-    // an unusable FANOUS_HOME (empty, relative) would make this reset the real install's identity
-    if let problem = AppPaths.homeOverrideProblem { die("\(problem); nothing reset") }
     TLSIdentity.reset(directory: AppPaths.tls)
     print("TLS identity removed; a new one is generated at the next start")
     exit(0)
@@ -112,14 +117,9 @@ while let argument = arguments.next() {
     }
 }
 
-// Before anything under the home is opened (directories, engine.lock, the log, TLS, settings, project): a FANOUS_HOME
-// that cannot be used would otherwise run this engine on the user's real home. Also to the unified log, as the lock
-// refusal below does (B183): launchd sends stderr nowhere, and the unified log writes no file under the home
-if let problem = AppPaths.homeOverrideProblem {
-    let refusal = "\(problem); fanousd not started"
-    os.Logger(subsystem: "org.fanous", category: "fanousd").notice("\(refusal, privacy: .public)")
-    die(refusal)
-}
+// AppPaths stops the process on a FANOUS_HOME it cannot use at the first path read (directories, engine.lock, the log,
+// TLS, settings, project); this says it in the unified log too, first
+if let problem = AppPaths.homeOverrideProblem { refuse("\(problem); fanousd not started") }
 
 // B268: launchd starts agents with a soft open-file limit of 256, a shell with a far higher one. Every start gets the
 // same, so a test instance sees what the installed engine sees: OPEN_MAX (10240), or the hard limit if that is lower.
@@ -144,11 +144,7 @@ let lockFile = AppPaths.applicationSupport.appending(path: "engine.lock")
 let lockDescriptor = open(lockFile.path, O_RDWR | O_CREAT, 0o600)
 if lockDescriptor < 0 || flock(lockDescriptor, LOCK_EX | LOCK_NB) != 0 {
     let owner = (try? String(contentsOf: lockFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "?"
-    let refusal = "fanousd is already running (pid \(owner.isEmpty ? "?" : owner)): one engine per user"
-    // B183: launchd sends stderr nowhere, so the refusal also goes to the unified log (Console, subsystem org.fanous).
-    // Not to fanousd.log: that file is the running engine's, and a second writer could rotate it from under it.
-    os.Logger(subsystem: "org.fanous", category: "fanousd").notice("\(refusal, privacy: .public)")
-    die(refusal, 75)
+    refuse("fanousd is already running (pid \(owner.isEmpty ? "?" : owner)): one engine per user", 75)
 }
 _ = ftruncate(lockDescriptor, 0)
 _ = "\(getpid())\n".withCString { pwrite(lockDescriptor, $0, strlen($0), 0) }
