@@ -10,6 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- Deep JSON is refused by `JSONValue`'s decoder itself (64 levels, at every decode) instead of by a byte scan before five call sites; `settings.json` is now bounded too (a deeper one fails a settings save instead of crashing the engine), and patch messages are encoded without decoding their operations back (PR #680)
 - Release: 1.0.0-rc.20 is on GitHub as a pre-release with the signed, notarized dmg, built from main 4685ab3 (PR #673)
 - The vendored Snappy and HAP sources build without warnings: the 40 implicit 64-to-32-bit narrowings the Swift 6.4 toolchain's build system reports are explicit casts to the same types now; the compiled code does not change (`Sources/CSnappy/VENDORED.md`, `Sources/CHap/VENDORED.md`, B563). (PR #667)
 
