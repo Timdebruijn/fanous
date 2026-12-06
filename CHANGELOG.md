@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- Engine clean-up: the watchdog's exit line writes the stall's age with `String(seconds).utf8` (measured: no allocation), sACN, sync sending and System › Sync's same-id sender share one IPv4 address text (`UDPSend.text`, no heap), and the test that read the shader source for `g.time` is gone; texts and behaviour unchanged. (PR #N)
+- Engine clean-up: the watchdog's exit line writes the stall's age with `String(seconds).utf8` (measured: no allocation), sACN, sync sending and System › Sync's same-id sender share one IPv4 address text (`UDPSend.text`, no heap), and the test that read the shader source for `g.time` is gone; texts and behaviour unchanged. (PR #676)
 - Release: 1.0.0-rc.20 is on GitHub as a pre-release with the signed, notarized dmg, built from main 4685ab3 (PR #673)
 - The vendored Snappy and HAP sources build without warnings: the 40 implicit 64-to-32-bit narrowings the Swift 6.4 toolchain's build system reports are explicit casts to the same types now; the compiled code does not change (`Sources/CSnappy/VENDORED.md`, `Sources/CHap/VENDORED.md`, B563). (PR #667)
 
