@@ -155,4 +155,17 @@ struct GeneratorClockTests {
             }
         }
     }
+
+    /// Every use of `g.time` in the generator shader is one whose period divides the wrap: the colour sweep (`* 0.05`,
+    /// 20 s) and the test card's bar (`fract`, 1 s). A new use fails here until its period is checked against the wrap.
+    @Test func theWrapIsAWholeNumberOfEveryShaderPeriod() {
+        let uses = ShaderSource.metal.components(separatedBy: "\n").filter { $0.contains("g.time") }
+        let periods: [(expression: String, seconds: Double)] = [("g.time * 0.05", 20), ("fract(g.time)", 1)]
+        #expect(uses.count == periods.count, "\(uses)")
+        for line in uses { #expect(periods.contains { line.contains($0.expression) }, "unchecked use of g.time: \(line)") }
+        for period in periods {
+            let cycles = Compositor.generatorTimeWrap / period.seconds
+            #expect(cycles == cycles.rounded(), "\(period.expression): \(cycles) cycles per wrap")
+        }
+    }
 }

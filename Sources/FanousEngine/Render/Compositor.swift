@@ -178,7 +178,7 @@ public final class Compositor: @unchecked Sendable {
     /// card's bar judders at 60 fps (B332).
     static func generatorTime(_ elapsed: Double) -> Float { Float(elapsed.truncatingRemainder(dividingBy: generatorTimeWrap)) }
     /// 60 s: a whole number of every period of `g.time` in `generator_fragment` (the colour sweep's `g.time * 0.05`, 20 s;
-    /// the test card's bar `fract(g.time)`, 1 s), so the wrap moves neither picture.
+    /// the test card's bar `fract(g.time)`, 1 s), so the wrap moves neither picture; `GeneratorClockTests` pins the list.
     static let generatorTimeWrap: Double = 60
     /// Seconds as whole microseconds for a metrics record, clamped to 0…4e9, NaN to 0: a negative, infinite or NaN
     /// difference, or one past 4294.97 s (a command buffer that never started reports GPU start 0, so end − start is the
