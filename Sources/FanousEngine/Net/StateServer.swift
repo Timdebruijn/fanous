@@ -138,7 +138,7 @@ public final class StateServer: @unchecked Sendable {
         }
 
         public func session(_ session: WebSocketSession, didReceiveText text: String) {
-            guard let message = try? JSONValue.network(Data(text.utf8)), let type = message["t"]?.string else {
+            guard let message = try? JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)), let type = message["t"]?.string else {
                 sendError("badMessage", "expected a JSON object with t", on: session)
                 return
             }

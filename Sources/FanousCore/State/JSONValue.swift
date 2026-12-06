@@ -29,31 +29,10 @@ public enum JSONValue: Equatable, Sendable, Codable {
         }
     }
 
-    /// A document from the network (a WebSocket message, a REST body) or a project file, refused when its arrays and
-    /// objects nest deeper than `depthLimit`. Decoding recurses once per level, and on a connection's queue (a 512 KB GCD thread) about
-    /// 300 levels overflowed the stack in a debug build, before authentication (B332). `JSONDecoder` itself refused 600 levels
-    /// but not 300.
-    public static func network(_ data: Data) throws -> JSONValue {
-        var depth = 0, inString = false, escaped = false
-        for byte in data {
-            if inString {
-                if escaped { escaped = false } else if byte == UInt8(ascii: "\\") { escaped = true } else if byte == UInt8(ascii: "\"") { inString = false }
-                continue
-            }
-            switch byte {
-            case UInt8(ascii: "\""): inString = true
-            case UInt8(ascii: "["), UInt8(ascii: "{"):
-                depth += 1
-                guard depth <= depthLimit else {
-                    throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "nested deeper than \(depthLimit)"))
-                }
-            case UInt8(ascii: "]"), UInt8(ascii: "}"): depth -= 1
-            default: break
-            }
-        }
-        return try JSONDecoder().decode(JSONValue.self, from: data)
-    }
-
+    /// Refuses an array or object nested deeper than `depthLimit`, in every decode (a WebSocket message, a REST body, a
+    /// project or settings file). Decoding recurses once per level, and on a connection's queue (a 512 KB GCD thread)
+    /// about 300 levels overflowed the stack in a debug build, before authentication (B332). `JSONDecoder` itself refuses
+    /// 512 levels but not 300.
     public init(from decoder: Decoder) throws {
         let c = try decoder.singleValueContainer()
         if let v = try? c.decode(Bool.self) {
@@ -64,12 +43,14 @@ public enum JSONValue: Equatable, Sendable, Codable {
             self = .number(v)
         } else if let v = try? c.decode(String.self) {
             self = .string(v)
+        } else if c.decodeNil() {
+            self = .null
+        } else if decoder.codingPath.count >= Self.depthLimit {  // the root is level 1 at an empty path
+            throw DecodingError.dataCorruptedError(in: c, debugDescription: "nested deeper than \(Self.depthLimit)")
         } else if let v = try? c.decode([JSONValue].self) {
             self = .array(v)
         } else if let v = try? c.decode([String: JSONValue].self) {
             self = .object(v)
-        } else if c.decodeNil() {
-            self = .null
         } else {
             throw DecodingError.dataCorruptedError(in: c, debugDescription: "Not a JSON value")
         }
@@ -206,8 +187,8 @@ extension JSONValue {
     /// mapping preset is 11 deep in the project). Every write checks it (`perform`), so a client cannot build a deeper
     /// document through a path (`project.set` under `/ui`, `output.set`, `timecode.set`) or a value: past about 170
     /// levels encoding the document (autosave, a version, the patch broadcast) overflowed a 512 KB GCD thread's stack
-    /// and took the engine down, in a release build (B332). `network(_:)` refuses deeper input before decoding it, a
-    /// project file too (`ProjectDocument.load`).
+    /// and took the engine down, in a release build (B332). Decoding refuses deeper input (`init(from:)`), a project file
+    /// too (`ProjectDocument.load`).
     public static let depthLimit = 64
 
     /// Whether `self` nests deeper than `limit` levels (a scalar is 0, `[]` and `{}` are 1). Stops at the limit, so it

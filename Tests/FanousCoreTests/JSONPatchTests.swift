@@ -410,16 +410,28 @@ struct RFCExample: Sendable, CustomTestStringConvertible {
         #expect(JSONPatch.diff(from: ["a/b": 1], to: [:]).operations == [.remove("/a~1b")])
     }
 
-    /// B332: network JSON is refused past 64 levels before it is decoded; brackets inside a string (escaped quotes too)
-    /// are not nesting.
-    @Test func networkJSONIsRefusedPastTheDepthLimit() throws {
+    /// B332: JSON nested past 64 levels does not decode, also on a GCD worker's 512 KB stack, where decoding 300 levels
+    /// overflowed it; brackets inside a string (escaped quotes too) are not nesting.
+    @Test func jsonIsRefusedPastTheDepthLimit() async throws {
+        func decode(_ data: Data) throws -> JSONValue { try JSONDecoder().decode(JSONValue.self, from: data) }
         func nested(_ n: Int) -> Data { Data((String(repeating: "[", count: n) + String(repeating: "]", count: n)).utf8) }
-        #expect(try JSONValue.network(nested(JSONValue.depthLimit)) != .null)
-        #expect(throws: DecodingError.self) { try JSONValue.network(nested(JSONValue.depthLimit + 1)) }
-        #expect(throws: DecodingError.self) { try JSONValue.network(nested(100_000)) }
+        #expect(try decode(nested(JSONValue.depthLimit)) != .null)
+        #expect(throws: DecodingError.self) { try decode(nested(JSONValue.depthLimit + 1)) }
+        #expect(throws: DecodingError.self) { try decode(nested(100_000)) }
+        func objects(_ n: Int) -> Data { Data((String(repeating: #"{"a":"#, count: n) + "1" + String(repeating: "}", count: n)).utf8) }
+        #expect(try decode(objects(JSONValue.depthLimit)) != .null)
+        #expect(throws: DecodingError.self) { try decode(objects(JSONValue.depthLimit + 1)) }
         let brackets = String(repeating: "{[", count: 80)
         let text = #"{"a": "x\"[[[[\\", "b": ""# + brackets + #""}"#  // an escaped quote, then an escaped backslash before the quote
-        #expect(try JSONValue.network(Data(text.utf8)) == ["a": #"x"[[[[\"#, "b": .string(brackets)])
+        #expect(try decode(Data(text.utf8)) == ["a": #"x"[[[[\"#, "b": .string(brackets)])
+
+        let deep = [65, 300, 480, 511].map(nested)  // JSONDecoder scans to its own limit of 512 before `init(from:)` runs
+        let decoded = await withCheckedContinuation { continuation in
+            let thread = Thread { continuation.resume(returning: deep.map { (try? JSONDecoder().decode(JSONValue.self, from: $0)) != nil }) }
+            thread.stackSize = 512 * 1024
+            thread.start()
+        }
+        #expect(decoded == [false, false, false, false])
     }
 
     /// B332: a write may not nest the document deeper than `depthLimit`, counting the path's tokens and the value's own

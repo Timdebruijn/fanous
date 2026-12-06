@@ -464,9 +464,10 @@ public enum ProjectDocument {
     }
 
     public static func load(from url: URL, canvas: CanvasFormat = defaultCanvas) -> JSONValue? {
-        // B332: a file nested deeper than any write may build is not decoded (decoding or encoding it on a GCD thread, for
-        // the start version or a client, overflowed the stack from about 180 levels): it goes aside as an unreadable one does
-        guard let data = try? Data(contentsOf: url), var document = try? JSONValue.network(data),
+        // B332: a file nested deeper than any write may build does not decode (`JSONValue.depthLimit`; decoding or encoding
+        // it on a GCD thread, for the start version or a client, overflowed the stack from about 180 levels): it goes aside
+        // as an unreadable one does
+        guard let data = try? Data(contentsOf: url), var document = try? JSONDecoder().decode(JSONValue.self, from: data),
             document["schema"]?.int == schema, document["patch"]?.array != nil
         else { return nil }
         // keys added within schema 1 (Phase 6): give older files their defaults
