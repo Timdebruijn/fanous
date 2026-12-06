@@ -200,12 +200,14 @@ public struct CueEngine: Sendable {
     public mutating func timecode(_ timecode: Timecode, at time: TimeInterval, running: Bool = true, shown: Shown = { _ in [] }) {
         let seconds = timecode.secondsValue
         // A step back of at most two frames of the slower rate (one of quantisation, one of delivery) keeps the last time,
-        // so a cue in that gap does not fire again; a longer one is a real jump and re-arms. It comes from an LTC park, the
-        // last running frame R in as R + 1 and the still frame as R (B290), and from the first frame at another rate, the
-        // same moment read up to a frame earlier (10:21 at 25 is 10.840 s, 10:25 at 30 is 10.833 s; B332).
-        let rate = lastTimecodeRate ?? timecode.rate
+        // so a cue in that gap does not fire again; a longer one, or any step back while running at one rate, is a real
+        // jump and re-arms. It comes from an LTC park, the last running frame R in as R + 1 and the still frame as R (B290),
+        // and from the first frame at another rate, the same moment read up to a frame earlier (10:21 at 25 is 10.840 s,
+        // 10:25 at 30 is 10.833 s; B332).
+        let previous = lastTimecodeRate ?? timecode.rate
         let keep = lastTimecodeSeconds.map { last in
-            (!running || rate != timecode.rate) && seconds < last && last - seconds <= 2.01 / min(rate.exactFrameRate, timecode.rate.exactFrameRate)
+            (!running || previous != timecode.rate) && seconds < last
+                && last - seconds <= 2.01 / min(previous.exactFrameRate, timecode.rate.exactFrameRate)
         } == true
         lastTimecodeRate = timecode.rate
         defer { if !keep { lastTimecodeSeconds = seconds } }
