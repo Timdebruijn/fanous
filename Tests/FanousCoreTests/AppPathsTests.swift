@@ -14,9 +14,27 @@ import Testing
         #expect(AppPaths.parseHome("") == (nil, "FANOUS_HOME is set but empty"))
         let relative = AppPaths.parseHome("tmp/fanous")
         #expect(relative.url == nil)
-        // fanousd and fanous-bench stop on it with this text: it is refused, not ignored
+        // a process that reads AppPaths stops on it with this text: it is refused, not ignored
         #expect(relative.problem == "FANOUS_HOME tmp/fanous is not an absolute path")
         #expect(AppPaths.parseHome("/tmp/x/../fanous/").url?.path == "/tmp/fanous")
+    }
+
+    /// The first path read ends a process whose FANOUS_HOME cannot be used, before it names any home (the old `home`
+    /// fell back to the user's). In a child process, which sets the value before its first read.
+    @Test func anUnusableFanousHomeEndsTheProcessAtTheFirstPathRead() async throws {
+        let relative = try #require(
+            await #expect(processExitsWith: .exitCode(64), observing: [\.standardErrorContent]) {
+                setenv("FANOUS_HOME", "relative/dir", 1)
+                _ = AppPaths.applicationSupport
+            })
+        #expect(String(decoding: relative.standardErrorContent, as: UTF8.self).hasPrefix("FANOUS_HOME relative/dir is not an absolute path; "))
+        #expect(String(decoding: relative.standardErrorContent, as: UTF8.self).hasSuffix(" stopped before touching any home\n"))
+        let empty = try #require(
+            await #expect(processExitsWith: .exitCode(64), observing: [\.standardErrorContent]) {
+                setenv("FANOUS_HOME", "", 1)
+                _ = AppPaths.tlsKeychainTag
+            })
+        #expect(String(decoding: empty.standardErrorContent, as: UTF8.self).hasPrefix("FANOUS_HOME is set but empty; "))
     }
 
     @Test func tlsKeychainTagIsTheProductionOneOnlyWithoutOverride() {
