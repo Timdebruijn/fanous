@@ -503,9 +503,15 @@ public final class StateStore: @unchecked Sendable {
         ]
     }
 
+    /// Encoded as it is, not decoded back into one `JSONValue`: two levels above a value as deep as a document may be, that
+    /// decode would pass `JSONValue.depthLimit` and send no operations.
+    private struct PatchMessage: Encodable {
+        var t = "patch", rev: UInt64, doc: String, ops: [JSONPatch.Operation]
+    }
+
     private func patchMessage(doc: String, patch: JSONPatch) -> String {
-        let ops = (try? JSONDecoder().decode(JSONValue.self, from: JSONValue.wireEncoder.encode(patch.operations))) ?? []
-        return encode(["t": "patch", "rev": .number(Double(revision)), "doc": .string(doc), "ops": ops])
+        let message = PatchMessage(rev: revision, doc: doc, ops: patch.operations)
+        return String(decoding: (try? JSONValue.wireEncoder.encode(message)) ?? Data("{}".utf8), as: UTF8.self)
     }
 
     func encode(_ value: JSONValue) -> String { JSONValue.encodeCompact(value) }

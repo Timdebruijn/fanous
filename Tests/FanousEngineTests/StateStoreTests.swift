@@ -990,6 +990,27 @@ extension StateStoreTests {
         #expect(store.project.nests(deeperThan: JSONValue.depthLimit - 1) && !store.project.nests(deeperThan: JSONValue.depthLimit))
     }
 
+    /// B332: a patch goes out whole when its value is as deep as a document may be: one 63 deep at a top-level key (64
+    /// levels in the project) sits 65 deep in the message, past what `JSONValue` decodes, so the message is encoded
+    /// without decoding the operations back first (which sent `"ops":[]`).
+    @Test func aPatchAsDeepAsTheDocumentGoesOutWhole() throws {
+        final class TextClient: StateClient, @unchecked Sendable {
+            let role = Role.programmer, texts = Mutex<[String]>([])
+            func send(text: String, droppable: Bool) -> Bool { texts.withLock { $0.append(text) }; return true }
+            func disconnect(reason: String) {}
+        }
+        let (store, _) = testStore(outputs: 0)
+        let client = TextClient()
+        store.admit(client, role: client.role, caps: [:]) {}
+        var value: JSONValue = [:]
+        for _ in 0..<(JSONValue.depthLimit - 2) { value = ["a": value] }
+        store.correct(value, at: "/deep")
+        #expect(store.project.nests(deeperThan: JSONValue.depthLimit - 1) && !store.project.nests(deeperThan: JSONValue.depthLimit))
+        let patch = try #require(client.texts.withLock { $0 }.last { $0.hasPrefix(#"{"doc":"project","ops":"#) })
+        #expect(patch.hasPrefix(#"{"doc":"project","ops":[{"op":"add","path":"/deep","value":{"a":"#))
+        #expect(patch.filter { $0 == "{" }.count == JSONValue.depthLimit + 1)
+    }
+
     /// The engine records a new number with no client connected (a headless show driven by a console, B69).
     @Test func syphonNumbersAreRecordedWithoutClients() {
         let (store, _) = testStore(outputs: 0)
