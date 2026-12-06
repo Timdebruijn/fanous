@@ -211,7 +211,9 @@ struct RoleAuthTests {
     }
 
     @Test func unparsableFileIsNotOverwritten() throws {
-        for contents in [#"{"passwords": "#, "[]", "\u{FF}"] {
+        // the last nests 65 deep (past `JSONValue.depthLimit`): written back, about 170 levels killed the engine (B332)
+        let deep = #"{"deep": "# + String(repeating: "[", count: JSONValue.depthLimit) + String(repeating: "]", count: JSONValue.depthLimit) + "}"
+        for contents in [#"{"passwords": "#, "[]", "\u{FF}", deep] {
             let (auth, file) = try Self.settingsAuth(contents)
             #expect(throws: RoleAuth.UnreadableSettings.self) { try auth.setPassword("pw", for: .programmer) }
             #expect(throws: RoleAuth.UnreadableSettings.self) { try auth.setSync(["port": 48960]) }
