@@ -12,7 +12,7 @@
   import { modeText } from '../lib/outputs';
   import { LOCKED_TITLE } from '../lib/patch-screen';
   import { app, can, cmd, programmerLock } from '../lib/state.svelte';
-  import { OPERATOR_TITLE, watchdogArg, watchdogChoices, ageText, citpIdleText, listenerLines, headerCaption, memoryText, outputTone, plural, readinessBadge, readinessSummary, resumedDetail, resumedText, stampText, thermalTone } from '../lib/system';
+  import { OPERATOR_TITLE, watchdogChoices, ageText, citpIdleText, listenerLines, headerCaption, memoryText, outputTone, plural, readinessBadge, readinessSummary, resumedDetail, resumedText, stampText, thermalTone } from '../lib/system';
 
   const show = $derived(app.live.show);
   const sys = $derived(app.live.system);
@@ -50,7 +50,7 @@
   const watchdogLocked = $derived(programmerLock() ?? (show.mode && watchdog?.exitAfterSeconds == null ? 'Leave show mode first' : undefined));
   async function setWatchdog(event: Event & { currentTarget: HTMLSelectElement }) {
     const select = event.currentTarget;
-    if ((await cmd('watchdog.set', { exitAfterSeconds: watchdogArg(select.value) })) === undefined) select.value = String(watchdog?.exitAfterSeconds ?? 'off');
+    if ((await cmd('watchdog.set', { exitAfterSeconds: select.value === 'off' ? null : Number(select.value) })) === undefined) select.value = String(watchdog?.exitAfterSeconds ?? 'off');
   }
 
   let rootDraft = $state<string | null>(null);
