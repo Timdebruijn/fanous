@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- Cue timecode: the LTC park rule (B290) and the rate-change rule (PR #662) are one expression: a step back of at most two frames of the slower rate keeps the last time when the clock is not running or the rate just changed; the same result in every case. (PR #N)
+- Cue timecode: the LTC park rule (B290) and the rate-change rule (PR #662) are one expression: a step back of at most two frames of the slower rate keeps the last time when the clock is not running or the rate just changed; the same result in every case. (PR #678)
 - Release: 1.0.0-rc.20 is on GitHub as a pre-release with the signed, notarized dmg, built from main 4685ab3 (PR #673)
 - The vendored Snappy and HAP sources build without warnings: the 40 implicit 64-to-32-bit narrowings the Swift 6.4 toolchain's build system reports are explicit casts to the same types now; the compiled code does not change (`Sources/CSnappy/VENDORED.md`, `Sources/CHap/VENDORED.md`, B563). (PR #667)
 
