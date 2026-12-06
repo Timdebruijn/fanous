@@ -247,9 +247,7 @@ final class SyncSender: @unchecked Sendable {
                 return nowhere("sync port \(SyncSettings.defaultPort) is not sent to with --no-network; give the target another :port")
             }
         }
-        var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-        let to =
-            "\(String(cString: inet_ntop(AF_INET, &address.sin_addr, &text, socklen_t(text.count))!)):\(UInt16(bigEndian: address.sin_port))"
+        let to = "\(UDPSend.text(address.sin_addr)):\(UInt16(bigEndian: address.sin_port))"
         // a warning when it ends "sync not sent" (B42)
         if to != lastHost { logger.log(level: notSent ? .warning : .info, "sync sending", metadata: ["to": "\(to)"]) }
         lastHost = to

@@ -21,6 +21,25 @@ struct UDPSendTests {
         return sin
     }
 
+    /// The sender of an sACN source, sync's "sync sending" target and System › Sync's same-id sender as text: the dotted
+    /// address, composed with no heap in an optimised build (it runs once per new sACN source, on the DMX queue).
+    @Test(.mallocCounter)
+    func mallocCounterAddressTextAllocatesNothing() throws {
+        try requireMallocCounter()
+        let dotted = ["0.0.0.0", "10.0.0.12", "127.0.0.1", "192.168.100.200", "255.255.255.255"]
+        var texts: [String] = [], counts: [Int] = []
+        for address in dotted.map({ in_addr(s_addr: inet_addr($0)) }) {
+            var text = ""
+            counts.append(MallocCounter.count { text = UDPSend.text(address) })
+            texts.append(text)
+        }
+        #expect(texts == dotted)
+        print("address text allocations: \(counts)")
+        #if !DEBUG
+            #expect(counts == [0, 0, 0, 0, 0])
+        #endif
+    }
+
     static func failing(_ error: Int32) -> UDPSend.Function {
         { _, _, _, _, _, _ in
             errno = error

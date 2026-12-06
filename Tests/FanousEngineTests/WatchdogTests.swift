@@ -145,6 +145,27 @@ struct WatchdogTests {
         #expect(try String(contentsOf: log, encoding: .utf8) == "earlier line\nfanousd watchdog: the frame loop has not moved for 5 s: abort\n")
     }
 
+    /// The exit line is composed with no heap (a stalled thread may hold the malloc lock): the stall's age as digits, the
+    /// exact bytes, and zero allocations in an optimised build (`scripts/check-mallocs.sh`).
+    @Test(.mallocCounter)
+    func mallocCounterExitLineAllocatesNothing() throws {
+        try requireMallocCounter()
+        let log = tempFile("watchdog", ext: "log")
+        try Data().write(to: log)
+        let path = Array(log.path.utf8CString), prefix = Array("stalled for ".utf8)
+        var counts: [Int] = [], expected = ""
+        _ = String(describing: Watchdog.self)  // the class's metadata, made once per process (an engine has it long before an exit)
+        for seconds in [0, 9, 10, 30, 3600, 1_000_000_000] {
+            counts.append(MallocCounter.count { Watchdog.writeExitLine(prefix, seconds: seconds, logPath: path) })
+            expected += "stalled for \(seconds) s: abort\n"
+        }
+        #expect(try Data(contentsOf: log) == Data(expected.utf8))
+        print("exit line allocations: \(counts)")
+        #if !DEBUG
+            #expect(counts == [0, 0, 0, 0, 0, 0])
+        #endif
+    }
+
     /// System › Watchdog (`watchdog.set`) applies at once: the bound is read at every look, and the exit line names it.
     @Test func aNewExitBoundAppliesAtTheNextLook() throws {
         let log = tempFile("watchdog", ext: "log")

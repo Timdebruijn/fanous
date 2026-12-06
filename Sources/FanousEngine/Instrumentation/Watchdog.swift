@@ -107,16 +107,12 @@ final class Watchdog: @unchecked Sendable {
 
     /// `prefix`, the stall's age in whole seconds and " s: abort" as one line on stderr and appended to the log file, composed in a temporary
     /// buffer (on the stack at this size): no lock, no heap.
-    private static func writeExitLine(_ prefix: [UInt8], seconds: Int, logPath: [CChar]?) {
+    static func writeExitLine(_ prefix: [UInt8], seconds: Int, logPath: [CChar]?) {
         let suffix: StaticString = " s: abort\n"
         withUnsafeTemporaryAllocation(of: UInt8.self, capacity: prefix.count + 20 + suffix.utf8CodeUnitCount) { line in
             var count = 0
             for byte in prefix { line[count] = byte; count += 1 }
-            var digits = 1, rest = max(0, seconds) / 10
-            while rest > 0 { digits += 1; rest /= 10 }
-            rest = max(0, seconds)
-            for k in stride(from: count + digits - 1, through: count, by: -1) { line[k] = UInt8(48 + rest % 10); rest /= 10 }
-            count += digits
+            for byte in String(max(0, seconds)).utf8 { line[count] = byte; count += 1 }  // a small string, inline: no heap
             for k in 0..<suffix.utf8CodeUnitCount { line[count] = suffix.utf8Start[k]; count += 1 }
             _ = write(2, line.baseAddress, count)
             logPath?.withUnsafeBufferPointer { path in
