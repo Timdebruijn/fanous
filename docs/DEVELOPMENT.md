@@ -61,7 +61,7 @@ temporary directory and removes it afterwards, so a test engine never writes the
 real install's files (B240, B260). A `FANOUS_HOME` already set is kept, and
 not removed; an empty one is replaced like an unset one, and a relative one
 ends the test process at the first test that reads a path from it (exit status
-64).
+64, so `swift test` fails).
 
 Give a test instance its own library root. Two engines on one root (a test
 instance started from a copied `project.json` keeps that project's

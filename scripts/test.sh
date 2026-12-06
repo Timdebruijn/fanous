@@ -45,7 +45,8 @@ if (( ${@[(I)--no-parallel]} == 0 )) && [[ -z "${SWT_EXPERIMENTAL_MAXIMUM_PARALL
   export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="$width"
 fi
 # Test engines get a throwaway FANOUS_HOME, so an AppPaths write lands there and not in the real install (B240); a
-# FANOUS_HOME already set is kept; a relative one ends the test process at the first AppPaths read (exit status 64).
+# FANOUS_HOME already set is kept; a relative one ends the test process at the first AppPaths read (exit status 64,
+# swift test fails).
 if [[ -z "${FANOUS_HOME:-}" ]]; then
   FANOUS_HOME="$(mktemp -d -t fanous-test-home)"  # its own line: `export X="$(…)"` hides a failed mktemp from set -e
   export FANOUS_HOME
