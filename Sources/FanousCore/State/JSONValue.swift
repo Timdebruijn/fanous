@@ -29,10 +29,10 @@ public enum JSONValue: Equatable, Sendable, Codable {
         }
     }
 
-    /// A document from the network (a WebSocket message, a REST body) or a project file, refused when its arrays and
-    /// objects nest deeper than `depthLimit`. Decoding recurses once per level, and on a connection's queue (a 512 KB GCD thread) about
-    /// 300 levels overflowed the stack in a debug build, before authentication (B332). `JSONDecoder` itself refused 600 levels
-    /// but not 300.
+    /// A document from the network (a WebSocket message, a REST body), a project file or `settings.json` (read before a
+    /// machine setting is written back into it), refused when its arrays and objects nest deeper than `depthLimit`.
+    /// Decoding recurses once per level, and on a connection's queue (a 512 KB GCD thread) about 300 levels overflowed the
+    /// stack in a debug build, before authentication (B332). `JSONDecoder` itself refused 600 levels but not 300.
     public static func network(_ data: Data) throws -> JSONValue {
         var depth = 0, inString = false, escaped = false
         for byte in data {

@@ -201,7 +201,7 @@ public final class RoleAuth: @unchecked Sendable {
                 root = [:]
                 do {
                     let data = try Data(contentsOf: settingsURL)
-                    guard let object = try JSONDecoder().decode(JSONValue.self, from: data).object else { throw UnreadableSettings() }
+                    guard let object = try JSONValue.network(data).object else { throw UnreadableSettings() }  // B332: deep is unreadable
                     root = object
                 } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
                 } catch {

@@ -48,11 +48,13 @@ Everything below is in `~/Library/Application Support/Fanous/` (mode 0700).
 | `~/Library/Logs/Fanous/fanousd.log` | The engine log | Rotated once to `fanousd.log.1` when it passes 10 MB. System › Logs shows and downloads the current file only |
 
 **Editing `settings.json` by hand.** The engine reads it at start and rewrites
-it at every password or sync change, keeping fields it does not know. A record
-you add while the engine runs takes effect at the next such change or at the
-next start, and the file wins then: an editor that saves an older copy brings
-old records back. If `passwords` is not an object, password and sync changes
-are refused until you fix it; a single unreadable record keeps the passwords in
+it whenever a password, the sync settings, the audio output or the watchdog is
+saved, keeping fields it does not know. A record you add while the engine runs
+takes effect at the next such save or at the next start, and the file wins
+then: an editor that saves an older copy brings old records back. If
+`passwords` is not an object, or the file nests arrays and objects deeper than
+64 levels, those saves are refused until you fix it; a single unreadable record
+keeps the passwords in
 use until the next start, which would leave every role open. A hand edit of
 `audio` takes effect at the next engine start; Outputs › Audio applies at once.
 
