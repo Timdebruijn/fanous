@@ -54,7 +54,7 @@ struct PreviewStreamerTests {
         let compositor: Compositor
         let streamer: PreviewStreamer
         let frames = Mutex<[Bool]>([])
-        let clock = Mutex(ContinuousClock.now)
+        let clock = Mutex(1000.0)
         let ticks = Mutex(0)
         let lines = HTTPSServerLogTests.Lines()
 
@@ -66,12 +66,14 @@ struct PreviewStreamerTests {
             (self.compositor, self.streamer) = (compositor, streamer)
             streamer.onFrame = { [weak self] payload, _ in self?.frames.withLock { $0.append(payload[0] == 1) } }
             streamer.alwaysEncode = true
-            streamer.now = { [weak self] in self?.clock.withLock { $0 } ?? .now }
+            streamer.now = { [weak self] in self?.clock.withLock { $0 } ?? 0 }
             compositor.previewTap = { canvas, buffer, target, _ in streamer.tap(canvas: canvas, commandBuffer: buffer, target: target) }
         }
 
-        /// "preview encoder lost" lines written.
-        var lossLines: Int { lines.all.withLock { $0.filter { $0.hasPrefix("preview encoder lost") }.count } }
+        /// Log lines written that start with `prefix`.
+        func count(_ prefix: String) -> Int { lines.all.withLock { $0.filter { $0.hasPrefix(prefix) }.count } }
+        var lossLines: Int { count("preview encoder lost") }
+        var endLines: Int { count("preview encoder delivering again") }
 
         /// The encode call returns `status` from the next frame on (nil: it encodes again).
         func refuse(_ status: OSStatus?) { streamer.queue.sync { streamer.refusedEncodeStatus = status } }
@@ -108,12 +110,13 @@ struct PreviewStreamerTests {
         let before = rig.frames.withLock { $0.count }
         #expect(await rig.run { rig.frames.withLock { $0.dropFirst(before).contains(true) } }, "no key frame after the session was invalidated")
         #expect(rig.streamer.recovery == (1, 1))
-        #expect(rig.lossLines == 1)
+        #expect(rig.lossLines == 1 && rig.endLines == 1)
     }
 
     /// B332: an encode call that itself returns -12903 (its callback never runs) drops the session too. Sessions made again
     /// are at most one per `remakeEvery` on the streamer's clock, so sessions that keep going invalid are not made per
-    /// frame, and the loss line, a warning (B42: show mode writes it), comes at most once a minute on that clock.
+    /// frame. The loss line and its end, warnings (B42: show mode writes them), come at most once a minute on that clock
+    /// (`FlapLines`), and the sessions made while a loss is open log no "ready".
     @Test func aRefusedEncodeDropsTheSessionAndRemakesAreBounded() async throws {
         let rig = try EncoderRig()
         #expect(await rig.run { rig.streamer.hasEncoder && rig.frames.withLock { $0.count } >= 2 })
@@ -123,17 +126,38 @@ struct PreviewStreamerTests {
         await rig.run(previewFrames: 20)
         #expect(rig.streamer.recovery == (2, 1), "a remake within the bound")
         #expect(!rig.streamer.hasEncoder)
-        rig.clock.withLock { $0 += .seconds(1) }
+        #expect(rig.endLines == 0, "a late frame of a dropped session ended the loss")
+        rig.clock.withLock { $0 += 1 }
         #expect(await rig.run { rig.streamer.recovery.remakes == 2 }, "no remake once the bound passed")
         rig.refuse(nil)
-        rig.clock.withLock { $0 += .seconds(1) }
+        rig.clock.withLock { $0 += 1 }
         let before = rig.frames.withLock { $0.count }
         #expect(await rig.run { rig.frames.withLock { $0.dropFirst(before).contains(true) } }, "no key frame once the encoder takes frames again")
-        #expect(rig.lossLines == 1, "a second loss line within the minute")
-        #expect(rig.lines.levels.withLock { $0["preview encoder lost; making a new one"] } == .warning)
-        rig.clock.withLock { $0 += .seconds(60) }
+        #expect(rig.lossLines == 1, "a second loss line while the loss was open")
+        #expect(rig.endLines == 1)
+        let levels = rig.lines.levels.withLock { $0 }
+        #expect(levels["preview encoder lost; making a new one"] == .warning && levels["preview encoder delivering again"] == .warning)
+        let log = rig.lines.all.withLock { $0 }
+        let lost = try #require(log.firstIndex { $0.hasPrefix("preview encoder lost") })
+        let end = try #require(log.firstIndex { $0.hasPrefix("preview encoder delivering again") })
+        #expect(!log[lost..<end].contains { $0.hasPrefix("preview encoder ready") }, "a session made during the loss logged ready")
+        // the next loss within the minute and its recovery: no pair, so a session that flaps logs one pair a minute
+        // (main logged a pair per cycle)
+        let drops = rig.streamer.recovery.drops
+        rig.refuse(kVTInvalidSessionErr)
+        #expect(await rig.run { rig.streamer.recovery.drops > drops })
+        rig.refuse(nil)
+        rig.clock.withLock { $0 += 1 }
+        let again = rig.frames.withLock { $0.count }
+        #expect(await rig.run { rig.frames.withLock { $0.dropFirst(again).contains(true) } })
+        #expect(rig.lossLines == 1 && rig.endLines == 1, "a pair within the minute of the first")
+        // a minute after the first loss line: the next loss logs its pair again
+        rig.clock.withLock { $0 += 60 }
         rig.refuse(kVTInvalidSessionErr)
         #expect(await rig.run { rig.lossLines == 2 }, "no loss line a minute after the first")
+        rig.refuse(nil)
+        rig.clock.withLock { $0 += 1 }
+        #expect(await rig.run { rig.endLines == 2 }, "no end line for the second loss line")
     }
 
     /// B42: a subscriber that joins a running stream (a viewer moved at a show-mode entry or leave, a rebalance) gets no

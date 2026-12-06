@@ -87,12 +87,13 @@ public final class PreviewStreamer: @unchecked Sendable {
     /// again after a loss are at most one per `remakeEvery` (as `MovieSource.rebuildEvery`), so an encoder service in a
     /// crash loop is not hit at the preview frame rate; meanwhile H.264 viewers get no frames and hold their last picture.
     private var remakePending = false
-    private var lastRemake: ContinuousClock.Instant?
-    private static let remakeEvery: Duration = .seconds(1)
-    /// Preview queue: when "preview encoder lost" was last logged: at most once a minute (B42).
-    private var lastLossLog: ContinuousClock.Instant?
-    /// Tests: the clock of the bound and of the loss line.
-    var now: @Sendable () -> ContinuousClock.Instant = { .now }
+    private var lastRemake = -Double.infinity
+    private static let remakeEvery = 1.0
+    /// Preview queue: "preview encoder lost; making a new one" and its end "preview encoder delivering again" (B42: a
+    /// warning), at most once a minute; while a loss is open, the "ready" of the sessions made again is not logged.
+    private var lossLines = FlapLines()
+    /// Tests: the clock of the bound and of the loss lines, in seconds.
+    var now: @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime }
     /// Preview queue: sessions dropped and sessions made again after a loss (tests).
     private var drops = 0
     private var remakes = 0
@@ -402,7 +403,7 @@ public final class PreviewStreamer: @unchecked Sendable {
                     // a frame of a released session can deliver after the release and leave its avcC here; this
                     // session's parameter sets may be byte-identical, so without a reset no description would go out
                     avcC = []
-                    logger.log(level: slowSession ? .warning : .info, "preview encoder ready", metadata: ["size": "\(size)", "ms": "\(ms)"])  // B42
+                    if !lossLines.open { logger.log(level: slowSession ? .warning : .info, "preview encoder ready", metadata: ["size": "\(size)", "ms": "\(ms)"]) }  // B42
                     slowSession = false
                 case .success(let made):
                     VTCompressionSessionInvalidate(made)  // its viewers left meanwhile
@@ -419,7 +420,7 @@ public final class PreviewStreamer: @unchecked Sendable {
     private func readySession() -> VTCompressionSession? {
         if remakePending {
             let at = now()
-            guard lastRemake.map({ $0.duration(to: at) >= Self.remakeEvery }) ?? true else { return nil }
+            guard at - lastRemake >= Self.remakeEvery else { return nil }
             lastRemake = at
             remakePending = false
             remakes += 1
@@ -494,7 +495,7 @@ public final class PreviewStreamer: @unchecked Sendable {
                 if status == kVTInvalidSessionErr { queue.async { [self] in dropLost(encoding) } }
                 return
             }
-            deliver(sampleBuffer, target: target)
+            deliver(sampleBuffer, target: target, from: encoding)
         }
         if status != noErr { skipped.wrappingAdd(1, ordering: .relaxed) }
         if status == kVTInvalidSessionErr { dropLost(session) }  // refused by the call itself: its callback may never run
@@ -509,9 +510,7 @@ public final class PreviewStreamer: @unchecked Sendable {
         self.session = nil
         remakePending = true
         drops += 1
-        let at = now()
-        guard lastLossLog.map({ $0.duration(to: at) >= .seconds(60) }) ?? true else { return }
-        lastLossLog = at
+        guard lossLines.failed(now: now()) else { return }
         logger.warning("preview encoder lost; making a new one", metadata: ["size": "\(width)x\(height)"])
     }
 
@@ -522,7 +521,7 @@ public final class PreviewStreamer: @unchecked Sendable {
     var recovery: (drops: Int, remakes: Int) { queue.sync { (drops, remakes) } }
 
     /// Output callback (VideoToolbox's own thread): avcC on change, then the access unit as a binary frame.
-    private func deliver(_ sampleBuffer: CMSampleBuffer, target: Double) {
+    private func deliver(_ sampleBuffer: CMSampleBuffer, target: Double, from encoding: VTCompressionSession) {
         guard let format = CMSampleBufferGetFormatDescription(sampleBuffer), let dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
         let record = Self.avcC(from: format)
         let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[CFString: Any]]
@@ -533,6 +532,7 @@ public final class PreviewStreamer: @unchecked Sendable {
         payload.reserveCapacity(9 + length)
         payload.append(contentsOf: [UInt8](repeating: 0, count: length))
         _ = payload.withUnsafeMutableBufferPointer { CMBlockBufferCopyDataBytes(dataBuffer, atOffset: 0, dataLength: length, destination: $0.baseAddress! + 9) }
+        nonisolated(unsafe) let encoding = encoding
         queue.async { [self, payload] in
             let subs = subscribers.withLock { $0.filter { !$0.jpeg } }
             let changed = !record.isEmpty && record != avcC
@@ -546,6 +546,9 @@ public final class PreviewStreamer: @unchecked Sendable {
                 subscribers.withLock { list in for i in list.indices where start.contains(where: list[i].same) { list[i].waiting = false } }
             }
             framesOut.wrappingAdd(1, ordering: .relaxed)
+            // only a frame of the current session ends a loss: a frame the dropped session finished late (a refused call
+            // drops it at once, while an earlier frame's callback is still out) would log a false end
+            if encoding === session, lossLines.sent() { logger.warning("preview encoder delivering again", metadata: ["size": "\(width)x\(height)"]) }
             onFrame?(payload, avcC)
             for s in send { _ = s.connection.send(stream: s.stream, kind: .h264, payload: payload) }
         }
