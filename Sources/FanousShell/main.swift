@@ -5,8 +5,7 @@
 import AppKit
 import FanousCore
 
-// Before the menu, the window and the engine start (which can register the launchd agent): a FANOUS_HOME that cannot be
-// used ends the shell here (AppPaths, exit 64), not at its first path read after those
+// an unusable FANOUS_HOME ends the shell here, before engine.start() can register the launchd agent (AppPaths, exit 64)
 _ = AppPaths.home
 let application = NSApplication.shared
 let delegate = AppDelegate()

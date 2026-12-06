@@ -117,8 +117,7 @@ while let argument = arguments.next() {
     }
 }
 
-// AppPaths stops the process on a FANOUS_HOME it cannot use at the first path read (directories, engine.lock, the log,
-// TLS, settings, project); this says the same line in the unified log too, first
+// AppPaths would stop at the first path read with this line on stderr only; launchd needs the unified log too (B183)
 if let refusal = AppPaths.homeOverrideRefusal { refuse(refusal) }
 
 // B268: launchd starts agents with a soft open-file limit of 256, a shell with a far higher one. Every start gets the
