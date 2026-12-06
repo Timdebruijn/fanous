@@ -20,6 +20,14 @@ enum UDPSend {
         case failed(Int32)
     }
 
+    /// "a.b.c.d", composed on the stack: no heap (at most 15 bytes, a small string).
+    static func text(_ address: in_addr) -> String {
+        var address = address
+        return withUnsafeTemporaryAllocation(of: CChar.self, capacity: Int(INET_ADDRSTRLEN)) { text in
+            String(cString: inet_ntop(AF_INET, &address, text.baseAddress, socklen_t(text.count))!)
+        }
+    }
+
     /// An IPv4 datagram socket with `O_NONBLOCK`; -1 (errno set) when either step fails.
     static func socket() -> Int32 {
         let fd = Darwin.socket(AF_INET, SOCK_DGRAM, 0)

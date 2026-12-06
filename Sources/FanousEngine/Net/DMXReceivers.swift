@@ -146,7 +146,6 @@ public final class SACNReceiver: @unchecked Sendable {
     /// of new source addresses empties the table at `sendersKept`.
     private var buffer = [UInt8](repeating: 0, count: 1500)
     private var control = [UInt8](repeating: 0, count: 64)  // the receive time's control message (B311)
-    private var host = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
     private var senders: [in_addr_t: String] = [:]
     static let sendersKept = 64
     private let monitor = NWPathMonitor()
@@ -334,7 +333,7 @@ public final class SACNReceiver: @unchecked Sendable {
             if let known = senders[sender.sin_addr.s_addr] {
                 from = known
             } else {
-                from = inet_ntop(AF_INET, &sender.sin_addr, &host, socklen_t(INET_ADDRSTRLEN)) != nil ? String(decoding: host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) : ""
+                from = UDPSend.text(sender.sin_addr)
                 if senders.count >= Self.sendersKept { senders.removeAll(keepingCapacity: true) }
                 senders[sender.sin_addr.s_addr] = from
             }

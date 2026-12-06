@@ -183,9 +183,7 @@ final class SyncReceiver: @unchecked Sendable {
 
     /// "a.b.c.d:port" of a packed sender (address << 16 | port).
     private static func text(_ from: UInt64) -> String {
-        var address = in_addr(s_addr: in_addr_t(truncatingIfNeeded: from >> 16))
-        var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-        return "\(String(cString: inet_ntop(AF_INET, &address, &text, socklen_t(text.count))!)):\(UInt16(truncatingIfNeeded: from))"
+        "\(UDPSend.text(in_addr(s_addr: in_addr_t(truncatingIfNeeded: from >> 16)))):\(UInt16(truncatingIfNeeded: from))"
     }
 
     private func receive(_ bytes: [UInt8], from sender: sockaddr_in, at now: Double) {
