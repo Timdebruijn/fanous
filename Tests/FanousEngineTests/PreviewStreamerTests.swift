@@ -126,7 +126,7 @@ struct PreviewStreamerTests {
         await rig.run(previewFrames: 20)
         #expect(rig.streamer.recovery == (2, 1), "a remake within the bound")
         #expect(!rig.streamer.hasEncoder)
-        #expect(rig.endLines == 0, "a late frame of a dropped session ended the loss")
+        #expect(rig.endLines == 0, "an end line before any frame of a new session")
         rig.clock.withLock { $0 += 1 }
         #expect(await rig.run { rig.streamer.recovery.remakes == 2 }, "no remake once the bound passed")
         rig.refuse(nil)
