@@ -4270,8 +4270,10 @@ server → client   binary frames: [u8 kind][u32 streamId][payload]   kind 1 = H
   "preview encoder released". A session the system ends (an output callback
   or the encode call answers -12903) is dropped and made again: at once, then
   at most once a second while new ones keep failing (B332); "preview encoder
-  lost; making a new one" is a warning at most once a minute, with no end
-  line, and each new session logs "preview encoder ready". The browser falls back to JPEG (a new JPEG
+  lost; making a new one" is a warning at most once a minute, and "preview
+  encoder delivering again" (a warning) ends it once, at the first frame of
+  the current session (`FlapLines`, as the sync path and the CITP beacon);
+  a session made while a loss is open logs no "ready". The browser falls back to JPEG (a new JPEG
   subscription) when no `stream` description arrives within 5 s of an
   H.264 `sub` reply; a reply refused to JPEG at the encoder limit (B70/B86)
   is watched instead until its decoder is configured (after the
