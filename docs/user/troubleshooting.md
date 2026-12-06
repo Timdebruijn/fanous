@@ -228,7 +228,8 @@ preview is closed.
 An H.264 preview that stops for up to about a second and then continues,
 with "preview encoder lost; making a new one" and "preview encoder delivering
 again" in the log, is the engine making its encoder again after macOS ended
-it; the preview keeps its last picture meanwhile.
+it; the preview keeps its last picture meanwhile. The pair is logged at most
+once a minute: a preview that stops more often logs only the first.
 
 ## The console moves nothing
 

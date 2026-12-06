@@ -10,6 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- Engine: the preview encoder's "preview encoder lost; making a new one" and its end "preview encoder delivering again" are logged at most once a minute (`FlapLines`, as the sync path and the CITP beacon); a session that keeps failing and recovering logged a pair per cycle; the remake itself does not change (PR #675)
 - Release: 1.0.0-rc.20 is on GitHub as a pre-release with the signed, notarized dmg, built from main 4685ab3 (PR #673)
 - The vendored Snappy and HAP sources build without warnings: the 40 implicit 64-to-32-bit narrowings the Swift 6.4 toolchain's build system reports are explicit casts to the same types now; the compiled code does not change (`Sources/CSnappy/VENDORED.md`, `Sources/CHap/VENDORED.md`, B563). (PR #667)
 - A `FANOUS_HOME` that is set but empty or relative is refused where every path is built (`AppPaths`), so the shell app, `protocol-dts` and a test process started without `scripts/test.sh` stop on it too (exit status 64) instead of running on the real home; the checks in `reset-tls`, `fanous-bench` and `scripts/test.sh` are gone, and the engine keeps only its line in the unified log. (PR #674)
