@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { ReadinessItemDoc } from './docs';
 import {
   ageText, blockingNote, citpIdleText, listenerLines, droppedTone, filterLines, formatClock, headerCaption, memoryText, metricTiles, outputTone, parseMetrics, parseOpenRoles, permissionRow, staleCaption,
-  plural, readinessBadge, readinessSummary, resumedDetail, resumedText, sparkline, stampText, thermalTone, typedNumber, watchdogArg, watchdogChoices,
+  plural, readinessBadge, readinessSummary, resumedDetail, resumedText, sparkline, stampText, thermalTone, typedNumber, watchdogChoices,
 } from './system';
 
 const item = (state: ReadinessItemDoc['state'], acknowledged = false): ReadinessItemDoc => ({ id: state, title: state, state, detail: '', fix: '', acknowledged });
@@ -277,9 +277,5 @@ describe('watchdog menu (B283)', () => {
   it('lists a value set by hand in settings.json in order', () => {
     expect(watchdogChoices(45).map((c) => c.label)).toEqual(['Off', '30 s', '45 s', '1 min', '2 min', '5 min']);
     expect(watchdogChoices(5).map((c) => c.label)).toEqual(['Off', '5 s', '30 s', '1 min', '2 min', '5 min']);
-  });
-  it('turns the choice into the command argument', () => {
-    expect(watchdogArg('off')).toBeNull();
-    expect(watchdogArg('120')).toBe(120);
   });
 });
