@@ -10,6 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- Dependencies: Playwright 1.65.1 → 1.65.2 for the e2e suite (its own dependencies with advisories updated; the same Chromium) (PR #NNN)
 - A hand-edited `settings.json` nested deeper than 64 levels no longer kills the engine when a machine setting is saved (it overflowed the stack writing the file back): it is refused as an unreadable file is, the command fails and the file is left as it is (PR #682)
 - Engine: the preview encoder's "preview encoder lost; making a new one" and its end "preview encoder delivering again" are logged at most once a minute (`FlapLines`, as the sync path and the CITP beacon); a session that keeps failing and recovering logged a pair per cycle; the remake itself does not change (PR #675)
 - Engine: sACN source names, the "sync sending" target and System › Sync's same-id sender build their IPv4 address text with one helper (`UDPSend.text`, on a stack buffer, one allocation fewer on each path); the texts are byte-for-byte the same. (PR #676)
