@@ -10,6 +10,8 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+## 1.0.0-rc.21 — 2026-12-07
+
 - Web: svelte 5.59.2 → 5.60.2, runtime and compiler fixes (deriveds read outside an effect while a batch is pending, state proxy checks in an active batch, FLIP sizes in flex flow) (PR #684)
 - Web: vite 8.4.0 → 8.4.1, build tool fixes (merged environment configs, rolldown updates) (PR #685)
 - Web: @sveltejs/vite-plugin-svelte 7.3.2 → 7.3.3 (path normalising for style preprocessors, one dependency fewer) (PR #686)
