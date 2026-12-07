@@ -13,6 +13,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Web: svelte 5.59.2 → 5.60.2, runtime and compiler fixes (deriveds read outside an effect while a batch is pending, state proxy checks in an active batch, FLIP sizes in flex flow) (PR #684)
 - Web: vite 8.4.0 → 8.4.1, build tool fixes (merged environment configs, rolldown updates) (PR #685)
 - Web: @sveltejs/vite-plugin-svelte 7.3.2 → 7.3.3 (path normalising for style preprocessors, one dependency fewer) (PR #686)
+- Dependencies: Playwright 1.65.1 → 1.65.2 for the e2e suite (its own dependencies with advisories updated; the same Chromium) (PR #687)
 - A hand-edited `settings.json` nested deeper than 64 levels no longer kills the engine when a machine setting is saved (it overflowed the stack writing the file back): it is refused as an unreadable file is, the command fails and the file is left as it is (PR #682)
 - Engine: the preview encoder's "preview encoder lost; making a new one" and its end "preview encoder delivering again" are logged at most once a minute (`FlapLines`, as the sync path and the CITP beacon); a session that keeps failing and recovering logged a pair per cycle; the remake itself does not change (PR #675)
 - Engine: sACN source names, the "sync sending" target and System › Sync's same-id sender build their IPv4 address text with one helper (`UDPSend.text`, on a stack buffer, one allocation fewer on each path); the texts are byte-for-byte the same. (PR #676)
