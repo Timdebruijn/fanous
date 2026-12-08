@@ -30,7 +30,7 @@ extension point exists) but not built.
 Linux, Intel, base M1, a timeline editor.
 
 **Platform floor:** Apple Silicon with a hardware ProRes engine. Minimum macOS
-15 (ADR-0020; the brief said 14, raised with the owner's approval of `[OPEN-1]`).
+26 (ADR-0023; the brief said 14, raised to 15 by ADR-0020 / `[OPEN-1]`, then to 26).
 Shaders are compiled at engine start from source (`MTLDevice.makeLibrary(source:)`),
 so no offline Metal toolchain is needed to build or run.
 
@@ -2285,7 +2285,7 @@ permissions behave differently, and the design keeps them apart:
   there, then chooses Engine › Restart Engine; `live.capture.permissions.screen`
   reads `granted` or `denied` only. Refused in show mode and under show lock,
   like `canvas.set`.
-  Every supported macOS (ADR-0020) re-asks a screen-capturing app about
+  Every supported macOS (ADR-0023) re-asks a screen-capturing app about
   monthly ("Allow For One Month"), a dialog on the main display that an
   unattended show machine cannot answer and that may sit on an output.
   Mitigations, in order: the readiness check (below), an MDM profile
@@ -5657,7 +5657,7 @@ shipped in v1, B36).
 | R15 | Memory pressure on 16 GB machines with 4K layers | stalls | budget rules (§4.6), tier knobs, red warning before activation |
 | R16 | Thermal throttling on MacBook Pro during long shows | dropped frames late in a show | thermal state in readiness (a status bar item is not built); benchmark includes a 10-min soak; recommend AC + stand/airflow in docs |
 | R17 | `CAMetalDisplayLink` stalls after three presented frames on macOS 27.0.1 (measured, ADR-0006 amendment 2026-10-23) | the brief's render clock cannot be used as-is | drawable-loop driver with the same compositor and metrics; display-link driver kept behind a switch; re-test on each macOS release (27.2: full rate in one run, ADR-0006 amendment 2026-11-03; decision: no Apple Feedback) |
-| R18 | every supported macOS (ADR-0020) re-asks a screen-capturing engine about monthly ("Allow For One Month"), on the main display, which an unattended show machine cannot answer (§8.2.1) | a dialog over an output, or display capture stopping mid-show | readiness item before show mode; capture card for a show-critical slides feed; MDM profile (OPEN-20) and the persistent-content-capture entitlement with the Developer ID build (B50) to be verified |
+| R18 | every supported macOS (ADR-0023) re-asks a screen-capturing engine about monthly ("Allow For One Month"), on the main display, which an unattended show machine cannot answer (§8.2.1) | a dialog over an output, or display capture stopping mid-show | readiness item before show mode; capture card for a show-critical slides feed; MDM profile (OPEN-20) and the persistent-content-capture entitlement with the Developer ID build (B50) to be verified |
 
 ---
 

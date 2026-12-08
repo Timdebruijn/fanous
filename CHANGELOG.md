@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- **The minimum is macOS 26** (was 15; ADR-0023). macOS 15 was never built on or tested (CI runs macOS 26, development macOS 27), and ingest of a clip with audio already needed 26 and failed on 15 with an error the guide did not name. Every Mac that Fanous supports can run macOS 26. The guard on the audio track is gone; `Transcoder.swift` now builds with two deprecation warnings (row B564) (PR #695)
+- Platform: the minimum is macOS 26 (was 15; ADR-0023). macOS 15 was never built on or tested (CI runs macOS 26, development macOS 27), and ingest of a clip with audio already needed 26 and failed on 15 with an error the guide did not name. Every Mac that Fanous supports can run macOS 26. The guard on the audio track is gone; `Transcoder.swift` now builds with two deprecation warnings (row B564) (PR #695)
 - Backlog: row B74 (NDI, after 1.0) names Open Media Transport, an MIT-licensed network video protocol, as a candidate to look at when NDI is picked up (PR #693)
 - Docs: the dependency register records what a review of every dependency found on 2026-12-08: swift-collections is not used, Syphon had one commit in a year, the two font repositories are archived, and why TypeScript stays on 6.0.3 (B247); ADR-0018 no longer says a CI job checks the lockfiles against the register, which was never built (PR #692)
 - Docs: the three pictures that show the engine version (the System screen, System › Logs and the last frame of the README tour) read "engine 1.0.0"; they still read 1.0.0-rc.19. The System pictures are taken without an output on a display, so the status bar reads "0 outputs" and the GPU tile 0.0 (PR #691)
