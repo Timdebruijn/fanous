@@ -2,7 +2,7 @@
 
 Every dependency of the server, the vendored C/ObjC code, the web build and
 the protocols with license conditions. Compatibility is with GPL-3.0-only.
-Versions verified 2026-10-22 (web dev tools, vendored code, fonts and swift-collections re-checked 2026-11-17, web dev tools again 2026-12-01); "pinned" means an exact version/commit in the
+Versions verified 2026-10-22 (web dev tools, vendored code, fonts and swift-collections re-checked 2026-11-17, web dev tools again 2026-12-01; the upstream state of every row, archived or not and the last commit, on 2026-12-08); "pinned" means an exact version/commit in the
 manifest or lockfile. Adding a row is mandatory for any new dependency (reviewed by hand;
 no CI job checks it).
 
@@ -11,16 +11,16 @@ no CI job checks it).
 | Package | Version | License | GPLv3-compatible | Use | Pinned |
 |---|---|---|---|---|---|
 | apple/swift-log | 1.17.2 (2026-11-17) | Apache-2.0 | yes | logging facade (os_log + file handlers) | exact |
-| apple/swift-collections | 1.7.6 (2026-11-10) | Apache-2.0 | yes | only if a concrete need appears (Deque/Heap); not added by default | exact |
+| apple/swift-collections | — | Apache-2.0 | yes | **not used**: not in `Package.swift`; ADR-0018 allows it once a concrete need appears (Deque/Heap) | — |
 | apple/swift-atomics | — | Apache-2.0 | yes | **not used**: minimum macOS is 15 (ADR-0020), the stdlib `Synchronization` module replaces it | — |
 
 ## Vendored C / Objective-C (SPM targets)
 
 | Code | Version / commit | License | GPLv3-compatible | Use | Notes |
 |---|---|---|---|---|---|
-| Vidvox/hap (`hap.c`, `hap.h`) | master @ `d847f6b` (2024-07-25), vendored in `Sources/CHap` | BSD-2-Clause | yes | HAP encode/decode (chunk callback for parallel decode) | no commits since 2024-07; we own fixes: local bounds checks (B265, listed in `VENDORED.md`), fuzz-tested in `HAPFrameBoundsTests` |
+| Vidvox/hap (`hap.c`, `hap.h`) | master @ `d847f6b` (2024-07-25), vendored in `Sources/CHap` | BSD-2-Clause | yes | HAP encode/decode (chunk callback for parallel decode) | no commits since 2024-07 (still so on 2026-12-08); we own fixes: local bounds checks (B265, listed in `VENDORED.md`), fuzz-tested in `HAPFrameBoundsTests` |
 | google/snappy | 1.3.1 = `9c28114` (2026-09-18), vendored in `Sources/CSnappy` | BSD-3-Clause (text match; COPYING unlabeled) | yes | HAP frame (de)compression | C++17 target; `snappy-stubs-public.h` generated for macOS; upstream HEAD `9466064` (2026-10-23) is two commits past the 1.3.1 tag and not vendored (B248) |
-| Syphon/Syphon-Framework | main @ `f476167` (2026-09-21); last tagged release "5" is from 2019 | Syphon Framework License (BSD-3-Clause style) | yes | Syphon Metal server (output) and client (input), vendored in `Sources/Syphon` | pin to commit, not tag; Metal path only, shaders compiled at runtime (`Sources/Syphon/VENDORED.md`) |
+| Syphon/Syphon-Framework | main @ `f476167` (2026-09-21); last tagged release "5" is from 2019 | Syphon Framework License (BSD-3-Clause style) | yes | Syphon Metal server (output) and client (input), vendored in `Sources/Syphon` | pin to commit, not tag; `f476167` is still the head of `main` on 2026-12-08, the one commit of the last 12 months; Metal path only, shaders compiled at runtime (`Sources/Syphon/VENDORED.md`) |
 
 Not used: Vidvox/hap-in-avfoundation (multi-license file with YCoCg/EA
 sections; our own sample-cursor + hap.c path makes it unnecessary).
@@ -44,6 +44,9 @@ platform; the GPL's system-library exception covers linking against them.
 | @playwright/test | 1.65.2 (2026-12-01) | Apache-2.0 | yes | end-to-end tests (CI) |
 | typescript | 6.0.3 (2026-04-16) | Apache-2.0 | yes | type checking (svelte-check) |
 
+TypeScript stays on 6.0.3, the last 6.x release (2026-04-16): npm's `latest` is 7.0.2, which `svelte-check` 4.7.9
+does not accept (peer range `^5.0.0 || ^6.0.0`; B247).
+
 Rejected alternative: preact 11.0.1 + @preact/signals 2.11.3 (MIT) — see
 ADR-0012.
 
@@ -51,8 +54,8 @@ ADR-0012.
 
 | Font | Version / source | License | GPLv3-compatible | Use |
 |---|---|---|---|---|
-| Atkinson Hyperlegible Next | font version 2.001 (`head`/`name` tables; 2.66 is the WOFF2 header of the file), `fonts/webfonts/AtkinsonHyperlegibleNext[wght].woff2` of `googlefonts/atkinson-hyperlegible-next`, byte-identical to its HEAD `7925f50` (2025-02-21) on 2026-11-17 (fetched 2026-10-25) | SIL OFL 1.1 (`web/public/fonts/OFL-Next.txt`; "Atkinson" and "Hyperlegible" are reserved names) | yes (font files ship unmodified next to the code) | UI text |
-| Atkinson Hyperlegible Mono | font version 2.001 (`head`/`name` tables; 2.66 is the WOFF2 header of the file), `fonts/webfonts/AtkinsonHyperlegibleMono[wght].woff2` of `googlefonts/atkinson-hyperlegible-next-mono`, byte-identical to its HEAD `154d503` (2024-11-20) on 2026-11-17 (fetched 2026-10-25) | SIL OFL 1.1 (`web/public/fonts/OFL-Mono.txt`) | yes | values, addresses, timecode |
+| Atkinson Hyperlegible Next | font version 2.001 (`head`/`name` tables; 2.66 is the WOFF2 header of the file), `fonts/webfonts/AtkinsonHyperlegibleNext[wght].woff2` of `googlefonts/atkinson-hyperlegible-next`, byte-identical to its HEAD `7925f50` (2025-02-21) on 2026-11-17 (fetched 2026-10-25); the repository is archived (read-only) on GitHub, seen 2026-12-08 | SIL OFL 1.1 (`web/public/fonts/OFL-Next.txt`; "Atkinson" and "Hyperlegible" are reserved names) | yes (font files ship unmodified next to the code) | UI text |
+| Atkinson Hyperlegible Mono | font version 2.001 (`head`/`name` tables; 2.66 is the WOFF2 header of the file), `fonts/webfonts/AtkinsonHyperlegibleMono[wght].woff2` of `googlefonts/atkinson-hyperlegible-next-mono`, byte-identical to its HEAD `154d503` (2024-11-20) on 2026-11-17 (fetched 2026-10-25); the repository is archived (read-only) on GitHub, seen 2026-12-08 | SIL OFL 1.1 (`web/public/fonts/OFL-Mono.txt`) | yes | values, addresses, timecode |
 
 ## Protocols and specifications with conditions
 

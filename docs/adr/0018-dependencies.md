@@ -22,8 +22,8 @@ says it is superseded by the stdlib `Synchronization` module (macOS 15+).
   unit-tested with captures.
 - Web: exact-pinned build-time dependencies (Svelte, Vite, Vitest,
   TypeScript); the shipped bundle contains only the Svelte runtime (MIT).
-- Adding any dependency requires a `DEPENDENCIES.md` row (CI checks the
-  lockfiles against it).
+- Adding any dependency requires a `DEPENDENCIES.md` row. The row is reviewed by hand: no CI job checks the
+  lockfiles against the register (corrected 2026-12-08; this line said CI checks them, which was never built).
 
 ## Consequences
 + Small, auditable surface; GPL compatibility documented per item.
