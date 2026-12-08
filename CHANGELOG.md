@@ -10,6 +10,8 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- Release: 1.0.0-rc.21 is on GitHub as a pre-release with the signed, notarized dmg, built from main f659dad (PR #NNN)
+
 ## 1.0.0-rc.21 — 2026-12-07
 
 - Web: svelte 5.59.2 → 5.60.2, runtime and compiler fixes (deriveds read outside an effect while a batch is pending, state proxy checks in an active batch, FLIP sizes in flex flow) (PR #684)
