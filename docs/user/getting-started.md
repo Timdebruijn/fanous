@@ -15,7 +15,7 @@ page explains the video side as it goes; every term is also in the
   refuses show mode. The M1 Pro is the reference machine; a base M2 or M3 has
   fewer decoders than a Pro or Max chip, so it plays fewer layers
   ([hardware.md](../hardware.md)).
-- **macOS 15** or newer.
+- **macOS 26** or newer.
 - A lighting console, or software, that sends Art-Net or sACN to the Mac over
   Ethernet, on the same subnet. For the first steps the console can wait: you
   can put media on a layer from the UI.

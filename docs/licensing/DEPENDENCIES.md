@@ -12,7 +12,7 @@ no CI job checks it).
 |---|---|---|---|---|---|
 | apple/swift-log | 1.17.2 (2026-11-17) | Apache-2.0 | yes | logging facade (os_log + file handlers) | exact |
 | apple/swift-collections | — | Apache-2.0 | yes | **not used**: not in `Package.swift`; ADR-0018 allows it once a concrete need appears (Deque/Heap) | — |
-| apple/swift-atomics | — | Apache-2.0 | yes | **not used**: minimum macOS is 15 (ADR-0020), the stdlib `Synchronization` module replaces it | — |
+| apple/swift-atomics | — | Apache-2.0 | yes | **not used**: minimum macOS is 26 (ADR-0023; 15 or newer has it), the stdlib `Synchronization` module replaces it | — |
 
 ## Vendored C / Objective-C (SPM targets)
 

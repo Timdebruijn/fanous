@@ -1,6 +1,6 @@
 # ADR-0020: Minimum macOS version 15
 
-Status: Accepted · 2026-10-22 (owner approved: minimum macOS 15)
+Status: Superseded by [ADR-0023](0023-minimum-macos-26.md) on 2026-12-08 for the version number (was: Accepted · 2026-10-22, owner approved: minimum macOS 15); the choice of the stdlib `Synchronization` module stands
 
 ## Context
 The brief fixes macOS 14 as the minimum because of `CAMetalDisplayLink`
