@@ -7,7 +7,7 @@ import PackageDescription
 
 let package = Package(
     name: "Fanous",
-    platforms: [.macOS(.v15)],
+    platforms: [.macOS(.v26)],
     dependencies: [
         .package(url: "https://github.com/apple/swift-log.git", exact: "1.17.2"),
     ],

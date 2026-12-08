@@ -25,6 +25,7 @@ Consequences. Status is one of Proposed, Accepted, Superseded by ADR-n.
 | [0017](0017-licensing-and-cla.md) | GPL-3.0-only with §7 terms, SPDX headers, CLA via cla-assistant | Accepted |
 | [0018](0018-dependencies.md) | Dependency and vendoring policy | Accepted |
 | [0019](0019-audio.md) | Audio: one output device, layer clock is master | Accepted |
-| [0020](0020-minimum-macos.md) | Minimum macOS version 15 | Accepted |
+| [0020](0020-minimum-macos.md) | Minimum macOS version 15 | Superseded by 0023 |
 | [0021](0021-multi-server-sync.md) | Multi-server sync with a Sync channel and a broadcast clock packet | Accepted |
 | [0022](0022-artnet-bsd-socket.md) | Art-Net on one BSD socket read on the DMX queue (amends ADR-0002 for Art-Net) | Accepted, to be built after 1.0 |
+| [0023](0023-minimum-macos-26.md) | Minimum macOS version 26 (supersedes the version of ADR-0020) | Accepted |

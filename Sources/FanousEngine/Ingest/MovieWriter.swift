@@ -147,9 +147,7 @@ public final class MovieWriter {
             audioInput.expectsMediaDataInRealTime = false
             // Fed in lockstep with the video, one frame at a time. With the default (tightly interleaved) the writer holds
             // video back until it has a full second of audio ahead of it, and append() stalls forever around frame 37.
-            // ponytail: sparse interleave needs macOS 26; the floor is 15, where this fails loudly instead of hanging.
-            // A requestMediaDataWhenReady pull model per input would work everywhere.
-            guard #available(macOS 26.0, *) else { throw WriterError.failed("an audio track needs macOS 26 or newer") }
+            // Sparse interleave needs macOS 26, which is the floor (ADR-0023).
             audioInput.mediaDataLocation = .sparselyInterleavedWithMainMediaData
             guard writer.canAdd(audioInput) else { throw WriterError.failed("cannot add audio input") }
             writer.add(audioInput)

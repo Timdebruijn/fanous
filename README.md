@@ -8,7 +8,7 @@ No dongle, no licence server, no account.</p>
 
 <p align="center">
   <a href="LICENSE"><img alt="Licence: GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-blue"></a>
-  <img alt="Platform: macOS 15+ on Apple Silicon" src="https://img.shields.io/badge/platform-macOS%2015%2B%20Apple%20Silicon-lightgrey">
+  <img alt="Platform: macOS 26+ on Apple Silicon" src="https://img.shields.io/badge/platform-macOS%2026%2B%20Apple%20Silicon-lightgrey">
   <img alt="Status: 1.0.0 release candidate" src="https://img.shields.io/badge/status-1.0.0--rc.21-orange">
   <a href="https://github.com/Timdebruijn/fanous/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Timdebruijn/fanous/actions/workflows/ci.yml/badge.svg"></a>
 </p>
@@ -32,7 +32,7 @@ layer up, record it in a cue next to your moving lights. Media, play mode,
 speed, position, scale, rotation, colour, blend mode, effects and dissolve are
 all on the encoders you already know.
 
-You need an Apple Silicon Mac (any M-series chip except the base M1, macOS 15
+You need an Apple Silicon Mac (any M-series chip except the base M1, macOS 26
 or newer), a console that sends Art-Net or sACN on the same network as the
 Mac, and a projector or display on the Mac. Every video term on this page is
 in the guide's [glossary](docs/user/reference/glossary.md).
@@ -123,7 +123,7 @@ Guide: [Outputs and mapping](docs/user/outputs-and-mapping.md) and
 ## Download or build
 
 Needs an Apple Silicon Mac with a ProRes engine (every M-series chip except
-the base M1) and macOS 15 or newer; displays extended, not mirrored.
+the base M1) and macOS 26 or newer; displays extended, not mirrored.
 
 **Download** the signed, notarized disk image from
 [Releases](https://github.com/Timdebruijn/fanous/releases), drag Fanous to

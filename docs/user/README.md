@@ -26,7 +26,7 @@ warping ([Outputs and mapping](outputs-and-mapping.md),
   except the base M1. Intel Macs do not run Fanous. The M1 Pro is the
   reference machine; every number in this guide that comes from a measurement
   was measured on it. Which chips have what: [hardware.md](../hardware.md).
-- macOS 15 or newer.
+- macOS 26 or newer.
 - A lighting console (or software) that sends Art-Net or sACN to the Mac.
 - For the UI on another device: a browser on the same network. An iPad is the
   intended second screen.
