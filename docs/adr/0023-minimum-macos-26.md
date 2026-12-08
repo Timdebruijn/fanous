@@ -34,5 +34,5 @@ matrix: macOS 26 and 27 (and later), which is what CI and the development Mac ru
   program built for 26 was not measured one by one; the full local suite, CI and the owner's tests on the next release
   candidate are the check, and the shell app's look is the owner's to see.
 − `AVMutableVideoComposition` is deprecated from macOS 26 on, so `Transcoder.swift` built with two deprecation
-  warnings (row B564) until PR #NNN built its composition with `AVVideoComposition.Configuration`.
+  warnings (row B564) until PR #696 built its composition with `AVVideoComposition.Configuration`.
 - Metal 4 (macOS 26+) becomes available. This ADR does not adopt it: the renderer stays on the Metal 3 APIs.
