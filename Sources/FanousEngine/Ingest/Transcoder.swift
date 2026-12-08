@@ -423,7 +423,9 @@ public enum Transcoder {
             var composition: AVVideoComposition?
             if transform.rotatesOrFlips, turn == nil {
                 var configuration = try await AVVideoComposition.Configuration(for: asset)
-                configuration.frameDuration = frameDuration  // caps the composition's rate; the read loop sets the cadence (it delivers the source times)
+                // Frames follow the source track's times (the configuration's sourceTrackIDForFrameTiming); frameDuration only paces
+                // frames across an empty edit. The read loop sets the cadence.
+                configuration.frameDuration = frameDuration
                 composition = AVVideoComposition(configuration: configuration)
             }
             let pixelAspect = formats.first.flatMap(MovieSource.pixelAspectSpacing).flatMap { $0.horizontal != $0.vertical ? $0 : nil }  // square: no tag
