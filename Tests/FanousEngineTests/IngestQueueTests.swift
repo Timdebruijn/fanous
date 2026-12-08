@@ -1045,6 +1045,82 @@ import VideoToolbox
         #expect(pixel(171, 4).r < 40 && pixel(171, 315).r < 40)
     }
 
+    /// B564: a 30° tag (neither a quarter turn nor a flip) goes through the video composition. The output is upright with
+    /// no tag left, sized to the rotated frame's bounding box, frame for frame at the source's 25 fps (each output frame
+    /// shows its own source frame's bar, so a lost or repeated frame fails), the source pixels at their rotated positions
+    /// and the uncovered corners black.
+    @Test func oddRotationGoesThroughTheComposition() async throws {
+        let directory = try tempDir("fanous-ingest-tests")
+        let source = directory.appending(path: "tilted.mp4")
+        let transform = CGAffineTransform(rotationAngle: .pi / 6)
+        try await IngestQueueTests.writeH264(to: source, transform: transform)
+        let queue = IngestQueueTests.started(in: directory)
+        defer { queue.stop() }
+        let job = queue.enqueue(IngestJob(source: source, destination: directory.appending(path: "library/001_tilted.mov"), kind: .transcode(codec: .proRes422)))
+        #expect(await IngestQueueTests.wait(for: job.id, in: queue) == .done)
+
+        let asset = AVURLAsset(url: job.destination)
+        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        #expect(try await track.load(.preferredTransform).isIdentity)
+        // The bounding box of the 320×176 frame turned 30°: 320 cos 30° + 176 sin 30° by 320 sin 30° + 176 cos 30°.
+        let corners = [CGPoint(x: 0, y: 0), CGPoint(x: 320, y: 0), CGPoint(x: 0, y: 176), CGPoint(x: 320, y: 176)].map { $0.applying(transform) }
+        let origin = CGPoint(x: corners.map(\.x).min()!, y: corners.map(\.y).min()!)
+        func rotated(_ sx: Int, _ sy: Int) -> (x: Int, y: Int) {
+            let moved = CGPoint(x: Double(sx) + 0.5, y: Double(sy) + 0.5).applying(transform)
+            return (Int(moved.x - origin.x), Int(moved.y - origin.y))
+        }
+        // Frame n's 16 px white bar starts at x = 8n (`PatternFrames`). On row 100 its blue channel is 255 and the gradient's
+        // about 130: 3 px inside the bar's left edge must be white and 5 px before it not, so a neighbouring frame (the bar
+        // 8 px off either way) fails. The read blocks, so it runs off the pool (B157).
+        let (first, times, wrongBars) = try await offPool {
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+            reader.add(output)
+            reader.startReading()
+            var first: CVPixelBuffer?
+            var times: [CMTime] = []
+            var wrongBars: [Int] = []
+            while let sample = output.copyNextSampleBuffer() {
+                let buffer = try #require(CMSampleBufferGetImageBuffer(sample))
+                let n = times.count
+                times.append(CMSampleBufferGetOutputPresentationTimeStamp(sample))
+                CVPixelBufferLockBaseAddress(buffer, .readOnly)
+                let base = CVPixelBufferGetBaseAddress(buffer)!.assumingMemoryBound(to: UInt8.self)
+                func blue(_ p: (x: Int, y: Int)) -> UInt8 { base[p.y * CVPixelBufferGetBytesPerRow(buffer) + p.x * 4] }
+                if blue(rotated(8 * n + 3, 100)) < 200 || (n > 0 && blue(rotated(8 * n - 5, 100)) > 180) { wrongBars.append(n) }
+                CVPixelBufferUnlockBaseAddress(buffer, .readOnly)
+                first = first ?? buffer
+            }
+            return (try #require(first), times, wrongBars)
+        }
+        let width = CVPixelBufferGetWidth(first), height = CVPixelBufferGetHeight(first)
+        #expect(abs(Double(width) - (corners.map(\.x).max()! - origin.x)) <= 1 && abs(Double(height) - (corners.map(\.y).max()! - origin.y)) <= 1, "\(width)x\(height)")
+        #expect(times == (0..<25).map { CMTime(value: Int64($0), timescale: 25) }, "\(times)")
+        #expect(wrongBars.isEmpty, "frames not showing their own bar: \(wrongBars)")
+
+        let stored = try await firstFrame(of: source)
+        CVPixelBufferLockBaseAddress(first, .readOnly)
+        CVPixelBufferLockBaseAddress(stored, .readOnly)
+        defer {
+            CVPixelBufferUnlockBaseAddress(first, .readOnly)
+            CVPixelBufferUnlockBaseAddress(stored, .readOnly)
+        }
+        let base = CVPixelBufferGetBaseAddress(first)!.assumingMemoryBound(to: UInt8.self)
+        let stride = CVPixelBufferGetBytesPerRow(first)
+        let storedBase = CVPixelBufferGetBaseAddress(stored)!.assumingMemoryBound(to: UInt8.self)
+        let storedStride = CVPixelBufferGetBytesPerRow(stored)
+        for (sx, sy) in [(40, 40), (300, 40), (40, 160), (300, 160), (8, 100), (200, 20)] {  // gradient, the white bar, the black counter
+            let (x, y) = rotated(sx, sy)
+            let out = base + y * stride + x * 4, src = storedBase + sy * storedStride + sx * 4
+            let off = (0..<3).map { abs(Int(out[$0]) - Int(src[$0])) }.max()!
+            #expect(off <= 12, "source (\(sx), \(sy)) = (\(src[2]), \(src[1]), \(src[0])) at (\(x), \(y)) reads (\(out[2]), \(out[1]), \(out[0]))")
+        }
+        for (x, y) in [(2, 2), (width - 3, height - 3)] {  // outside the turned frame: the composition's black (ProRes 422 has no alpha)
+            let out = base + y * stride + x * 4
+            #expect(out[0] < 20 && out[1] < 20 && out[2] < 20, "(\(x), \(y)) reads (\(out[2]), \(out[1]), \(out[0]))")
+        }
+    }
+
     /// A 10-bit source keeps its precision in ProRes: a grey ramp of all 877 video-range luma codes in 10-bit HEVC comes
     /// out of a ProRes 422 HQ ingest within a code of the ramp. Through an 8-bit intermediate (BGRA, before) it was 1.8
     /// codes off on average and up to 5 (measured; VideoToolbox dithers the 8-bit steps).

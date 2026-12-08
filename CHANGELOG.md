@@ -10,7 +10,8 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- Platform: the minimum is macOS 26 (was 15; ADR-0023). macOS 15 was never built on or tested (CI runs macOS 26, development macOS 27), and ingest of a clip with audio already needed 26 and failed on 15 with an error the guide did not name. Every Mac that Fanous supports can run macOS 26. The guard on the audio track is gone; `Transcoder.swift` now builds with two deprecation warnings (row B564) (PR #695)
+- Ingest: a source tagged with a rotation that is not a quarter turn or a flip is turned upright by a video composition built with `AVVideoComposition.Configuration` instead of the `AVMutableVideoComposition` deprecated in macOS 26; a 30° test clip comes out byte for byte the same (measured on macOS 27.2), and `Transcoder.swift` builds without warnings (B564) (PR #696)
+- Platform: the minimum is macOS 26 (was 15; ADR-0023). macOS 15 was never built on or tested (CI runs macOS 26, development macOS 27), and ingest of a clip with audio already needed 26 and failed on 15 with an error the guide did not name. Every Mac that Fanous supports can run macOS 26. The guard on the audio track is gone (PR #695)
 - CI: the four GitHub Actions the workflow uses are named by commit instead of by a major tag (the same code as the tags pointed to on 2026-12-08), and the dependency register lists them (PR #694)
 - Backlog: row B74 (NDI, after 1.0) names Open Media Transport, an MIT-licensed network video protocol, as a candidate to look at when NDI is picked up (PR #693)
 - Docs: the dependency register records what a review of every dependency found on 2026-12-08: swift-collections is not used, Syphon had one commit in a year, the two font repositories are archived, and why TypeScript stays on 6.0.3 (B247); ADR-0018 no longer says a CI job checks the lockfiles against the register, which was never built (PR #692)
