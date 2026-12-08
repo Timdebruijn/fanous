@@ -420,10 +420,11 @@ public enum Transcoder {
             let turn = Turn(transform)
             // ponytail: only an odd transform (not a quarter turn or flip) still goes through the composition, which renders over
             // opaque black: such a source with alpha keeps the alpha codec but loses the alpha channel.
-            var composition: AVMutableVideoComposition?
+            var composition: AVVideoComposition?
             if transform.rotatesOrFlips, turn == nil {
-                composition = try await AVMutableVideoComposition.videoComposition(withPropertiesOf: asset)
-                composition?.frameDuration = frameDuration  // caps the composition's rate; the read loop sets the cadence (it delivers the source times)
+                var configuration = try await AVVideoComposition.Configuration(for: asset)
+                configuration.frameDuration = frameDuration  // caps the composition's rate; the read loop sets the cadence (it delivers the source times)
+                composition = AVVideoComposition(configuration: configuration)
             }
             let pixelAspect = formats.first.flatMap(MovieSource.pixelAspectSpacing).flatMap { $0.horizontal != $0.vertical ? $0 : nil }  // square: no tag
             return Probe(
