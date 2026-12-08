@@ -10,6 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- Docs: the three pictures that show the engine version (the System screen, System › Logs and the last frame of the README tour) read "engine 1.0.0"; they still read 1.0.0-rc.19. The System pictures are taken without an output on a display, so the status bar reads "0 outputs" and the GPU tile 0.0 (PR #691)
 - Release: 1.0.0-rc.21 is on GitHub as a pre-release with the signed, notarized dmg, built from main f659dad (PR #690)
 
 ## 1.0.0-rc.21 — 2026-12-07
