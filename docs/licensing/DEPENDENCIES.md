@@ -1,7 +1,7 @@
 # Dependencies and license compatibility
 
-Every dependency of the server, the vendored C/ObjC code, the web build and
-the protocols with license conditions. Compatibility is with GPL-3.0-only.
+Every dependency of the server, the vendored C/ObjC code, the web build, the CI
+workflow and the protocols with license conditions. Compatibility is with GPL-3.0-only.
 Versions verified 2026-10-22 (web dev tools, vendored code, fonts and swift-collections re-checked 2026-11-17, web dev tools again 2026-12-01; the upstream state of every row, archived or not and the last commit, on 2026-12-08); "pinned" means an exact version/commit in the
 manifest or lockfile. Adding a row is mandatory for any new dependency (reviewed by hand;
 no CI job checks it).
@@ -49,6 +49,21 @@ does not accept (peer range `^5.0.0 || ^6.0.0`; B247).
 
 Rejected alternative: preact 11.0.1 + @preact/signals 2.11.3 (MIT) — see
 ADR-0012.
+
+## CI (GitHub Actions; nothing of them ships)
+
+`.github/workflows/ci.yml` names each action by its full commit, with the release in a comment beside it: a tag can
+be moved to other code, a commit cannot. On 2026-12-08 each of these commits was where the action's major tag and its
+latest release pointed, so pinning changed nothing that runs. To update one: take the commit of the new release
+(`gh api repos/actions/<name>/commits/<tag> --jq .sha`), change every line that names the action and its comment, and
+the row here.
+
+| Action | Version / commit | License | Use |
+|---|---|---|---|
+| actions/checkout | v7.0.1 = `3d3c42e` (2026-07-20) | MIT | every job: the checkout |
+| actions/setup-node | v7.2.0 = `8fccf15` (2026-12-02) | MIT | web and e2e jobs: Node |
+| actions/cache | v6.1.0 = `55cc834` (2026-06-26) | MIT | e2e job: the debug build and the Playwright browser between runs |
+| actions/upload-artifact | v7.0.2 = `cf430e0` (2026-10-07) | MIT | e2e job: the report of a failed run |
 
 ## Fonts (shipped with the web UI)
 
