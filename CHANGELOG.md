@@ -10,6 +10,8 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- Release: 1.0.0-rc.22 is on GitHub as a pre-release with the signed, notarized dmg, built from main 30285c7 (PR #NNN)
+
 ## 1.0.0-rc.22 — 2026-12-09
 
 - Ingest: a source tagged with a rotation that is not a quarter turn or a flip is turned upright by a video composition built with `AVVideoComposition.Configuration` instead of the `AVMutableVideoComposition` deprecated in macOS 26; a 30° test clip comes out byte for byte the same (measured on macOS 27.2), and `Transcoder.swift` builds without warnings (B564) (PR #696)
