@@ -334,6 +334,27 @@ dynamicTracing category was not switched on by any `xctrace` template on
 macOS 27.2. Measured 2026-11-03 (release bench, 4 × ProRes 1080p60 headless):
 3.99 compositor mallocs per tick off, on and while recording, as before.
 
+`xctrace show` reads the intervals back on the command line, without opening
+Instruments (Xcode 27.3's release notes list this output as new; `xctrace toc
+run.trace` prints the tracks and details a trace holds). Record as above with
+`--output run.trace` before `--launch`, then:
+
+```
+xcrun xctrace show run.trace --track os_signpost --summary "Summary: Intervals" --function "string-matching:Subsystem=org.fanous"
+xcrun xctrace show run.trace --track os_signpost --list "List: Intervals" --function "string-matching:Name=decode" --function "minimum-value:Duration=12ms" --sort Duration
+```
+
+The first prints the count and the shortest, average and longest duration per
+interval name. The second prints every decode of 12 ms or more with its start
+time and its decode thread, longest first, or `No Data` when none took that
+long. `--time-start 94s --duration 2s` restricts either to a window of the
+run, and `--format json` gives the same output with its times in nanoseconds.
+An interval says when a decode was slow and on which thread, not where inside
+it the time went (B391).
+Checked 2026-12-16 with Xcode 27.3 (release bench, 4 × ProRes 1080p60
+headless, a 5 s window): 430 `tick`, 1732 `decode` and 8 `open` intervals, and
+a 2 s window of that run held 120 ticks and 480 decodes, 60 a second per layer.
+
 To judge smoothness by eye, write seamless 10 s loops at 1920 × 1080 into the
 library, which must exist (1.6 GB, about two minutes on an M1 Pro). It
 refuses when a folder of yours already has number 254 or 255:
