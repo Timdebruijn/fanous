@@ -14,6 +14,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Web: svelte 5.60.2 → 5.61.1, runtime and compiler fixes (awaited values in `{#each}` items and `style:` shorthand, derived teardown after an error boundary, `flushSync` inside `$effect` in async mode) (PR #699)
 - Web: svelte-check 4.7.9 → 4.8.1, experimental TypeScript 7.1 support; its `typescript` peer range now includes `^7.1.0` (7.0.2 is still outside it and 7.1 is not stable, B247 updated) (PR #700)
 - Web: vite 8.4.1 → 8.4.4 (rolldown 1.3.4 → 1.5.0); build tool fixes (sourcemap handling for CSS `?url` and glob imports, worker output per build environment, import-map chunk escaping) (PR #701)
+- Dependencies: Playwright 1.65.2 → 1.66.0 for the e2e suite (Chromium 159 → 160; new retry rules and project web servers, none used here) (PR #702)
 
 ## 1.0.0-rc.22 — 2026-12-09
 
