@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- Docs: the benchmark page records the headless runs made after the update to macOS 27.3 and Xcode 27.3 (2026-12-16): three ramps and the 6-layer 4K60 step repeated; no difference from macOS 27.2.1 is visible, and 6 layers at 4K60 passed five times out of five. Six report files are added (PR #NNN)
+- Docs: the benchmark page records the headless runs made after the update to macOS 27.3 and Xcode 27.3 (2026-12-16): three ramps and the 6-layer 4K60 step repeated. Below the edge the GPU p99 is where the November ramps had it; 6 layers at 4K60 passed five times out of five an hour after the first runs, and not every time in the first hour after the update, with the Mac still busy. Six pairs of report files are added (PR #706)
 - Release: 1.0.0-rc.23 is on GitHub as a pre-release with the signed, notarized dmg, built from main 2cd97f1 (PR #705)
 
 ## 1.0.0-rc.23 — 2026-12-16
