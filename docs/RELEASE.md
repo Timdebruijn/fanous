@@ -145,6 +145,10 @@ With Fanous and the console software on one subnet (Little Snitch: allow
       for macOS 26 (ADR-0023): app and signed dmg accepted, both stapled, both `spctl` checks `accepted`,
       `source=Notarized Developer ID`; no engine was running when the bundle was built, and it was built in a
       worktree of its own.
+      Done again for 1.0.0-rc.23 on 2026-12-16 from main 2cd97f1 (the built tree, bbba950), the first built
+      on macOS 27.3 with Xcode 27.3: app and signed dmg accepted, both stapled, both `spctl` checks
+      `accepted`, `source=Notarized Developer ID`; no engine was running when the bundle was built, and it
+      was built in a worktree of its own.
 - [ ] `shasum -a 256 dist/Fanous-<version>.dmg` goes into the release notes
 - [ ] only on a developer Mac that ran ad-hoc builds: the first Developer ID open re-registers the agent (B50), and
       the old Screen Recording switch stays on while the engine reads `denied` after the signature change:
@@ -247,6 +251,8 @@ On a fresh macOS user account (or a fresh Mac) with the notarized dmg:
       commit, the thread sanitizer's among them, had passed before it was published). 1.0.0-rc.21 the same
       way on 2026-12-08 UTC (no anonymous download checked; the four jobs on the release commit had passed
       before it was published). 1.0.0-rc.22 the same way on 2026-12-09 UTC (no anonymous download checked;
-      the four jobs on the release commit had passed at the first attempt before it was published)
+      the four jobs on the release commit had passed at the first attempt before it was published).
+      1.0.0-rc.23 the same way on 2026-12-16 UTC (no anonymous download checked; the four jobs on the release
+      commit had passed at the first attempt before it was published)
 - [ ] the release notes name the drawable-loop driver and the macOS 27.0.1
       stall (R17, ADR-0006) so early adopters know why it is the default
