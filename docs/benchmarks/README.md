@@ -490,11 +490,11 @@ round of 2026-12-16 on top: swift-log 1.18.0 and the web tools, no engine code),
 So 6 layers at 4K60 hold on macOS 27.3 as they did on 2026-11-19, and the
 step stays the edge it was: in the runs that passed its GPU p99 is 8.8 to
 14.4 ms of a 16.7 ms frame, and for ProRes it failed on 2026-11-18 too (1 late
-frame). The failures in the first hour
-after the update cannot be told apart from the load of that hour; that they
-came from macOS 27.3 itself is not shown, and five passes out of five an hour
-later speak against it. Not measured on 27.3: 4K30, HAP Q at 1080p60, effects,
-dissolves, audio, any run on a display, DMX→photon (B390) and a soak (B333).
+frame). The failures in the first hour after the update cannot be told apart
+from the load of that hour; that they came from macOS 27.3 itself is not
+shown, and five passes out of five an hour later speak against it. Not
+measured on 27.3: 4K30, HAP Q at 1080p60, effects, dissolves, audio, any run
+on a display, DMX→photon (B390) and a soak (B333).
 
 The report files are the three `…-headless-2026-12-16` ramps and the three
 `…-headless-layers5-2026-12-16` and `…-layers6-2026-12-16` steps, which are
