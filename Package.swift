@@ -9,7 +9,7 @@ let package = Package(
     name: "Fanous",
     platforms: [.macOS(.v26)],
     dependencies: [
-        .package(url: "https://github.com/apple/swift-log.git", exact: "1.17.2"),
+        .package(url: "https://github.com/apple/swift-log.git", exact: "1.18.0"),
     ],
     targets: [
         // Pure Swift, Foundation only. Enforced by scripts/core-purity.sh.
