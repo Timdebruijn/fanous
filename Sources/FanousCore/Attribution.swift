@@ -14,5 +14,5 @@ public enum Attribution {
 }
 
 public enum FanousVersion {
-    public static let string = "1.0.0-rc.22"
+    public static let string = "1.0.0-rc.23"
 }
