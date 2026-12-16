@@ -11,6 +11,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 ## Unreleased
 
 - Release: 1.0.0-rc.22 is on GitHub as a pre-release with the signed, notarized dmg, built from main 30285c7 (PR #698)
+- Dependencies: Playwright 1.65.2 → 1.66.0 for the e2e suite (Chromium 159 → 160; new retry rules and project web servers, none used here) (PR #N)
 
 ## 1.0.0-rc.22 — 2026-12-09
 
