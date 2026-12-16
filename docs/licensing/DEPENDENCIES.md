@@ -45,7 +45,8 @@ platform; the GPL's system-library exception covers linking against them.
 | typescript | 6.0.3 (2026-04-16) | Apache-2.0 | yes | type checking (svelte-check) |
 
 TypeScript stays on 6.0.3, the last 6.x release (2026-04-16): npm's `latest` is 7.0.2, which `svelte-check` 4.8.1
-does not accept (peer range `^5.0.0 || ^6.0.0 || ^7.1.0`; TypeScript 7.1 is on npm only as `7.1.0-beta` and `7.1.1-rc`; B247).
+does not accept (peer range `^5.0.0 || ^6.0.0 || ^7.1.0`; TypeScript 7.1 has no stable release on npm, its newest
+are `7.1.0-beta` and `7.1.1-rc`; B247).
 
 Rejected alternative: preact 11.0.1 + @preact/signals 2.11.3 (MIT) — see
 ADR-0012.
