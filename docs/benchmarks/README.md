@@ -440,10 +440,83 @@ whose report it is; the other audio runs have no report file. The dissolve
 steps have no stale frame because the bench runs the decoder warm-up of PR #427
 first.
 
+## After the update to macOS 27.3, 2026-12-16
+
+A check after the update from macOS 27.2.1 to 27.3 (build 26C62) and from
+Xcode 27.2 to 27.3 (Swift 6.4.4), not a new set of tier numbers. It found no
+change that can be told apart from the busy first hour after the update.
+November's ramps ran on older engine code, so every comparison with them is of
+the system and the code together. Same machine, release build, headless, 20 s
+windows, the installed engine stopped, kept awake, lid open. Times are UTC.
+Pass = 0 missed, 0 late, 0 texture misses, 0 stale frames.
+
+Three ramps on main `8c8da5e9` (the code of 1.0.0-rc.22 plus docs), 12:30 to
+12:41, which began about 52 minutes after the boot that finished the update.
+The load average over one minute at the start of a ramp was 5.1, 5.3 and 3.5
+(over 15 minutes 15.4, 12.0 and 10.6: it had been about 80 half an hour
+earlier), and Spotlight and the system's media analysis were still running:
+
+| Codec | Canvas | Max layers | GPU p99 there | First failure | 2026-11-19 |
+|---|---|---|---|---|---|
+| ProRes 422 HQ | 1080p60 | 16 (cap) | 11.0 ms | — | 16, 8.7 ms |
+| ProRes 422 HQ | 4K60 | 5 | 12.1 ms | 6: 131 late frames | 6, 13.2 ms |
+| HAP Q | 4K60 | 5 | 10.9 ms | 6: 37 late frames | 6, 12.9 ms |
+
+Below the edge the GPU p99 is where it was. For ProRes, every step up to 15
+layers at 1080p60 and up to 5 layers at 4K60 lies between the values of the
+ramps of 2026-11-18 and 2026-11-19 (the 5-layer 4K60 step: 13.1 and 11.5 ms
+then, 12.1 ms now); for HAP Q at 4K60 every step up to 5 layers lies within
+0.4 ms of them. The 16-layer 1080p60 step is 1.1 ms above the higher of the
+two (9.9 and 8.7 ms then). The GPU p50 moves more from run to run, then as
+now: it is up to 1.0 ms above the higher November value (10 layers at 1080p60)
+and up to 0.9 ms below the lower one (4 ProRes layers at 4K60). No step had a
+stale frame or a texture miss, and the compositor allocated 4.0 times per tick
+in every passing step.
+
+The 6-layer 4K60 step alone, three times per codec, right after the ramps
+(12:41 to 12:44, load 2.6 to 4.2, the media analysis at 45 % of a core when the
+first started): ProRes 422 HQ failed with 21 late frames, passed, and failed
+with 5 late (GPU p99 15.0, 13.3 and 13.6 ms); HAP Q passed all three (9.0, 8.9
+and 13.1 ms).
+
+The same step an hour later, five times, on main `2438c469` (the dependency
+round of 2026-12-16 on top: swift-log 1.18.0 and the web tools, no change in
+`Sources`), 13:38 to 13:45, load 2.1 to 4.9 with Spotlight still indexing:
+
+| Step | Passed | GPU p99 of the five runs |
+|---|---|---|
+| ProRes 422 HQ, 4K60, 6 layers | 5 of 5 | 13.6, 13.5, 10.3, 10.1, 14.4 ms |
+| ProRes 422 HQ, 4K60, 5 layers | 5 of 5 | 10.0, 12.1, 11.7, 11.9, 12.1 ms |
+| HAP Q, 4K60, 6 layers | 5 of 5 | 8.8, 13.4, 13.0, 13.3, 12.5 ms |
+
+So an hour after the first runs 6 layers at 4K60 passed five times out of
+five for both codecs, on a build that differs from the first in swift-log
+only. Over all runs of that step on 27.3 ProRes passed 6 of 9 and HAP Q 8 of
+9; the 4 failures are all in the first hour, 4 of its 8 runs. As in November
+it is the edge step: in the runs that passed its GPU p99 is 8.8 to 14.4 ms of
+a 16.7 ms frame, and ProRes failed it on 2026-11-18 too (1 late frame). A
+seventh layer was not run.
+
+The failures of the first hour cannot be attributed. The Mac was still doing
+its work after the update, but neither the load average nor the media analysis
+separates the failing runs from the passing ones: ProRes failed at a load of
+2.7 with the media analysis idle, and passed at 4.0 an hour later with
+Spotlight and the media analysis both at work. That the failures came from
+macOS 27.3 itself is not shown, and five passes out of five an hour later
+speak against it.
+
+Not measured on 27.3: 4K30, HAP Q at 1080p60, effects, dissolves, audio, any
+run on a display, DMX→photon (B390) and a soak (B333).
+
+The report files are the three `…-headless-2026-12-16` ramps and the three
+`…-headless-layers5-2026-12-16` and `…-layers6-2026-12-16` steps, which are
+the fifth run of the last series; the three repeats before it and runs one
+to four of that series have no report file.
+
 ## Results of 2026-10-23 (MacBook Pro M1 Pro, 32 GB, macOS 27.0.1)
 
-The headless rows are superseded by the section above, the display rows by its
-display runs of 2026-11-19.
+The headless rows are superseded by the section "Re-measured 2026-11-18 and
+19" above, the display rows by its display runs of 2026-11-19.
 
 Pass = 0 missed, 0 late, 0 texture misses in a 20 s window after 2 s warm-up.
 Headless rows use the mach-clock compositor; display rows use the drawable-loop

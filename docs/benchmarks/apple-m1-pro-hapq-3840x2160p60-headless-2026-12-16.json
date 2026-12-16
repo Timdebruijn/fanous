@@ -1,0 +1,202 @@
+{
+  "chip" : "Apple M1 Pro",
+  "codec" : "hapq",
+  "date" : "2026-12-16T12:39:00Z",
+  "fps" : 60,
+  "frameLatency" : 1,
+  "gpu" : "Apple M1 Pro",
+  "height" : 2160,
+  "maxLayers" : 5,
+  "media" : "hapq_3840x2160p60.mov",
+  "memoryGB" : 32,
+  "os" : "Version 27.3 (Build 26C62)",
+  "ringCapacity" : 8,
+  "soakSeconds" : 0,
+  "steps" : [
+    {
+      "audioCorrections" : 0,
+      "audioMaxDriftMillis" : 0,
+      "audioUnderruns" : 0,
+      "compositorMallocs" : 4820,
+      "cpuMax" : 1.081,
+      "cpuP50" : 0.152,
+      "cpuP99" : 0.494,
+      "dmxSamples" : 0,
+      "dmxToPhotonP50" : 0,
+      "dmxToPhotonP99" : 0,
+      "frames" : 1206,
+      "gpuMax" : 2.694,
+      "gpuP50" : 2.372,
+      "gpuP99" : 2.426,
+      "late" : 0,
+      "layers" : 1,
+      "missed" : 0,
+      "passed" : true,
+      "staleByLayer" : [
+        0
+      ],
+      "staleFrames" : 0,
+      "staleRuns" : [
+
+      ],
+      "textureMisses" : 0
+    },
+    {
+      "audioCorrections" : 0,
+      "audioMaxDriftMillis" : 0,
+      "audioUnderruns" : 0,
+      "compositorMallocs" : 4920,
+      "cpuMax" : 1.028,
+      "cpuP50" : 0.139,
+      "cpuP99" : 0.555,
+      "dmxSamples" : 0,
+      "dmxToPhotonP50" : 0,
+      "dmxToPhotonP99" : 0,
+      "frames" : 1230,
+      "gpuMax" : 4.892,
+      "gpuP50" : 2.855,
+      "gpuP99" : 4.679,
+      "late" : 0,
+      "layers" : 2,
+      "missed" : 0,
+      "passed" : true,
+      "staleByLayer" : [
+        0,
+        0
+      ],
+      "staleFrames" : 0,
+      "staleRuns" : [
+
+      ],
+      "textureMisses" : 0
+    },
+    {
+      "audioCorrections" : 0,
+      "audioMaxDriftMillis" : 0,
+      "audioUnderruns" : 0,
+      "compositorMallocs" : 5024,
+      "cpuMax" : 0.863,
+      "cpuP50" : 0.108,
+      "cpuP99" : 0.34,
+      "dmxSamples" : 0,
+      "dmxToPhotonP50" : 0,
+      "dmxToPhotonP99" : 0,
+      "frames" : 1257,
+      "gpuMax" : 7.072,
+      "gpuP50" : 4.819,
+      "gpuP99" : 6.936,
+      "late" : 0,
+      "layers" : 3,
+      "missed" : 0,
+      "passed" : true,
+      "staleByLayer" : [
+        0,
+        0,
+        0
+      ],
+      "staleFrames" : 0,
+      "staleRuns" : [
+
+      ],
+      "textureMisses" : 0
+    },
+    {
+      "audioCorrections" : 0,
+      "audioMaxDriftMillis" : 0,
+      "audioUnderruns" : 0,
+      "compositorMallocs" : 4824,
+      "cpuMax" : 0.216,
+      "cpuP50" : 0.105,
+      "cpuP99" : 0.138,
+      "dmxSamples" : 0,
+      "dmxToPhotonP50" : 0,
+      "dmxToPhotonP99" : 0,
+      "frames" : 1207,
+      "gpuMax" : 8.535,
+      "gpuP50" : 5.174,
+      "gpuP99" : 8.487,
+      "late" : 0,
+      "layers" : 4,
+      "missed" : 0,
+      "passed" : true,
+      "staleByLayer" : [
+        0,
+        0,
+        0,
+        0
+      ],
+      "staleFrames" : 0,
+      "staleRuns" : [
+
+      ],
+      "textureMisses" : 0
+    },
+    {
+      "audioCorrections" : 0,
+      "audioMaxDriftMillis" : 0,
+      "audioUnderruns" : 0,
+      "compositorMallocs" : 4936,
+      "cpuMax" : 0.209,
+      "cpuP50" : 0.103,
+      "cpuP99" : 0.188,
+      "dmxSamples" : 0,
+      "dmxToPhotonP50" : 0,
+      "dmxToPhotonP99" : 0,
+      "frames" : 1235,
+      "gpuMax" : 12.733,
+      "gpuP50" : 7.361,
+      "gpuP99" : 10.926,
+      "late" : 0,
+      "layers" : 5,
+      "missed" : 0,
+      "passed" : true,
+      "staleByLayer" : [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "staleFrames" : 0,
+      "staleRuns" : [
+
+      ],
+      "textureMisses" : 0
+    },
+    {
+      "audioCorrections" : 0,
+      "audioMaxDriftMillis" : 0,
+      "audioUnderruns" : 0,
+      "compositorMallocs" : 4944,
+      "cpuMax" : 0.206,
+      "cpuP50" : 0.099,
+      "cpuP99" : 0.123,
+      "dmxSamples" : 0,
+      "dmxToPhotonP50" : 0,
+      "dmxToPhotonP99" : 0,
+      "frames" : 1237,
+      "gpuMax" : 15.451,
+      "gpuP50" : 8.644,
+      "gpuP99" : 15.095,
+      "late" : 37,
+      "layers" : 6,
+      "missed" : 0,
+      "passed" : false,
+      "staleByLayer" : [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "staleFrames" : 0,
+      "staleRuns" : [
+
+      ],
+      "textureMisses" : 0
+    }
+  ],
+  "width" : 3840,
+  "windowSeconds" : 20
+}
