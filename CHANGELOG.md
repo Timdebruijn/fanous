@@ -10,6 +10,8 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- Release: 1.0.0-rc.23 is on GitHub as a pre-release with the signed, notarized dmg, built from main 2cd97f1 (PR #705)
+
 ## 1.0.0-rc.23 — 2026-12-16
 
 - Dependencies: swift-log 1.17.2 to 1.18.0 (`StreamLogHandler` writes control characters escaped, so the engine's stderr log is one line per entry; `localtime_r` for its timestamps; tools version 6.2.3, the compiler minimum already in force) (PR #703)
