@@ -13,6 +13,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 - Release: 1.0.0-rc.22 is on GitHub as a pre-release with the signed, notarized dmg, built from main 30285c7 (PR #698)
 - Web: svelte 5.60.2 → 5.61.1, runtime and compiler fixes (awaited values in `{#each}` items and `style:` shorthand, derived teardown after an error boundary, `flushSync` inside `$effect` in async mode) (PR #699)
 - Web: svelte-check 4.7.9 → 4.8.1, experimental TypeScript 7.1 support; its `typescript` peer range now includes `^7.1.0` (7.0.2 is still outside it and 7.1 is not stable, B247 updated) (PR #700)
+- Web: vite 8.4.1 → 8.4.4 (rolldown 1.3.4 → 1.5.0); build tool fixes (sourcemap handling for CSS `?url` and glob imports, worker output per build environment, import-map chunk escaping) (PR #701)
 
 ## 1.0.0-rc.22 — 2026-12-09
 
