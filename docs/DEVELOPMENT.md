@@ -346,10 +346,11 @@ xcrun xctrace show run.trace --track os_signpost --list "List: Intervals" --func
 
 The first prints the count and the shortest, average and longest duration per
 interval name. The second prints every decode of 12 ms or more with its start
-time and its decode thread, longest first. `--time-start 94s --duration 2s`
-restricts either to a window of the run, and `--format json` gives the same
-rows with start times and durations in nanoseconds. An interval says when a
-decode was slow and on which thread, not where inside it the time went (B391).
+time and its decode thread, longest first, or `No Data` when none took that
+long. `--time-start 94s --duration 2s` restricts either to a window of the
+run, and `--format json` gives the same output with its times in nanoseconds.
+An interval says when a decode was slow and on which thread, not where inside
+it the time went (B391).
 Checked 2026-12-16 with Xcode 27.3 (release bench, 4 × ProRes 1080p60
 headless, a 5 s window): 430 `tick`, 1732 `decode` and 8 `open` intervals, and
 a 2 s window of that run held 120 ticks and 480 decodes, 60 a second per layer.
