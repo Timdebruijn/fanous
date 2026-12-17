@@ -385,18 +385,8 @@ import Testing
     /// port: after a listener recreate it gets the next change. Its flow was stored under "localhost" and only the
     /// 127.0.0.1 one was cleared, so that dead reply took every notification (0 of 3 runs, measured).
     @Test func aFixedTargetNamedLocalhostGetsFeedbackAfterARecreate() async throws {
-        let fd = socket(AF_INET6, SOCK_DGRAM, 0)  // dual-stack: "localhost" may resolve to ::1 or 127.0.0.1
+        let (fd, targetPort) = try dualStackUDP()  // "localhost" may resolve to ::1 or 127.0.0.1
         defer { close(fd) }
-        var off: Int32 = 0
-        setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, socklen_t(MemoryLayout<Int32>.size))
-        var any = sockaddr_in6()
-        any.sin6_family = sa_family_t(AF_INET6)
-        any.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
-        _ = withUnsafePointer(to: &any) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) } }
-        var bound = sockaddr_in6()
-        var length = socklen_t(MemoryLayout<sockaddr_in6>.size)
-        _ = withUnsafeMutablePointer(to: &bound) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) } }
-        let targetPort = UInt16(bigEndian: bound.sin6_port)
         func send(_ message: OSCMessage, to port: UInt16) {
             var to = sockaddr_in6()
             to.sin6_family = sa_family_t(AF_INET6)
@@ -457,6 +447,28 @@ import Testing
         // the release resyncs the target (B555): the value of that tick may come before the change
         let after = try await offPool { changes(window: 0, wanted: mode1) }
         #expect(after == [mode1] || after == [mode0, mode1], "\(after)")
+    }
+
+    /// `dualStackUDP` never lands on a port an IPv4 socket holds (B562). With 128 held and 800 sockets made, a plain
+    /// dual-stack bind to port 0 lands on a held one 6 times on average (128 x 800 / 16 384 kernel-picked ports), so
+    /// that way this test passes about once in 500 runs.
+    @Test func aDualStackSocketNeverGetsAPortAnIPv4SocketHolds() throws {
+        var held: [Int32] = []
+        defer { for fd in held { close(fd) } }
+        var ports: Set<UInt16> = []
+        for _ in 0..<128 {
+            let fd = socket(AF_INET, SOCK_DGRAM, 0)
+            held.append(fd)
+            try #require(withSockaddr { bind(fd, $0, $1) } == 0)
+            ports.insert(try #require(UDPSend.localPort(fd)))
+        }
+        var shared: [UInt16] = []
+        for _ in 0..<800 {
+            let (fd, port) = try dualStackUDP()
+            close(fd)
+            if ports.contains(port) { shared.append(port) }
+        }
+        #expect(shared.isEmpty, "\(shared.count) of 800 dual-stack sockets on a port an IPv4 socket held")
     }
 
     /// The next datagram at `client` and the port it came from.

@@ -463,6 +463,32 @@ func tempDir(_ prefix: String) throws -> URL {
     return url
 }
 
+/// A dual-stack UDP socket (IPv6 with `IPV6_V6ONLY` off: it receives from ::1 and from 127.0.0.1) on a port no IPv4
+/// socket holds. Bound to port 0 it gets a number without a look at the IPv4 sockets (with 3000 of them held, 513 and
+/// 541 of 3000 binds got a held port, where chance is 549), and an IPv4 socket on the same number, of any process, then
+/// takes every IPv4 datagram to it (B562: in looped runs a test's target shared 56589 with a system daemon and never saw
+/// the replies from 127.0.0.1). An IPv4 bind to port 0 does avoid the ports of dual-stack sockets (0 of 3000), so an IPv4 socket
+/// picks the number, the dual-stack one binds to it and the IPv4 one goes.
+func dualStackUDP() throws -> (fd: Int32, port: UInt16) {
+    for _ in 0..<100 {
+        let picker = socket(AF_INET, SOCK_DGRAM, 0)
+        defer { close(picker) }
+        try #require(withSockaddr { bind(picker, $0, $1) } == 0)
+        var address = sockaddr_in6()
+        address.sin6_family = sa_family_t(AF_INET6)
+        address.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        address.sin6_port = try #require(UDPSend.localPort(picker)).bigEndian
+        let fd = socket(AF_INET6, SOCK_DGRAM, 0)
+        try #require(fd >= 0, "socket: \(String(cString: strerror(errno)))")
+        var off: Int32 = 0
+        try #require(setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, socklen_t(MemoryLayout<Int32>.size)) == 0)
+        let bound = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) } }
+        if bound == 0 { return (fd, UInt16(bigEndian: address.sin6_port)) }
+        close(fd)  // another IPv6 socket has the number: pick again
+    }
+    throw POSIXError(.EADDRINUSE)
+}
+
 /// A UDP socket bound without SO_REUSEPORT on a port the kernel picks: a listener on that port fails. The number is free
 /// for TCP too, since an OSC receiver listens on both under one number: the kernel picks a UDP port without looking at
 /// TCP, and a TCP `NWListener` fails with EADDRINUSE on a number a TCP socket holds, also one in TIME_WAIT (an earlier
