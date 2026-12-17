@@ -449,6 +449,28 @@ import Testing
         #expect(after == [mode1] || after == [mode0, mode1], "\(after)")
     }
 
+    /// `dualStackUDP` never lands on a port an IPv4 socket holds (B562). With 128 held and 800 sockets made, a plain
+    /// dual-stack bind to port 0 lands on a held one 6 times on average (128 x 800 / 16 384 kernel-picked ports), so
+    /// that way this test passes about once in 500 runs.
+    @Test func aDualStackSocketNeverGetsAPortAnIPv4SocketHolds() throws {
+        var held: [Int32] = []
+        defer { for fd in held { close(fd) } }
+        var ports: Set<UInt16> = []
+        for _ in 0..<128 {
+            let fd = socket(AF_INET, SOCK_DGRAM, 0)
+            held.append(fd)
+            try #require(withSockaddr { bind(fd, $0, $1) } == 0)
+            ports.insert(try #require(UDPSend.localPort(fd)))
+        }
+        var shared: [UInt16] = []
+        for _ in 0..<800 {
+            let (fd, port) = try dualStackUDP()
+            close(fd)
+            if ports.contains(port) { shared.append(port) }
+        }
+        #expect(shared.isEmpty, "\(shared.count) of 800 dual-stack sockets on a port an IPv4 socket held")
+    }
+
     /// The next datagram at `client` and the port it came from.
     static func receive(_ client: OSCFeedbackServerTests.Client, timeout: Double) -> (OSCPacket?, UInt16)? {
         setReceiveTimeout(client.fd, timeout)

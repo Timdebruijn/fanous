@@ -479,6 +479,7 @@ func dualStackUDP() throws -> (fd: Int32, port: UInt16) {
         address.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
         address.sin6_port = try #require(UDPSend.localPort(picker)).bigEndian
         let fd = socket(AF_INET6, SOCK_DGRAM, 0)
+        try #require(fd >= 0, "socket: \(String(cString: strerror(errno)))")
         var off: Int32 = 0
         setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, socklen_t(MemoryLayout<Int32>.size))
         let bound = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) } }
