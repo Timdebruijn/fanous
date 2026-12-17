@@ -385,18 +385,8 @@ import Testing
     /// port: after a listener recreate it gets the next change. Its flow was stored under "localhost" and only the
     /// 127.0.0.1 one was cleared, so that dead reply took every notification (0 of 3 runs, measured).
     @Test func aFixedTargetNamedLocalhostGetsFeedbackAfterARecreate() async throws {
-        let fd = socket(AF_INET6, SOCK_DGRAM, 0)  // dual-stack: "localhost" may resolve to ::1 or 127.0.0.1
+        let (fd, targetPort) = try dualStackUDP()  // "localhost" may resolve to ::1 or 127.0.0.1
         defer { close(fd) }
-        var off: Int32 = 0
-        setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, socklen_t(MemoryLayout<Int32>.size))
-        var any = sockaddr_in6()
-        any.sin6_family = sa_family_t(AF_INET6)
-        any.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
-        _ = withUnsafePointer(to: &any) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) } }
-        var bound = sockaddr_in6()
-        var length = socklen_t(MemoryLayout<sockaddr_in6>.size)
-        _ = withUnsafeMutablePointer(to: &bound) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) } }
-        let targetPort = UInt16(bigEndian: bound.sin6_port)
         func send(_ message: OSCMessage, to port: UInt16) {
             var to = sockaddr_in6()
             to.sin6_family = sa_family_t(AF_INET6)

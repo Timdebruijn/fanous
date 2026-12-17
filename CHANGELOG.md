@@ -10,6 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- Tests: the target socket of `ListenerRecoveryTests.aFixedTargetNamedLocalhostGetsFeedbackAfterARecreate` takes its port from an IPv4 socket. A dual-stack socket bound to port 0 can get a number that an IPv4 socket of another process holds, which then takes the replies from 127.0.0.1: reproduced in 3 of 71 000 looped runs, all on a port a system daemon held; with 3000 IPv4 sockets held by another process the test failed 7 of 40 runs before and 0 of 40 after. Whether the one failure of 2026-12-02 was this is not shown: it would be about 1 in 1600 full runs (B562, PR #708)
 - Docs: the development guide shows how to read the engine's signpost intervals back on the command line with `xctrace show` (Xcode 27.3): a summary per interval name, and the list of decodes over a given duration with start time and thread, as text or JSON (PR #707)
 - Docs: the benchmark page records the headless runs made after the update to macOS 27.3 and Xcode 27.3 (2026-12-16): three ramps and the 6-layer 4K60 step repeated. Below the edge the GPU p99 is where the November ramps had it; 6 layers at 4K60 passed five times out of five an hour after the first runs, and not every time in the first hour after the update, with the Mac still busy. Six pairs of report files are added (PR #706)
 - Release: 1.0.0-rc.23 is on GitHub as a pre-release with the signed, notarized dmg, built from main 2cd97f1 (PR #705)
