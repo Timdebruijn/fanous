@@ -230,8 +230,8 @@ on the Layers screen uses WebCodecs (H.264 from VideoToolbox, `sub` stream
 engine; `npm run build` writes `web/dist`. The web checks, in the order of
 CI's `web` job: `npm test && npm run check && npm run build`; `check` is
 `svelte-check` (types in the `.ts` files and the `.svelte` script blocks of
-`tsconfig.json`'s `include`, Svelte's a11y rules, warnings fail). svelte-check
-needs the TypeScript 6 API, so `typescript` is 6.
+`tsconfig.json`'s `include`, Svelte's a11y rules, warnings fail). `typescript`
+is 6: svelte-check's TypeScript 7 support is experimental (B247).
 
 Outputs and mapping (Phase 6, DESIGN.md §9): the project holds `outputs[]`
 (display identity, region, mode, intensity, blend edges with power and gamma,
