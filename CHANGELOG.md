@@ -10,7 +10,7 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
-- Release: 1.0.0-rc.24 is on GitHub as a pre-release with the signed, notarized dmg, built from main cbf3480 (PR #NNN)
+- Release: 1.0.0-rc.24 is on GitHub as a pre-release with the signed, notarized dmg, built from main cbf3480 (PR #720)
 
 ## 1.0.0-rc.24 — 2026-12-23
 
