@@ -165,10 +165,10 @@
       {:else if group.list.length > 0}
         <ul class="panel" aria-label={group.title}>
           {#each group.list as item (item.file)}
-            {@const layer = openOn(item.file)}
-            {@const caption = layer && item.running ? signalText(layer) : zeroCaption(item)}
+            {const layer = $derived(openOn(item.file))}
+            {const caption = $derived(layer && item.running ? signalText(layer) : zeroCaption(item))}
             <li>
-              <button class="list-row" class:dim={item.gone} aria-pressed={picked?.file === item.file} onclick={() => go('inputs', picked?.file === item.file ? '' : String(item.file), true)}>
+              <button class={['list-row', { dim: item.gone }]} aria-pressed={picked?.file === item.file} onclick={() => go('inputs', picked?.file === item.file ? '' : String(item.file), true)}>
                 <span class="num mono">{item.file}</span>
                 <span class="dot dot-{zeroDot(item)}" aria-hidden="true"></span>
                 <span class="ellipsis grow" title={item.name}>{item.name}</span>
@@ -202,14 +202,14 @@
 
   <aside class="panel detail" aria-label="Selected input">
     {#if picked}
-      {@const layer = openOn(picked.file)}
-      {@const on = showing.get(`0/${picked.file}`) ?? []}
+      {const layer = $derived(openOn(picked.file))}
+      {const on = $derived(showing.get(`0/${picked.file}`) ?? [])}
       <header class="phead"><h2 class="ellipsis" title={picked.name}>{picked.file} · {picked.name}</h2></header>
-      {@const key = `${picked.kind}:${picked.file}`}
-      {@const draft = numberDraft[key] ?? String(picked.file)}
-      {@const to = draft.trim() === '' ? NaN : Number(draft)}
-      {@const effect = renumberEffect(items, picked, to)}
-      {@const range = picked.kind === 'generator' ? [0, 0] : ZERO_RANGES[picked.kind]}
+      {const key = $derived(`${picked.kind}:${picked.file}`)}
+      {const draft = $derived(numberDraft[key] ?? String(picked.file))}
+      {const to = $derived(draft.trim() === '' ? NaN : Number(draft))}
+      {const effect = $derived(renumberEffect(items, picked, to))}
+      {const range = $derived(picked.kind === 'generator' ? [0, 0] : ZERO_RANGES[picked.kind])}
       <dl class="kv">
         <dt>Kind</dt>
         <dd>{KIND[picked.kind]}</dd>
@@ -249,10 +249,10 @@
         </div>
       {/if}
     {:else if pickedAudio}
-      {@const used = ltc?.device === pickedAudio.name}
-      {@const live = app.live.timecode}
-      {@const badge = timecodeBadge(live.state)}
-      {@const channel = channelPick[pickedAudio.name] ?? (used ? ltc!.channel : 0)}
+      {const used = $derived(ltc?.device === pickedAudio.name)}
+      {const live = $derived(app.live.timecode)}
+      {const badge = $derived(timecodeBadge(live.state))}
+      {const channel = $derived(channelPick[pickedAudio.name] ?? (used ? ltc!.channel : 0))}
       <header class="phead"><h2 class="ellipsis" title={pickedAudio.name}>{pickedAudio.name}</h2></header>
       <dl class="kv">
         <dt>Kind</dt>

@@ -65,9 +65,9 @@
     <p class="muted">{!lock && free.some((o) => statuses.get(o.id)?.state === 'bound') ? (showMode ? 'The Output IDs are off in show mode. ' : 'Each projector on a display now shows its Output ID. ') : ''}Tap the tiles in the order the projectors hang: the top row from left to right, then the next row.</p>
     <div class="tiles">
       {#each free as o (o.id)}
-        {@const n = draft.order.indexOf(o.id) + 1}
-        {@const st = statuses.get(o.id)}
-        {@const where = st?.state === 'bound' ? `on ${st.display}` : 'not on a display'}
+        {const n = $derived(draft.order.indexOf(o.id) + 1)}
+        {const st = $derived(statuses.get(o.id))}
+        {const where = $derived(st?.state === 'bound' ? `on ${st.display}` : 'not on a display')}
         <button type="button" class="tile" aria-pressed={n > 0} aria-label="{o.name}, {where}{n ? `, ${ordinal(n)}` : ''}" onclick={() => setOrder(tap(draft.order, o.id))}>
           <span class="id mono">{o.id}</span>
           <span class="nm ellipsis">{o.name}</span>
@@ -90,10 +90,10 @@
           </div>
         </div>
         {#if draft.grid}
-          {@const g = draft.grid}
+          {const g = $derived(draft.grid)}
           <div class="layout" style:grid-template-columns="repeat({g.cols}, minmax(0, 1fr))" aria-label="The wall as tapped">
             {#each draft.order as id, i (id)}
-              {@const p = rc(i, g.cols)}
+              {const p = $derived(rc(i, g.cols))}
               <span class="cell" style:aspect-ratio={size ? `${size.width} / ${size.height}` : '16 / 9'}><strong class="ellipsis">{names.get(id)}</strong><span class="caption mono">r{p.row} c{p.col}</span></span>
             {/each}
           </div>

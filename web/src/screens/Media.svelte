@@ -215,9 +215,9 @@
       {:else}
         <ul>
           {#each folders as folder (folder.path)}
-            {@const bad = invalidCount(folder.items)}
+            {const bad = $derived(invalidCount(folder.items))}
             <li>
-              <button class="list-row" class:dim={folder.number === null} aria-pressed={folder.path === current?.path} onclick={() => (selectedFolder = folder.path)}>
+              <button class={['list-row', { dim: folder.number === null }]} aria-pressed={folder.path === current?.path} onclick={() => (selectedFolder = folder.path)}>
                 <span class="num mono">{folder.number ?? ''}</span>
                 <span class="ellipsis grow" title={folder.name}>{displayName(folder.name, folder.number !== null)}</span>
                 {#if bad > 0}<span class="badge badge-err">{bad} invalid</span>{/if}
@@ -262,9 +262,9 @@
         {:else}
           <ul class="panel zero" aria-label={group.title}>
             {#each group.list as item (item.file)}
-              {@const on = playing.get(`0/${item.file}`) ?? []}
+              {const on = $derived(playing.get(`0/${item.file}`) ?? [])}
               <li>
-                <button class="list-row" class:dim={item.gone} aria-pressed={pickedZero === item.file} onclick={() => (pickedZero = pickedZero === item.file ? null : item.file)}>
+                <button class={['list-row', { dim: item.gone }]} aria-pressed={pickedZero === item.file} onclick={() => (pickedZero = pickedZero === item.file ? null : item.file)}>
                   <span class="num mono">{item.file}</span>
                   {#if item.kind !== 'generator'}<span class="dot dot-{zeroDot(item)}" aria-hidden="true"></span>{/if}
                   <span class="ellipsis grow" title={item.name}>{item.name}</span>
@@ -317,7 +317,7 @@
           {#each uploads as file, index (index)}
             <li>
               <span class="ellipsis grow" title={file.name}>{file.name}</span>
-              <span class="mono" class:fail={file.status === 'failed'} class:run={file.status === 'uploading'}>{file.status}</span>
+              <span class={['mono', { fail: file.status === 'failed', run: file.status === 'uploading' }]}>{file.status}</span>
               {#if file.error}<span class="caption fail">{file.error}</span>{/if}
             </li>
           {/each}

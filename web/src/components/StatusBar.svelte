@@ -96,7 +96,7 @@
     <span class="mono value">{fps}<span class="faint"> fps </span><span class="ms">{metrics.gpuP99.toFixed(1)}<span class="faint"> ms</span></span></span>
     <span class="caption">{app.live.engine.rendering ? `gpu p99 · cpu ${metrics.cpuP99.toFixed(1)} ms` : 'no outputs rendering: add or assign one (Outputs)'}</span>
   </div>
-  <div class="item col" class:red={dropped > 0 && app.project.showLock}>
+  <div class={['item col', { red: dropped > 0 && app.project.showLock }]}>
     <span class="mono value">{dropped}</span>
     <span class="caption">dropped<span class="long">&nbsp;· 1 s</span>{staleCaption(metrics.staleFrames)}</span>
   </div>
@@ -109,13 +109,13 @@
   </div>
   <!-- timecode and ingest only while they have something to say (DESIGN §12), so the bar fits one row on a laptop -->
   {#if timecodeOn(app.project.timecode) || app.live.timecode.state !== 'off'}
-    <div class="item col" class:red={app.live.timecode.state === 'lost' && app.project.showLock}>
-      <span class="mono value" class:faint={app.live.timecode.state === 'off'}>{app.live.timecode.value}</span>
+    <div class={['item col', { red: app.live.timecode.state === 'lost' && app.project.showLock }]}>
+      <span class={['mono value', { faint: app.live.timecode.state === 'off' }]}>{app.live.timecode.value}</span>
       <span class="caption">timecode{app.live.timecode.state === 'off' ? '' : ` · ${app.live.timecode.state}`}</span>
     </div>
   {/if}
-  <div class="item col outputs" class:alert={outputsAlert} class:red={outputsAlert && app.project.showLock}>
-    <span class="mono value" class:yellow={outputsState === 'some'}><span class="dot {outputsDot}"></span> {outputsText}</span>
+  <div class={['item col outputs', { alert: outputsAlert, red: outputsAlert && app.project.showLock }]}>
+    <span class={['mono value', { yellow: outputsState === 'some' }]}><span class="dot {outputsDot}"></span> {outputsText}</span>
     <span class="caption">outputs</span>
   </div>
   {#if progress !== null}
@@ -124,13 +124,13 @@
       <span class="bar"><span style="width: {progress}%"></span></span>
     </div>
   {/if}
-  <a class="item col plain version" class:yield={blocked} href="#/system" title="Project versions (System): the engine saves one at start, on show mode and every 10 minutes after a change">
+  <a class={['item col plain version', { yield: blocked }]} href="#/system" title="Project versions (System): the engine saves one at start, on show mode and every 10 minutes after a change">
     <span class="mono value">{lastVersionText(app.live.versions?.lastAutomatic)}</span>
     <span class="caption">auto version</span>
   </a>
   <div class="item col">
     <span class="mono value">{app.live.clients.count}</span>
-    <span class="caption" class:yellow={app.live.clients.lagging > 0}>clients{app.live.clients.lagging > 0 ? ` · ${app.live.clients.lagging} lagging` : ''}</span>
+    <span class={['caption', { yellow: app.live.clients.lagging > 0 }]}>clients{app.live.clients.lagging > 0 ? ` · ${app.live.clients.lagging} lagging` : ''}</span>
   </div>
   {#if syncLost.length > 0}
     <a class="item red plain" href="#/layers" title="No sync packets for 2 s: {syncLost.join(', ')} keep running at the master's last rate (Layers)"><span class="dot dot-red"></span><span class="caption">sync lost</span></a>
@@ -141,7 +141,7 @@
   <!-- B185: a polite live region, always there, so a blocking item is announced when it starts and not per 30 s run;
        atomic so "A" becoming "A + 1 more" is read with its prefix. It grows from a basis of 0 into the spacer's room, so it
        wraps the bar only when not even "not ready" fits; the auto version item (System has it) makes room while it shows. A phone shows "not ready" alone; the titles stay for screen readers and in the tooltip. -->
-  <span class="note" class:on={blocked} role="status" aria-atomic="true">{#if blocked}<a class="caption blocked" href="#/system" title="Show mode is on with blocking items: {blocking.map((i) => i.title).join(', ')} (System)">not ready<span class="long">: {blocked}</span><span class="sr">, open System</span></a>{/if}</span>
+  <span class={['note', { on: blocked }]} role="status" aria-atomic="true">{#if blocked}<a class="caption blocked" href="#/system" title="Show mode is on with blocking items: {blocking.map((i) => i.title).join(', ')} (System)">not ready<span class="long">: {blocked}</span><span class="sr">, open System</span></a>{/if}</span>
   <span class="spacer"></span>
   <div class="item right">
     <button class="btn btn-icon" aria-label="Undo" title="Undo (⌘Z)" disabled={!can('programmer')} onclick={() => cmd('undo')}>

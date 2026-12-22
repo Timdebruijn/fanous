@@ -65,7 +65,7 @@
   <div class="move">
     <NudgePad --cell="64px" {disabled} {onnudge} />
     <!-- svelte-ignore a11y_no_static_element_interactions: a touch surface; the arrows beside it do the same by keyboard -->
-    <div class="trackpad" class:disabled onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onlostpointercapture={up} oncontextmenu={(e) => e.preventDefault()}>
+    <div class={['trackpad', { disabled }]} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onlostpointercapture={up} oncontextmenu={(e) => e.preventDefault()}>
       <span class="caption">Trackpad: drag here to move the selection. A slow drag moves 1 px per 4 px of finger, a fast one four times as far.</span>
     </div>
   </div>

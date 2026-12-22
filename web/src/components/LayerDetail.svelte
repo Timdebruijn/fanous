@@ -121,7 +121,7 @@
       }}>
         <option value="">Put on this layer…</option>
         {#each ZERO_GROUPS as group (group.kind)}
-          {@const list = folderZero.filter((i) => i.kind === group.kind)}
+          {const list = $derived(folderZero.filter((i) => i.kind === group.kind))}
           {#if list.length > 0}
             <optgroup label={group.title}>{#each list as item (item.file)}<option value={item.file}>{item.label}</option>{/each}</optgroup>
           {/if}
@@ -139,9 +139,9 @@
         <span class="ch mono faint">{channelRange(specByKey.get(param.key))}</span>
         <span class="nm ellipsis" title={param.name}>{param.name}</span>
         <span class="raw mono">{param.raw}</span>
-        <span class="val mono ellipsis" class:red={missing && (param.key === 'file' || param.key === 'folder')} title={valueText(param)}>{valueText(param)}{#if param.source === 'ui'}<span class="ui"> · UI</span>{:else if param.source === 'midi'}<span class="ui"> · MIDI</span>{/if}</span>
+        <span class={['val mono ellipsis', { red: missing && (param.key === 'file' || param.key === 'folder') }]} title={valueText(param)}>{valueText(param)}{#if param.source === 'ui'}<span class="ui"> · UI</span>{:else if param.source === 'midi'}<span class="ui"> · MIDI</span>{/if}</span>
         {#if control}
-          {@const spec = specByKey.get(param.key)}
+          {const spec = $derived(specByKey.get(param.key))}
           <span class="ctl">
             {#if spec?.bands?.length}
               <select class="select" aria-label={param.name} disabled={lockTitle !== undefined} value={spec.bands.find((b) => param.raw >= b.from && param.raw <= b.to)?.from ?? param.raw} onchange={(e) => send(param.key, Number(e.currentTarget.value))}>

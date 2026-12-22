@@ -36,18 +36,18 @@
     <span class="caption">Layer clocks shared with other Fanous machines (layer channel 51).</span>
   </header>
   {#if sync}
-    {@const here = mastersHere(sync)}
+    {const here = $derived(mastersHere(sync))}
     <dl class="kv">
       <dt>Machine</dt>
       <dd class="mono wrap" title={sync.machine}>{app.live.system.host || '—'} · {shortId(sync.machine)}</dd>
       <dt>Packets</dt>
-      <dd class="mono">in {sync.packetsIn} · out {sync.packetsOut} · <span class:red={sync.decodeErrors > 0}>{plural(sync.decodeErrors, 'decode error')}</span>{#if (sync.sameIdPackets ?? 0) > 0} · <span class:red={!!sync.sameIdFrom} title={sync.sameIdFrom ? 'Another Mac uses this machine id: a copied install-uuid. Delete install-uuid on one Mac and restart its engine.' : undefined}>{sync.sameIdPackets} with this machine id{#if sync.sameIdFrom}, from {sync.sameIdFrom}{/if}</span>{/if}</dd>
+      <dd class="mono">in {sync.packetsIn} · out {sync.packetsOut} · <span class={{ red: sync.decodeErrors > 0 }}>{plural(sync.decodeErrors, 'decode error')}</span>{#if (sync.sameIdPackets ?? 0) > 0} · <span class={{ red: !!sync.sameIdFrom }} title={sync.sameIdFrom ? 'Another Mac uses this machine id: a copied install-uuid. Delete install-uuid on one Mac and restart its engine.' : undefined}>{sync.sameIdPackets} with this machine id{#if sync.sameIdFrom}, from {sync.sameIdFrom}{/if}</span>{/if}</dd>
       <dt>Masters here</dt>
       <dd class="mono wrap">
         {#each here as m (m.group)}<div>Group {m.group} · Layer {m.layer}</div>{:else}none{/each}
       </dd>
       <dt>Conflicts</dt>
-      <dd class="mono wrap" class:red={sync.conflicts.length > 0}>{sync.conflicts.length > 0 ? sync.conflicts.map((g) => `Group ${g}`).join(', ') : 'none'}</dd>
+      <dd class={['mono wrap', { red: sync.conflicts.length > 0 }]}>{sync.conflicts.length > 0 ? sync.conflicts.map((g) => `Group ${g}`).join(', ') : 'none'}</dd>
     </dl>
     <form class="settings" onsubmit={apply}>
       <label class="field">

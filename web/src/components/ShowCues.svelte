@@ -92,12 +92,11 @@
         <span class="c-num">No.</span><span class="c-name">Name</span><span class="c-fade">Fade</span><span class="c-trig">Trigger</span><span class="c-follow">Follow</span><span class="c-vals">Values</span>
       </div>
       {#each cues as c (c.id)}
-        {@const st = cueStatus(c, status)}
-        {@const t = cueRowText(c)}
+        {const st = $derived(cueStatus(c, status))}
+        {const t = $derived(cueRowText(c))}
         <button
           type="button"
-          class="list-row cue"
-          class:current={st === 'current'}
+          class={['list-row cue', { current: st === 'current' }]}
           aria-pressed={c.id === selected}
           aria-current={st === 'current' ? 'true' : undefined}
           aria-label={cueRowLabel(c, st)}
