@@ -97,13 +97,15 @@
 
 <style>
   .transport { display: flex; align-items: center; gap: 48px; }
-  .go { flex: 1 1 320px; max-width: 520px; height: 72px; flex-direction: column; gap: 2px; font-size: 24px; letter-spacing: 0.02em; }
+  @media (max-width: 599px) { .transport { gap: 24px; } }  /* counts twice, around the spacer: 48 px between GO and Back */
+  .go { flex: 1 1 320px; min-width: 0; max-width: 520px; height: 72px; flex-direction: column; gap: 2px; font-size: 24px; letter-spacing: 0.02em; }
   .go-title { font-weight: 600; }
   .go-next { max-width: 100%; font-size: 14px; font-weight: 500; }
   .back { min-width: 96px; }
   .goto { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .goto .input { width: 120px; }
   .target { max-width: 160px; }
+  .target:empty { margin-left: -8px; }  /* takes back its gap; it stays rendered for aria-live */
   .screen { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
   .main { flex: 999 1 640px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
   .side { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
