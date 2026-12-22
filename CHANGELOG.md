@@ -10,6 +10,8 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+## 1.0.0-rc.24 — 2026-12-23
+
 - Web: svelte 5.61.1 → 5.63.0, runtime and compiler fixes (`$state` arrays after a checkbox group or multiple select changes, effect loops through unchanged deriveds, memory held after state writes in effect teardowns). 5.62 deprecates `{@const}` in runes mode and the `class:` directive; the UI now uses declaration tags with `$derived` and `class` objects, the built stylesheet is byte for byte the same (PR #712)
 - Web: vite 8.4.4 → 8.4.5 (rolldown 1.5.0 → 1.5.1); build tool fixes, none in a path this build uses (PR #713)
 - Web: vite-plugin-svelte 7.3.3 → 7.4.0 (a `compiler` option, not used here; prebundling again in every dev server environment when the Svelte options change) (PR #714)
