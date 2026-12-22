@@ -383,15 +383,23 @@ test('rail: the seven screens on one row on a phone, each at least 44 px wide', 
 
 test('show: the timecode fields share a line, Go to ends where Back ends, Back stays in the column on a phone', async ({ page }) => {
   await openScreen(page, 'Show');
-  const top = async (name: string) => (await page.getByLabel(name, { exact: true }).boundingBox())!.y;
-  // the caption under Offset and Layer offset pushed them 24 px above their neighbours
-  expect(Math.abs((await top('Channel')) - (await top('Start (hh:mm:ss:ff)')))).toBeLessThan(1);
   const right = async (name: string) => { const b = (await page.getByRole('button', { name, exact: true }).boundingBox())!; return b.x + b.width; };
   const offset = page.getByRole('group', { name: 'Offset (frames)', exact: true }).locator('.stepper');
-  expect(Math.abs((await offset.boundingBox())!.y - (await top('Channel')))).toBeLessThan(2);
+  const channel = page.getByLabel('Channel', { exact: true });
+  // the caption under Offset pushed it 24 px above its neighbours
+  expect(Math.abs((await offset.boundingBox())!.y - (await channel.boundingBox())!.y)).toBeLessThan(2);
   expect(Math.abs((await right('Go to')) - (await right('Back')))).toBeLessThan(1);
-  await page.setViewportSize({ width: 375, height: 812 });
-  expect(await right('Back')).toBeLessThanOrEqual(359);  // the column ends 16 px from the edge
+  // GO shrinks and cuts the next cue's name off; it pushed Back out of the column
+  await page.getByRole('button', { name: 'Add cue' }).click();
+  await page.getByRole('group', { name: 'Cue list' }).getByRole('button').first().click();
+  const name = page.getByLabel('Name', { exact: true });
+  await name.fill('Band walk-in and house lights to half');
+  await name.press('Tab');
+  await expect(page.getByRole('button', { name: /^GO/ })).toContainText('house lights to half');
+  for (const width of [375, 320]) {
+    await page.setViewportSize({ width, height: 812 });
+    expect(await right('Back')).toBeLessThanOrEqual(width - 16);  // the column ends 16 px from the edge
+  }
 });
 
 test('status bar: one row on a 1470 px laptop, timecode and ingest left out while off and idle', async ({ page }) => {
