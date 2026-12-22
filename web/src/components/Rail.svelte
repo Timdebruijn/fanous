@@ -32,7 +32,7 @@
   /* iPad portrait and narrower: icons only, 56 px */
   @media (max-width: 1100px) {
     nav { flex-basis: 56px; }
-    a { flex-basis: 56px; height: 56px; }
+    a { flex: 1 1 44px; height: 56px; }  /* as a row on a phone the seven share the width, in the column one fits per line */
     a span { display: none; }
   }
 </style>
