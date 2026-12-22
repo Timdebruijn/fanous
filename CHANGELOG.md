@@ -10,6 +10,8 @@ implements is `docs/DESIGN.md`; known limitations are in `docs/BACKLOG.md`.
 
 ## Unreleased
 
+- Release: 1.0.0-rc.24 is on GitHub as a pre-release with the signed, notarized dmg, built from main cbf3480 (PR #NNN)
+
 ## 1.0.0-rc.24 — 2026-12-23
 
 - Web: svelte 5.61.1 → 5.63.0, runtime and compiler fixes (`$state` arrays after a checkbox group or multiple select changes, effect loops through unchanged deriveds, memory held after state writes in effect teardowns). 5.62 deprecates `{@const}` in runes mode and the `class:` directive; the UI now uses declaration tags with `$derived` and `class` objects, the built stylesheet is byte for byte the same (PR #712)
