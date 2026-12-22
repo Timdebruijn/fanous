@@ -30,17 +30,17 @@
   {:else}
     <ul>
       {#each jobs as job (job.id)}
-        {@const state = describeJobState(job.state)}
-        {@const percent = Math.round(state.progress * 100)}
-        {@const source = displayPath(job.source)}
-        {@const destination = displayPath(job.destination)}
+        {const state = $derived(describeJobState(job.state))}
+        {const percent = $derived(Math.round(state.progress * 100))}
+        {const source = $derived(displayPath(job.source))}
+        {const destination = $derived(displayPath(job.destination))}
         <li class="job">
           <div class="who">
             <div class="ellipsis" title={source}>{basename(source)}</div>
             <div class="caption mono ellipsis" title={destination}>{pathTail(destination)}</div>
           </div>
           <span class="badge badge-outline">{describeCodec(job.kind)}</span>
-          <span class="state" class:run={state.label === 'transcoding'} class:fail={state.label === 'failed'}>
+          <span class={['state', { run: state.label === 'transcoding', fail: state.label === 'failed' }]}>
             {state.label}{#if state.label === 'transcoding'}<span class="mono pct">{percent}%</span>{/if}
           </span>
           <span class="bar" role="progressbar" aria-label="Progress of {basename(source)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow={percent}>

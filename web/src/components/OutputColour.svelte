@@ -26,7 +26,7 @@
   const set = (path: string, percent: number) => throttle.send(String(output.id), path, (percent / 100) * SCALE);
 </script>
 
-<div class="colour" class:focus role="group" aria-label="Colour">
+<div class={['colour', { focus }]} role="group" aria-label="Colour">
   {#each sliders as s (s.path)}
     <RangeStepper label={s.label} key="{output.id}{s.path}" value={s.value} max={s.max} step={s.step} digits={1} unit=" %" off={lock} set={(v) => set(s.path, v)} flush={throttle.flush} />
   {/each}

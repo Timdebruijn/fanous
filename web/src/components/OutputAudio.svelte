@@ -35,7 +35,7 @@
     <span class="caption">Where every layer's sound plays, in one stereo mix; a machine setting, not part of the project.</span>
   </header>
   {#if output}
-    {@const st = outputState(output, devices)}
+    {const st = $derived(outputState(output, devices))}
     <p class="state tone-{st.tone}" role="status"><span class="dot dot-{st.tone}"></span>{st.text}</p>
     <form class="settings" onsubmit={apply}>
       <label class="field grow">

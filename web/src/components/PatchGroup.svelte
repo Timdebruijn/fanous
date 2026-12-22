@@ -171,7 +171,7 @@
   {#if group.rows.length > 0}
     <div class="block" role="group" aria-label="{group.title} block" tabindex="-1" bind:this={blockLine}>
       {#if block.start}
-        {@const start = block.start}
+        {const start = $derived(block.start)}
         <span>Block ·</span>
         <input class="input mono universe" type="text" list={listId} autocomplete="off" spellcheck="false" aria-label="{group.title} block universe"
           value={universeName(start.universe)} disabled={locked} title={lock ?? 'A net.subnet.universe or S n; suggestions as you type'}
@@ -186,7 +186,7 @@
           value={start.address} disabled={locked} title={lock} onchange={(e) => moveAddress(e.currentTarget, start)} />
         {#if block.unplaced > 0}<span class="muted">· {block.unplaced} unplaced</span>{/if}
       {:else if block.anchor}
-        {@const anchor = block.anchor}
+        {const anchor = $derived(block.anchor)}
         <span class="warn">Custom · {block.off} of {block.required} off the block</span>
         <button type="button" class="btn" disabled={locked} title={lock ?? `Every ${first.name.toLowerCase()} on its slot from ${universeName(anchor.universe)} ${anchor.address}`}
           onclick={() => layThenFocus(anchor, 're-laid as a block from', block.handPlaced)}>Re-lay as block</button>
@@ -211,7 +211,7 @@
   {#if lines.length === 0}
     <div class="chips" role="group" aria-label="{group.title} fixtures">
       {#each group.rows as r (r.name)}
-        {@const st = rowStatus(r, policy)}
+        {const st = $derived(rowStatus(r, policy))}
         <button type="button" class="chip tone-{st.tone}" data-fixture={r.name} aria-pressed={r.name === selected} aria-label={rowSummary(r, policy)} title={st.text}
           onclick={() => toggle(r.name)}>
           <span class="sw" style:background={r.colour}></span>
@@ -222,7 +222,7 @@
     </div>
   {:else}
     {#each lines as line (line.n)}
-      {@const output = group.kind === 'output' ? app.project.outputs.find((o) => o.id === line.n) : undefined}
+      {const output = $derived(group.kind === 'output' ? app.project.outputs.find((o) => o.id === line.n) : undefined)}
       <div class="line">
         <div class="line-head">
           <span class="strong">{output?.name ?? `${first.name} ${line.n}`}</span>
@@ -232,7 +232,7 @@
         </div>
         <div class="fxs">
           {#each line.rows as r (r.name)}
-            {@const st = rowStatus(r, policy)}
+            {const st = $derived(rowStatus(r, policy))}
             <div class="fx">
               <button type="button" class="chip wide tone-{st.tone}" data-fixture={r.name} aria-pressed={r.name === selected} aria-label={rowSummary(r, policy)}
                 onclick={() => toggle(r.name)}>
@@ -260,7 +260,7 @@
   {/if}
 
   {#if open}
-    {@const slot = block.start ? (groupSlots(group, block.start).get(open.name) ?? null) : null}
+    {const slot = $derived(block.start ? (groupSlots(group, block.start).get(open.name) ?? null) : null)}
     <PatchInspector row={open} status={rowStatus(open, policy)} {options} {slot} defaultUniverse={block.anchor?.universe ?? standard?.universe ?? 'artnet:0.0.0'} {onpatched} />
   {/if}
 </section>

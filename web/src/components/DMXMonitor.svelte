@@ -112,8 +112,7 @@
     <div class="grid" bind:this={grid}>
       {#each cells as cell (cell.ch)}
         <button
-          type="button" class="cell" class:un={!cell.owner} class:bad={cell.collision}
-          class:pinned={pinned === cell.ch} class:sel={cell.owners.includes(selected)}
+          type="button" class={['cell', { un: !cell.owner, bad: cell.collision, pinned: pinned === cell.ch, sel: cell.owners.includes(selected) }]}
           style:background={cell.owner && !cell.collision ? cell.owner.colour : undefined}
           aria-label={cellLabel(cell)} aria-pressed={pinned === cell.ch} onclick={() => togglePin(cell.ch)}
         >{values[cell.ch - 1]}</button>

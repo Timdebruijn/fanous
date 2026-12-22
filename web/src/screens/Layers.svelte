@@ -164,7 +164,7 @@
       </div>
       <ul class="list">
         {#each numbers as n (n)}
-          {@const layer = liveByIndex.get(n)}
+          {const layer = $derived(liveByIndex.get(n))}
           <li>
             <LayerRow
               {n}

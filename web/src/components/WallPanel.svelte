@@ -151,7 +151,7 @@
   <div class="body">
     <div class="map" role="group" aria-label="Map of {wall.name}" style:grid-template-columns={tracks(wall.cols, 'minmax(0, 1fr)')} style:grid-template-rows={tracks(wall.rows, 'auto')}>
       {#each wall.outputs as id, i (id)}
-        {@const p = rc(i, wall.cols)}
+        {const p = $derived(rc(i, wall.cols))}
         <button type="button" class="tile" style:grid-column={2 * p.col - 1} style:grid-row={2 * p.row - 1} style:aspect-ratio={aspect}
           aria-pressed={sel?.kind === 'projector' && sel.output === id} aria-label="{name(id)} · r{p.row} c{p.col}" onclick={() => tapProjector(id)}>
           <span class="id mono">{id}</span>
@@ -194,14 +194,14 @@
       {/if}
 
       {#if seam}
-        {@const key = `${seam.a}-${seam.b}`}
-        {@const l = seam}
+        {const key = $derived(`${seam.a}-${seam.b}`)}
+        {const l = $derived(seam)}
         <section class="ctl" aria-label="Seam">
           <h3>Seam · {name(seam.a)} | {name(seam.b)}</h3>
           {#if !seam.gammaRGB}
             {@render slider({ label: 'Gamma', key: `${key}-g`, value: seam.gamma, min: 0.5, max: 5, step: 0.05, digits: 2, set: (v) => tune(l, 'gamma', v), focus: wallUI.focus === 'gamma' })}
           {/if}
-          <label class="switch" class:focus={wallUI.focus === 'rgb'} title={lock}>
+          <label class={['switch', { focus: wallUI.focus === 'rgb' }]} title={lock}>
             <input type="checkbox" role="switch" checked={!seam.gammaRGB} disabled={!!lock} onchange={(e) => link(l, e.currentTarget.checked)} />
             <span class="track"></span><span>Link R, G, B</span>
           </label>
@@ -218,7 +218,7 @@
           {/if}
         </section>
       {:else if projector}
-        {@const at = rc(wall.outputs.indexOf(projector.id), wall.cols)}
+        {const at = $derived(rc(wall.outputs.indexOf(projector.id), wall.cols))}
         <section class="ctl" aria-label="Projector">
           <h3>{projector.name} · r{at.row} c{at.col}</h3>
           {@render slider({ label: 'Black floor', key: `${projector.id}-lift`, value: projector.blend.lift * 100, max: 20, step: 0.1, digits: 1, unit: ' %', set: (v) => throttle.send(`lift:${projector.id}`, 'lift', (v / 100) * SCALE), focus: wallUI.focus === 'floor' })}
@@ -232,7 +232,7 @@
           <button type="button" class="btn" onclick={() => onwarp(projector.id)}>Open in Warp &amp; Slices</button>
         </section>
       {:else if sel?.kind === 'geometry'}
-        {@const hint = overlaps.map(overlapHint).find((h) => h)}
+        {const hint = $derived(overlaps.map(overlapHint).find((h) => h))}
         <section class="ctl" aria-label="Geometry">
           {#if wall.cols > 1}
             {@render slider({ label: 'Overlap across', key: 'ox', value: Math.round(wall.overlap.x * 100), max: 50, step: 1, digits: 0, unit: ' %', set: (v) => setOverlap('x', v), onRelease: true, off: noSize })}
