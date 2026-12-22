@@ -459,12 +459,12 @@
   {/if}
   <aside class="list">
     {#each outputs as o (o.id)}
-      {@const st = statusText(statuses.get(o.id), o)}
+      {const st = $derived(statusText(statuses.get(o.id), o))}
       <button type="button" class="row out" aria-pressed={output?.id === o.id} onclick={() => pickOutput(o.id)}>
         <span class="head"><span class="dot dot-{st.tone === 'green' ? 'green' : st.tone === 'red' ? 'red' : 'off'}"></span><span class="nm">{o.name}</span><span class="spacer"></span><span class="caption mono">{Math.round(o.intensity * 100)} %</span></span>
         <span class="caption ellipsis tone-{st.tone}">{st.text}</span>
         {#if statuses.get(o.id)?.modeNote}<span class="caption yellow">{statuses.get(o.id)?.modeNote}</span>{/if}
-        {#each [...presetBadges(statuses.get(o.id)), ...keystoneBadges(statuses.get(o.id))] as b (b.text)}<span class="badge wallbadge" class:badge-warn={b.warn}>{b.text}</span>{/each}
+        {#each [...presetBadges(statuses.get(o.id)), ...keystoneBadges(statuses.get(o.id))] as b (b.text)}<span class={['badge wallbadge', { 'badge-warn': b.warn }]}>{b.text}</span>{/each}
         {#if wallOf(walls, o.id)}<span class="badge wallbadge">{badge(wallOf(walls, o.id)!, o.id)}</span>{/if}
       </button>
     {:else}
@@ -482,7 +482,7 @@
     <p class="caption pad">Displays are matched by identity, so a replugged projector lands on the same output.</p>
   </aside>
 
-  <section class="main" class:remote={ui.remote && ui.tab === 'warp'}>
+  <section class={['main', { remote: ui.remote && ui.tab === 'warp' }]}>
     <div class="preview">
       {#if app.live.engine.rendering}
         <!-- an output preview takes the output's shape (so does its stream, B32), and the overlay uses exactly the
@@ -508,7 +508,7 @@
               <span class="track"></span><span>Show on output</span>
             </label>
             {#if overlayLock}<span class="caption" id="overlay-lock">{overlayLock}</span>{/if}
-            {#each [...presetBadges(status), ...keystoneBadges(status), ...overlayBadges(status)] as b (b.text)}<span class="badge" class:badge-warn={b.warn}>{b.text}</span>{/each}
+            {#each [...presetBadges(status), ...keystoneBadges(status), ...overlayBadges(status)] as b (b.text)}<span class={['badge', { 'badge-warn': b.warn }]}>{b.text}</span>{/each}
           </div>
           <p class="caption yellow pnote" role="status">{presetNote(status) ?? ''}</p>
         {/if}
@@ -607,7 +607,7 @@
         {#if wall}<p class="caption">In {wall.name}: the wall sets the overlap of the inner edges and slice 1's part of the canvas; tune the seams in its panel above. An overlap typed here becomes manual, and the wall leaves it alone.</p>{/if}
         <div class="edges">
           {#each EDGES as edge (edge)}
-            {@const e = output.blend[edge]}
+            {const e = $derived(output.blend[edge])}
             <div class="edge panel" role="group" aria-label="{edge} edge">
               <div class="ehead"><span class="label">{edge}</span>{#if isManual(wall, output.id, `overlap.${edge}`)}<span class="badge badge-warn">manual</span>{/if}<svg class="curve" viewBox="0 0 100 40" aria-hidden="true"><path d={blendCurvePath(e, 100, 40)} fill="none" style:stroke="var(--accent)" stroke-width="2" /></svg></div>
               <label class="field"><span>Overlap (px)</span><input class="input mono" type="number" min="0" value={e.overlap} disabled={locked} onchange={(ev) => number(ev, `/blend/${edge}/overlap`)} /></label>
@@ -697,7 +697,7 @@
           <div class="fields">
             {@render slicePicker()}
             {#if output.slices[sliceIndex]}
-              {@const s = output.slices[sliceIndex]!}
+              {const s = $derived(output.slices[sliceIndex]!)}
               <label class="field"><span>Canvas</span>
                 <select class="select" disabled={locked} title={locked ? LOCKED_TITLE : 'The canvas this slice takes its picture from'} value={s.canvas} onchange={(e) => set(`/slices/${sliceIndex}/canvas`, Number(e.currentTarget.value))}>
                   {#if !sliceCanvas}<option value={s.canvas}>Canvas {s.canvas} · missing (black)</option>{/if}
@@ -722,7 +722,7 @@
             <button type="button" class="btn btn-danger" disabled={locked || output.slices.length <= 1} title={output.slices.length <= 1 ? 'An output needs at least one slice: use Reset slice instead' : undefined} onclick={removeSlice}>Remove slice</button>
           </div>
         {:else}
-          {@const s = output.slices[sliceIndex]}
+          {const s = $derived(output.slices[sliceIndex])}
           <div class="fields">
             {@render slicePicker()}
             <div class="segmented wrap" role="group" aria-label="Mask tools">
@@ -747,7 +747,7 @@
               {:else if ui.tool === 'freehand'}
                 <p class="caption grow"><strong>{drawingText}</strong> drag along the outline of the area that stays visible, with a finger on an iPad; letting go closes it. Where it turns sharply it keeps a corner, elsewhere it is smooth; drag its points and handles after.</p>
               {:else}
-                {@const tool = ui.tool}
+                {const tool = $derived(ui.tool)}
                 <p class="caption grow"><strong>{drawingText}</strong> drag a box on the picture; the {tool} fills it.</p>
                 <button type="button" class="btn" onclick={() => { const path = toolPath(tool!, [{ x: 0.1, y: 0.1 }, { x: 0.9, y: 0.9 }], size); if (path) addMask(path); }}>10 % inside</button>
               {/if}
@@ -756,14 +756,14 @@
           {/if}
           <ul class="masks" aria-label="Masks of slice {s?.id ?? ''}">
             {#each masks as m, i (i)}
-              {@const name = `Mask ${i + 1}`}
+              {const name = $derived(`Mask ${i + 1}`)}
               <li class="mask">
                 {#if m.path}
                   <button type="button" class="btn btn-ghost" aria-pressed={maskHandle(ui.handle)?.slice === sliceIndex && maskHandle(ui.handle)?.mask === i} title="Selects its first point" onclick={() => select({ group: 'point', anchor: points.findIndex((h) => h.path === `/slices/${sliceIndex}/masks/${i}/path/0`) })}>{name}</button>
                 {:else}
                   <span class="mname">{name}</span>
                 {/if}
-                <span class="badge" class:badge-warn={m.mode === 'subtract'}>{m.mode === 'subtract' ? 'Subtract' : 'Add'}</span>
+                <span class={['badge', { 'badge-warn': m.mode === 'subtract' }]}>{m.mode === 'subtract' ? 'Subtract' : 'Add'}</span>
                 <span class="caption grow ellipsis">{m.image ? (mediaPath(library, m.image.folder, m.image.file) ?? `Image ${m.image.folder} / ${m.image.file}`) : `${m.path?.length ?? 0} points`}</span>
                 <button type="button" class="btn" aria-pressed={m.mode === 'subtract'} aria-label="Invert {name}" title="Add shows what is inside the shape, Subtract cuts it out (a hole)" disabled={locked} onclick={() => invertMask(i)}>Invert</button>
                 {#if m.path}

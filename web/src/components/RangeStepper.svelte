@@ -91,7 +91,7 @@
   }
 </script>
 
-<div class="slider" class:focus>
+<div class={['slider', { focus }]}>
   <span class="label">{label}</span>
   <span class="line">
     <button type="button" class="btn btn-icon" aria-label="{label} down" title={off} disabled={!!off || v <= min} onclick={() => nudge(-step)}>−</button>

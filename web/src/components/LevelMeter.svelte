@@ -9,7 +9,7 @@
 </script>
 
 <div class="meter" role="meter" aria-label={label} aria-valuemin={-60} aria-valuemax={0} aria-valuenow={Math.min(0, Math.max(-60, level ?? -60))} aria-valuetext={levelText(level, none)}>
-  <span class="bar" aria-hidden="true"><span class="fill" class:hot={level != null && level > -3} style:transform="scaleX({meterFill(level)})"></span></span>
+  <span class="bar" aria-hidden="true"><span class={['fill', { hot: level != null && level > -3 }]} style:transform="scaleX({meterFill(level)})"></span></span>
   <span class="mono caption">{levelText(level, none)}</span>
 </div>
 

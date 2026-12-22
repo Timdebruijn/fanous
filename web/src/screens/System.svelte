@@ -99,7 +99,7 @@
   {/if}
   <ul>
     {#each show.readiness as item (item.id)}
-      {@const badge = readinessBadge(item)}
+      {const badge = $derived(readinessBadge(item))}
       <li class="list-row item">
         <span class="dot dot-{badge.tone}" role="img" aria-label={badge.label}></span>
         <div class="grow">
@@ -232,7 +232,7 @@
         </div>
       </dd>
       <dt>Clients</dt>
-      <dd class="mono">{app.live.clients.count} connected · <span class:yellow={app.live.clients.lagging > 0}>{app.live.clients.lagging} lagging</span></dd>
+      <dd class="mono">{app.live.clients.count} connected · <span class={{ yellow: app.live.clients.lagging > 0 }}>{app.live.clients.lagging} lagging</span></dd>
       <dt>CITP</dt>
       <dd class="mono wrap">
         {#if app.live.citp.port}

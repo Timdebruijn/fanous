@@ -110,7 +110,7 @@
     <p class="caption">Select a cue to edit it.</p>
   </section>
 {:else}
-  {@const c = cue}
+  {const c = $derived(cue)}
   <section class="panel editor" aria-labelledby="editor-title">
     <header>
       <h2 id="editor-title" class="ellipsis">Cue {formatNumber(c.number)}{c.name ? ` · ${c.name}` : ''}</h2>
@@ -152,9 +152,9 @@
       <ul class="values" aria-label="Values of cue {formatNumber(c.number)}">
         <li class="vrow vhead" aria-hidden="true"><span>Fixture</span><span>Parameter</span><span>Value</span><span>Fade (s)</span><span></span></li>
         {#each c.values as v, i (i)}
-          {@const specs = specsFor(map, v.fixture)}
-          {@const spec = specs.find((s) => s.key === v.parameter)}
-          {@const ctl = valueControl(spec, v.raw)}
+          {const specs = $derived(specsFor(map, v.fixture))}
+          {const spec = $derived(specs.find((s) => s.key === v.parameter))}
+          {const ctl = $derived(valueControl(spec, v.raw))}
           <li class="vrow">
             <select class="select fx" aria-label="Fixture of value {i + 1}" value={v.fixture} disabled={!editable} title={lock} onchange={(e) => { const el = e.currentTarget; setValue(c, i, retargetValue(map, v, { fixture: el.value }), () => (el.value = v.fixture)); }}>
               {#each fixtures as f (f)}<option value={f}>{f}</option>{/each}

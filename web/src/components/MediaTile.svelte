@@ -46,11 +46,11 @@
   }
 </script>
 
-<div class="tile panel" class:warn={item.status === 'needsTranscode'} class:err={bad} class:sel={selected}>
+<div class={['tile panel', { warn: item.status === 'needsTranscode', err: bad, sel: selected }]}>
   <button class="face" aria-pressed={selected} title={item.name} onclick={onselect}>
     <span class="thumb">
       {#if item.thumbnail}<img src="/api/thumbnail/{item.thumbnail}" alt="" loading="lazy" />{/if}
-      <span class="n" class:invalid={item.file === null}>{item.file ?? '—'}</span>
+      <span class={['n', { invalid: item.file === null }]}>{item.file ?? '—'}</span>
       {#if duration}<span class="dur mono">{duration}</span>{/if}
       {#if onLayers.length}<span class="on"><span class="dot dot-green"></span>{onLayers.join(', ')}</span>{/if}
     </span>

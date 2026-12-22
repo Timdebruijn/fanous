@@ -41,7 +41,7 @@
   </header>
   <ul>
     {#each ROLES as role (role)}
-      {@const isOpen = open === null ? undefined : open.includes(role)}
+      {const isOpen = $derived(open === null ? undefined : open.includes(role))}
       <li class="list-row item">
         <span class="role role-{role}">{role}</span>
         <span class="state">

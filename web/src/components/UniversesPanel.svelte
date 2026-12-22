@@ -29,21 +29,21 @@
   </div>
   {#if universesRefusedText(app.live.dmx.universesRefused)}<p class="caption warn refused">{universesRefusedText(app.live.dmx.universesRefused)}</p>{/if}
   {#each rows as u (u.id)}
-    {@const expanded = u.id === open}
+    {const expanded = $derived(u.id === open)}
     <!-- a stable name without the live packet count ("A 0.0.0, Layers 1–8, receiving"); the pill and settings line describe it -->
     <button type="button" class="list-row uni" aria-label="{universeName(u.id)}, {u.text}, {u.state}" aria-describedby="universe-meta-{u.id}"
       aria-expanded={expanded} aria-controls="universe-{u.id}" onclick={() => onopen(u.id)}>
       <span class="name mono">{universeName(u.id)}</span>
-      <span class="fx" class:warn={u.tone === 'warn'} class:faint={u.tone === 'faint'}>{u.text}</span>
+      <span class={['fx', { warn: u.tone === 'warn', faint: u.tone === 'faint' }]}>{u.text}</span>
       <span class="meta" id="universe-meta-{u.id}">
         <span class="pill pill-{u.health.tone}" title={u.health.title ?? u.health.text}><span class="dot"></span><span class="ellipsis">{u.health.text}</span></span>
         <span class="caption">{u.line}</span>
       </span>
     </button>
     {#if expanded}
-      {@const s = u.settings}
-      {@const own = s.id.startsWith('sacn:') ? 'sacn' : 'artnet'}
-      {@const interfaces = interfaceOptions(app.live.system.interfaces, s.interface)}
+      {const s = $derived(u.settings)}
+      {const own = $derived(s.id.startsWith('sacn:') ? 'sacn' : 'artnet')}
+      {const interfaces = $derived(interfaceOptions(app.live.system.interfaces, s.interface))}
       <div class="settings" id="universe-{u.id}" role="group" aria-label="Settings of {universeName(u.id)}">
         <div class="fields">
           <label class="field">

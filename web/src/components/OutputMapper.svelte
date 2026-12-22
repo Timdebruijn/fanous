@@ -214,9 +214,9 @@
 
 <!-- role="application" is the ARIA role for a focusable widget that handles its own keys; Svelte counts it as non-interactive -->
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-<svg bind:this={svg} class="mapper" viewBox="0 0 {W} {H}" role="application" aria-label="Mapping editor: drag the handles, arrow keys nudge the selected point, Tab steps to the next one, Escape lets go so Tab leaves" tabindex="0" class:adding={mode === 'mask' && (addMode || draft || tool)} onkeydown={key} onpointerdown={background} ondblclick={doubleClick} onpointermove={move} onpointerup={up} onpointercancel={up}>
+<svg bind:this={svg} class={['mapper', { adding: mode === 'mask' && (addMode || draft || tool) }]} viewBox="0 0 {W} {H}" role="application" aria-label="Mapping editor: drag the handles, arrow keys nudge the selected point, Tab steps to the next one, Escape lets go so Tab leaves" tabindex="0" onkeydown={key} onpointerdown={background} ondblclick={doubleClick} onpointermove={move} onpointerup={up} onpointercancel={up}>
   {#if draft && draft.length > 0}
-    {@const pts = draft.map((p) => toScreen(output, mode, p))}
+    {const pts = $derived(draft.map((p) => toScreen(output, mode, p)))}
     <polyline class="draft" points={svgPoints(pts)} fill="none" style:stroke="var(--yellow)" stroke-width="2" stroke-dasharray="6 4" vector-effect="non-scaling-stroke" />
     {#each pts as p, i (i)}<circle cx={p.x * W} cy={p.y * H} r="10" style:fill="var(--yellow)" style:stroke="var(--ground)" stroke-width="3" vector-effect="non-scaling-stroke" />{/each}
   {/if}
@@ -235,19 +235,19 @@
     <polyline class="draft" points={drawn} fill="none" style:stroke="var(--yellow)" stroke-width="2" stroke-dasharray="6 4" vector-effect="non-scaling-stroke" />
   {/if}
   {#each knobs as h (h.path)}
-    {@const p = shown(h)}
-    {@const at = shown(points.find((q) => q.path === knobsOf) ?? h)}
+    {const p = $derived(shown(h))}
+    {const at = $derived(shown(points.find((q) => q.path === knobsOf) ?? h))}
     <line x1={at.x * W} y1={at.y * H} x2={p.x * W} y2={p.y * H} style:stroke="var(--text-1)" stroke-width="1.5" vector-effect="non-scaling-stroke" />
-    <g class="handle" class:sel={selected === h.path} onpointerdown={(e) => down(e, h.path)} role="button" aria-label={h.path} tabindex="-1">
+    <g class={['handle', { sel: selected === h.path }]} onpointerdown={(e) => down(e, h.path)} role="button" aria-label={h.path} tabindex="-1">
       <circle cx={p.x * W} cy={p.y * H} r="36" fill="transparent" />
       <circle cx={p.x * W} cy={p.y * H} r="7" style:fill={selected === h.path ? 'var(--text-1)' : colours[h.group % colours.length]} style:stroke={selected === h.path ? 'var(--accent)' : 'var(--ground)'} stroke-width="2" vector-effect="non-scaling-stroke" />
     </g>
   {/each}
   {#each points.filter((h) => !isKnob(h.path)) as h (h.path)}
-    {@const p = shown(h)}
-    {@const sel = selected === h.path || markedSet.has(h.path)}
-    {@const colour = colours[h.group % colours.length]}
-    <g class="handle" class:sel onpointerdown={(e) => down(e, h.path)} role="button" aria-label={h.path} tabindex="-1">
+    {const p = $derived(shown(h))}
+    {const sel = $derived(selected === h.path || markedSet.has(h.path))}
+    {const colour = $derived(colours[h.group % colours.length])}
+    <g class={['handle', { sel }]} onpointerdown={(e) => down(e, h.path)} role="button" aria-label={h.path} tabindex="-1">
       <circle cx={p.x * W} cy={p.y * H} r="36" fill="transparent" />
       <!-- a subtract mask's points are rings in the colour, an add mask's (and every other) filled -->
       <circle cx={p.x * W} cy={p.y * H} r={mode === 'mesh' ? 9 : 12} style:fill={sel ? 'var(--text-1)' : subtract(h.path) ? 'var(--ground)' : colour} style:stroke={sel ? 'var(--accent)' : subtract(h.path) ? colour : 'var(--ground)'} stroke-width="3" vector-effect="non-scaling-stroke" />

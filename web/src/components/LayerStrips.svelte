@@ -14,7 +14,7 @@
 </script>
 
 {#snippet value(params: ResolvedParameter[] | undefined, key: string, caption: string)}
-  {@const param = findParam(params, key)}
+  {const param = $derived(findParam(params, key))}
   <span class="val">
     <span class="mono v">{param ? valueText(param) : '—'}</span>
     <span class="caption">{caption}</span>
@@ -35,7 +35,7 @@
     {@render pick('Master')}
   </section>
   {#each outputs as name (name)}
-    {@const params = app.live.dmx.fixtures[name]}
+    {const params = $derived(app.live.dmx.fixtures[name])}
     <section class="panel strip" aria-label={name}>
       <span class="name"><span class="dot dot-green" aria-hidden="true"></span>{name}</span>
       {@render value(params, 'intensity', 'Intensity')}
