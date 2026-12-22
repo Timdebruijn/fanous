@@ -159,7 +159,7 @@
     e.currentTarget.value = '';
     if (n) void play(n, folder, file, name);
   }}>
-    <option value="">Play on layer ▾</option>
+    <option value="">Play on layer</option>
     {#each layerList as n (n)}<option value={n}>Layer {n}</option>{/each}
   </select>
 {/snippet}

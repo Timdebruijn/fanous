@@ -50,7 +50,7 @@ console addresses folders by number), then Import… to add files."
 | Heading | `N · name` and "N files · N invalid names" |
 | **Search files** | Filters the tiles by name |
 | **Import…** (programmer, refused while the show is locked) | Picks one or more files and uploads them, one at a time; reads "Uploading…" meanwhile. Disabled with "Select a numbered folder to import into" while the folder has no valid number. The uploads list under the toolbar shows each file as waiting, uploading, queued or failed; **Clear** empties it when they are done. A file still waiting when the show is locked fails with "the show is locked; unlock it first (programmer)" |
-| Selected-file bar | Appears when you tap a tile: `number · name` and **Play on layer ▾** (Layer 1 to N; programmer, refused while the show is locked). A result line says "Layer 3 now plays 1 / 2 · name." Tap the tile again to deselect |
+| Selected-file bar | Appears when you tap a tile: `number · name` and **Play on layer** (Layer 1 to N; programmer, refused while the show is locked). A result line says "Layer 3 now plays 1 / 2 · name." Tap the tile again to deselect |
 | Selected-file bar, not playable | "Transcode this file first to play it." or "This file cannot be played on a layer." instead of the list |
 | Yellow note | Who controls is **Console only**, so files put on a layer from here are kept but not shown; **Use Console and Fanous, latest change wins** changes it |
 
@@ -89,7 +89,7 @@ Folder 0 has no Search and no Import.
 | Groups | **Built-in content** (100 Solid colour, 101–107 the test patterns, 110 Test card, 111 Colour sweep, 112 Clock, 113 Motion test), **Cameras and capture cards (1–20)**, **Displays (21–28)**, **Syphon servers (150–169)**. The camera group appears once the engine reports a camera, the display group once there is a display |
 | Row | Number, a dot for live inputs (green running, yellow "in use by another app", grey ring gone), name, a caption ("not running", "not seen since the engine started") and Layer badges |
 | Syphon note | "Running without a number: App/Server, …. Number them on the Inputs screen to put them on a layer." while a Syphon server has no number: only a numbered server can go on a layer ([Live inputs](../live-inputs.md#syphon-servers-150169)) |
-| Selected-item bar | `number · name`, **Play on layer ▾**, and for a camera, display or Syphon server **Status on Inputs**, which opens it on the Inputs screen |
+| Selected-item bar | `number · name`, **Play on layer**, and for a camera, display or Syphon server **Status on Inputs**, which opens it on the Inputs screen |
 
 ## Ingest queue
 

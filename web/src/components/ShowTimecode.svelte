@@ -200,7 +200,7 @@
   .readout { font-size: clamp(34px, 11vw, 48px); font-weight: 500; line-height: 1.1; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
   .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
   .err { margin: 0; color: var(--red); font-size: 13px; }
-  .fields { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: flex-end; }
+  .fields { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: flex-start; }  /* a caption under a field does not push it up */
   .fields .select { min-width: 200px; max-width: 100%; }
   .fields .input { width: 110px; }
   .fields .input.start { width: 130px; }

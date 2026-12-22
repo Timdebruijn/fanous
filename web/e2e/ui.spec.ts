@@ -371,6 +371,29 @@ test('status bar: three rows on a phone, the role on the badge row, undo and red
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
 });
 
+test('rail: the seven screens on one row on a phone, each at least 44 px wide', async ({ page }) => {
+  for (const width of [390, 375, 320]) {
+    await page.setViewportSize({ width, height: 812 });
+    const links = await page.getByRole('navigation').getByRole('link').evaluateAll((els) => els.map((el) => el.getBoundingClientRect()).map((r) => ({ y: r.y, width: r.width })));
+    expect(links).toHaveLength(7);
+    expect(new Set(links.map((l) => l.y)).size).toBe(1);  // System stood alone on a second row up to 392 px
+    expect(Math.min(...links.map((l) => l.width))).toBeGreaterThanOrEqual(44);
+  }
+});
+
+test('show: the timecode fields share a line, Go to ends where Back ends, Back stays in the column on a phone', async ({ page }) => {
+  await openScreen(page, 'Show');
+  const top = async (name: string) => (await page.getByLabel(name, { exact: true }).boundingBox())!.y;
+  // the caption under Offset and Layer offset pushed them 24 px above their neighbours
+  expect(Math.abs((await top('Channel')) - (await top('Start (hh:mm:ss:ff)')))).toBeLessThan(1);
+  const right = async (name: string) => { const b = (await page.getByRole('button', { name, exact: true }).boundingBox())!; return b.x + b.width; };
+  const offset = page.getByRole('group', { name: 'Offset (frames)', exact: true }).locator('.stepper');
+  expect(Math.abs((await offset.boundingBox())!.y - (await top('Channel')))).toBeLessThan(2);
+  expect(Math.abs((await right('Go to')) - (await right('Back')))).toBeLessThan(1);
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(await right('Back')).toBeLessThanOrEqual(359);  // the column ends 16 px from the edge
+});
+
 test('status bar: one row on a 1470 px laptop, timecode and ingest left out while off and idle', async ({ page }) => {
   await page.setViewportSize({ width: 1470, height: 900 }); // a MacBook Air; below 1380 px the bar takes two rows, as the frame time keeps room for its widest value (B134)
   const banner = page.getByRole('banner');
