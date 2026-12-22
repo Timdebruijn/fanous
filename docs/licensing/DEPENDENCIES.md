@@ -40,13 +40,13 @@ platform; the GPL's system-library exception covers linking against them.
 | @sveltejs/vite-plugin-svelte | 7.3.3 (2026-12-03) | MIT | yes | build |
 | vite | 8.4.4 (2026-12-15) | MIT | yes | build/dev server |
 | vitest | 5.1.2 (2026-11-25) | MIT | yes | tests |
-| svelte-check | 4.8.1 (2026-12-15) | MIT | yes | type checking and Svelte diagnostics (`npm run check`) |
+| svelte-check | 4.8.2 (2026-12-21) | MIT | yes | type checking and Svelte diagnostics (`npm run check`) |
 | @playwright/test | 1.66.0 (2026-12-10) | Apache-2.0 | yes | end-to-end tests (CI) |
 | typescript | 6.0.3 (2026-04-16) | Apache-2.0 | yes | type checking (svelte-check) |
 
-TypeScript stays on 6.0.3, the last 6.x release (2026-04-16): npm's `latest` is 7.0.2, which `svelte-check` 4.8.1
-does not accept (peer range `^5.0.0 || ^6.0.0 || ^7.1.0`; TypeScript 7.1 has no stable release on npm, its newest
-are `7.1.0-beta` and `7.1.1-rc`; B247).
+TypeScript stays on 6.0.3, the last 6.x release (2026-04-16), while npm's `latest` is 7.1.2 (2026-12-17).
+`svelte-check` 4.8.2 accepts it (peer range `^5.0.0 || ^6.0.0 || ^7.1.0`), but only with
+`@sveltejs/ts-content-mapper` as an extra dev dependency, and calls that support experimental (B247).
 
 Rejected alternative: preact 11.0.1 + @preact/signals 2.11.3 (MIT) — see
 ADR-0012.
